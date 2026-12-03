@@ -363,6 +363,10 @@ trickuild {
         timestampSource.set("build")
         timeZone.set("Asia/Tokyo")
     }
+    roulette {
+        enabled.set(true)
+        namespace.set("NITTC_Scheduler")
+    }
 }
 
 android {
@@ -425,7 +429,7 @@ kotlin {
 
 dependencies {
     implementation("com.github.Link2011-Act2.Goldy:elief:811908945c0763066e04b54ee1424a208ceb87a5")
-    implementation("com.github.Link2011-Act2:Pyrite:508b1cf5131679fee7581acbc7ea55a365b6ff2c")
+    implementation("com.github.Link2011-Act2:Pyrite:f3a757503c1932c817df64c0b4be781b45c99914")
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
@@ -436,7 +440,7 @@ dependencies {
     implementation("androidx.compose.ui:ui:1.12.0")
     implementation("androidx.compose.ui:ui-graphics:1.12.0")
     implementation("androidx.compose.ui:ui-tooling-preview:1.12.0")
-    implementation("androidx.compose.material3:material3:1.5.0-beta01")
+    implementation("androidx.compose.material3:material3:1.5.0")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.navigation:navigation-compose:2.7.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.2")

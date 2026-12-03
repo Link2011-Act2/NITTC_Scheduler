@@ -17,6 +17,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.linkserver.nittcsc.R
+import jp.linkserver.nittcsc.TrickuildMetadata
 import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.ui.theme.AppTheme
 import org.junit.Assert.assertEquals
@@ -77,7 +78,10 @@ class PyriteAboutMigrationTest(
         compose.onNodeWithText(text(R.string.about_overview_channel_title)).performScrollTo().performClick()
         compose.onNodeWithText(text(android.R.string.ok)).performClick()
         compose.onNodeWithText(text(R.string.about_simple_version_title)).performScrollTo().performClick()
-        compose.onNodeWithText(text(R.string.about_version_details_title)).assertIsDisplayed()
+        compose.onNodeWithText(text(jp.linkserver.pyrite.R.string.pyrite_version_details_title)).assertIsDisplayed()
+        compose.onNodeWithTag("version_details_codename").performScrollTo().assertTextEquals(TrickuildMetadata.CODE_NAME)
+        compose.onNodeWithTag("version_details_personality").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("version_details_build").performScrollTo().assertTextEquals(TrickuildMetadata.BUILD_NUMBER)
         compose.onNodeWithText(text(android.R.string.ok)).performClick()
         compose.onNodeWithText(text(R.string.about_update_check_button)).performScrollTo().performClick()
         compose.onNodeWithText(text(R.string.about_update_latest)).performScrollTo().assertIsDisplayed()

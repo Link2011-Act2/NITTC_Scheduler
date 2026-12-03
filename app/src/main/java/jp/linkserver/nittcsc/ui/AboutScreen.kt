@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import jp.linkserver.pyrite.about.AboutUpdateCard
 import jp.linkserver.pyrite.about.AboutAction
 import jp.linkserver.pyrite.about.AboutActionGroup
+import jp.linkserver.pyrite.about.VersionDetailsDialog
 import jp.linkserver.pyrite.screen.PyriteScreenScaffold
 import jp.linkserver.pyrite.screen.PyriteBackButton
 import jp.linkserver.pyrite.theme.PyriteTheme
@@ -219,24 +220,13 @@ fun AboutScreen(
 
     // バージョン詳細ダイアログ
     if (showVersionDetailsDialog) {
-        AlertDialog(
+        VersionDetailsDialog(
+            versionName = versionName,
+            codename = TrickuildMetadata.CODE_NAME,
+            versionCode = versionCode,
+            buildNumber = TrickuildMetadata.BUILD_NUMBER,
             onDismissRequest = { showVersionDetailsDialog = false },
-            title = { Text(stringResource(R.string.about_version_details_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        R.string.about_version_details_message,
-                        versionName,
-                        versionCode,
-                        TrickuildMetadata.BUILD_NUMBER
-                    )
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showVersionDetailsDialog = false }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            }
+            personalityNumber = TrickuildMetadata.PERSONALITY_NUMBER,
         )
     }
 }
