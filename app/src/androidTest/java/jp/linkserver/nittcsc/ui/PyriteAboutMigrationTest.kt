@@ -3,12 +3,14 @@ package jp.linkserver.nittcsc.ui
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
@@ -26,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** Offline About rendering and host callbacks; never requests GitHub or installs an update. */
@@ -38,7 +41,10 @@ class PyriteAboutMigrationTest(
 
     @Test fun metadataDialogsAndUpdateActionsRemainReachable() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        fun text(id: Int) = context.getString(id)
+        val englishResources = context.createConfigurationContext(
+            Configuration(context.resources.configuration).apply { setLocale(Locale.ENGLISH) },
+        ).resources
+        fun text(id: Int) = englishResources.getString(id)
         var backs = 0
         var oss = 0
         var checks = 0
@@ -46,7 +52,10 @@ class PyriteAboutMigrationTest(
         var densityScale = 1f
         compose.setContent {
             val density = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+            CompositionLocalProvider(
+                LocalDensity provides Density(density.density, fontScale),
+                LocalResources provides englishResources,
+            ) {
                 AppTheme(mode, darkTheme = dark, dynamicColor = dynamic) {
                     val colors = MaterialTheme.colorScheme
                     SideEffect {
@@ -78,7 +87,9 @@ class PyriteAboutMigrationTest(
         compose.onNodeWithText(text(R.string.about_overview_channel_title)).performScrollTo().performClick()
         compose.onNodeWithText(text(android.R.string.ok)).performClick()
         compose.onNodeWithText(text(R.string.about_simple_version_title)).performScrollTo().performClick()
-        compose.onNodeWithText(text(jp.linkserver.pyrite.R.string.pyrite_version_details_title)).assertIsDisplayed()
+        compose.onNodeWithText("バージョン詳細").assertIsDisplayed()
+        compose.onNodeWithText("コードネーム").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Version details").assertDoesNotExist()
         compose.onNodeWithTag("version_details_codename").performScrollTo().assertTextEquals(TrickuildMetadata.CODE_NAME)
         compose.onNodeWithTag("version_details_personality").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("version_details_build").performScrollTo().assertTextEquals(TrickuildMetadata.BUILD_NUMBER)

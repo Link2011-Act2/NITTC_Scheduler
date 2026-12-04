@@ -4,6 +4,7 @@ import jp.linkserver.nittcsc.TrickuildMetadata
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -53,6 +56,7 @@ import jp.linkserver.nittcsc.R
 import jp.linkserver.goldy.*
 import jp.linkserver.nittcsc.update.detectReleaseChannel
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -220,14 +224,21 @@ fun AboutScreen(
 
     // バージョン詳細ダイアログ
     if (showVersionDetailsDialog) {
-        VersionDetailsDialog(
-            versionName = versionName,
-            codename = TrickuildMetadata.CODE_NAME,
-            versionCode = versionCode,
-            buildNumber = TrickuildMetadata.BUILD_NUMBER,
-            onDismissRequest = { showVersionDetailsDialog = false },
-            personalityNumber = TrickuildMetadata.PERSONALITY_NUMBER,
-        )
+        val configuration = LocalConfiguration.current
+        val japaneseResources = remember(context, configuration) {
+            val japaneseConfiguration = Configuration(configuration).apply { setLocale(Locale.JAPANESE) }
+            context.createConfigurationContext(japaneseConfiguration).resources
+        }
+        CompositionLocalProvider(LocalResources provides japaneseResources) {
+            VersionDetailsDialog(
+                versionName = versionName,
+                codename = TrickuildMetadata.CODE_NAME,
+                versionCode = versionCode,
+                buildNumber = TrickuildMetadata.BUILD_NUMBER,
+                onDismissRequest = { showVersionDetailsDialog = false },
+                personalityNumber = TrickuildMetadata.PERSONALITY_NUMBER,
+            )
+        }
     }
 }
 

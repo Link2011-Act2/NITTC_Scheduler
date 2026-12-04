@@ -356,7 +356,7 @@ tasks.named("preBuild").configure {
 }
 
 trickuild {
-    codename.set("Meluna")
+    codename.set("Sherum")
     buildNumber {
         enabled.set(true)
         hashLength.set(5)
