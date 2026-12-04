@@ -16,7 +16,9 @@ import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.NittcProgram
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UsageModeEntity
+import jp.linkserver.nittcsc.logic.NittcAffiliationSelection
 import jp.linkserver.nittcsc.logic.academicYearForDate
+import jp.linkserver.nittcsc.ui.components.NittcAffiliationPicker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -36,17 +38,16 @@ internal fun NittcConfigurationDialog(
     val year = yearText.toIntOrNull()?.takeIf { it in 1900..9998 }
     val expectedProfile = remember(year) { profiles.singleOrNull { it.academicYear == year } }
     val undergraduateProfile = expectedProfile?.takeIf { it.program == NittcProgram.UNDERGRADUATE.name }
-    var grade by remember(year) { mutableIntStateOf(undergraduateProfile?.grade ?: 1) }
-    var classId by remember(year) { mutableStateOf(undergraduateProfile?.classId.orEmpty()) }
+    var affiliation by remember(year) {
+        mutableStateOf(NittcAffiliationSelection.fromProfile(undergraduateProfile?.grade, undergraduateProfile?.classId))
+    }
     var dd by remember(year) { mutableStateOf(expectedProfile?.isDd ?: false) }
     var international by remember(year) { mutableStateOf(expectedProfile?.isInternational ?: false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val grades = 1..5
-    val classes = if (grade == 1) (1..4).map { "1-$it" } else listOf("M", "E", "I", "B").map { "$grade$it" }
-    val validClass = classId in classes
-    val canSave = !saving && selection != null && (selection == SchedulerUsageMode.GENERIC || (year != null && grade in grades && validClass))
+    val classId = affiliation.classId
+    val canSave = !saving && selection != null && (selection == SchedulerUsageMode.GENERIC || (year != null && classId != null))
     AlertDialog(
         onDismissRequest = { if (!saving && !required) onDismiss() },
         properties = DialogProperties(dismissOnBackPress = !required, dismissOnClickOutside = !required),
@@ -62,12 +63,7 @@ internal fun NittcConfigurationDialog(
                         label = { Text(stringResource(R.string.nittc_academic_year)) }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), enabled = !saving && !lockYear,
                         modifier = Modifier.fillMaxWidth())
-                    OptionMenu(stringResource(R.string.nittc_grade), grade.toString(),
-                        grades.map { it.toString() to stringResource(R.string.nittc_grade_value, it) }, !saving) {
-                        val nextGrade = it.toInt()
-                        if (grade != nextGrade) { grade = nextGrade; classId = "" }
-                    }
-                    OptionMenu(stringResource(R.string.nittc_class), classId, classes.map { it to it }, !saving) { classId = it }
+                    NittcAffiliationPicker(affiliation, { affiliation = it }, enabled = !saving)
                     Row { Checkbox(dd, { dd = it }, enabled = !saving); Text(stringResource(R.string.nittc_dd), modifier = Modifier.padding(top = 12.dp)) }
                     Row { Checkbox(international, { international = it }, enabled = !saving); Text(stringResource(R.string.nittc_international), modifier = Modifier.padding(top = 12.dp)) }
                 }
@@ -77,7 +73,8 @@ internal fun NittcConfigurationDialog(
         confirmButton = {
             TextButton(enabled = canSave, onClick = {
                 val selectedMode = selection ?: return@TextButton
-                val profile = if (selectedMode == SchedulerUsageMode.NITTC) NittcProfileEntity(year!!, NittcProgram.UNDERGRADUATE.name, grade, classId, dd,
+                val profile = if (selectedMode == SchedulerUsageMode.NITTC) NittcProfileEntity(year!!, NittcProgram.UNDERGRADUATE.name,
+                    affiliation.grade, classId ?: return@TextButton, dd,
                     international, expectedProfile?.additionalAttributesJson ?: "[]") else null
                 saving = true; error = false
                 scope.launch {

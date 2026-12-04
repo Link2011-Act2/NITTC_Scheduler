@@ -37,7 +37,10 @@
     <string name="nittc_advanced">専攻科</string>
     <string name="nittc_grade">学年</string>
     <string name="nittc_grade_value">%1$d年</string>
-    <string name="nittc_class">クラス・学科</string>
+    <string name="nittc_class_group">組</string>
+    <string name="nittc_course">コース</string>
+    <string name="nittc_picker_expand">選択肢を開く</string>
+    <string name="nittc_picker_collapse">選択肢を閉じる</string>
     <string name="nittc_dd">DD生</string>
     <string name="nittc_international">留学生</string>
     <string name="nittc_save_failed">保存できませんでした。設定を開き直してください</string>
