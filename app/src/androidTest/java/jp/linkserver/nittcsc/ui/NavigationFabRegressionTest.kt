@@ -46,7 +46,6 @@ class NavigationFabRegressionTest {
         val originalUsageMode = runBlocking(Dispatchers.IO) { dao.getUsageMode() }
         runBlocking(Dispatchers.IO) {
             preferences.setUiDesignMode(mode)
-            preferences.acknowledgeExpressiveWarning()
             dao.upsertUsageMode(UsageModeEntity(mode = SchedulerUsageMode.GENERIC.name))
             dao.upsertSettings((originalSettings ?: SettingsEntity(
                 termStart = LocalDate.now().minusMonths(1), termEnd = LocalDate.now().plusMonths(1)

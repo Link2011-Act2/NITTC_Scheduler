@@ -238,8 +238,7 @@ private fun SettingsPreview(mode: UiDesignMode, darkTheme: Boolean) {
         SettingsScreen(
             state = SchedulerUiState(
                 settings = settings,
-                uiDesignMode = mode,
-                expressiveWarningAcknowledged = true
+                uiDesignMode = mode
             ),
             onBack = {},
             onAbout = {},

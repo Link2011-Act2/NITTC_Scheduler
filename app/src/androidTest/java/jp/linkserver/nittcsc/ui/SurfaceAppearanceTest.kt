@@ -71,8 +71,7 @@ class SurfaceAppearanceTest {
         val plans = tasks.map { it.toPlanEntityLike().copy(title = "面談の予定") }
         val state = SchedulerUiState(
             settings = SettingsEntity(termStart = today.minusDays(7), termEnd = today.plusDays(28)),
-            tasks = tasks + completed, incompleteTasks = tasks, plans = plans, incompletePlans = plans,
-            expressiveWarningAcknowledged = true
+            tasks = tasks + completed, incompleteTasks = tasks, plans = plans, incompletePlans = plans
         )
         var mode by mutableStateOf(UiDesignMode.MATERIAL_3_EXPRESSIVE)
         var dark by mutableStateOf(false)

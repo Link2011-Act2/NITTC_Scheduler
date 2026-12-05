@@ -2067,7 +2067,6 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     onToggleAbTimetable = viewModel::toggleAbTimetable,
                     onToggleExamTimetable = viewModel::toggleExamTimetable,
                     onUpdateUiDesignMode = viewModel::updateUiDesignMode,
-                    onAcknowledgeExpressiveWarning = viewModel::acknowledgeExpressiveWarning,
                     onToggleAddTasksToCalendar = { enabled ->
                         if (enabled && !hasCalendarPermission(context)) {
                             pendingToggleAddTasksToCalendar = true

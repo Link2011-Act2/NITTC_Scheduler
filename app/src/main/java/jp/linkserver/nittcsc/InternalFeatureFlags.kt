@@ -4,9 +4,6 @@ object InternalFeatureFlags {
     // QRによる一方向のデータ共有（Beta）。保存状態に関係なく入口と処理を無効化できる。
     const val QR_SHARE_BETA = true
 
-    // falseにすると設定項目を隠し、保存済みの選択に関係なく標準Material 3へ戻す。
-    const val MATERIAL_3_EXPRESSIVE = true
-
     // falseにすると新規利用者は学校標準の初期値で直接開始する。
     // 汎用モードの初期設定でA/B・試験時間割を選べるため、有効時はSPECIAL_TIMETABLE_TOGGLESも有効にする。
     const val INITIAL_SETUP = true

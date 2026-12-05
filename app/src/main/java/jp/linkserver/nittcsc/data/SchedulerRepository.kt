@@ -80,11 +80,7 @@ class SchedulerRepository(
     }
 
     val settingsFlow: Flow<SettingsEntity?> = dao.observeSettings()
-    val uiDesignModeFlow: Flow<UiDesignMode> = uiDesignPreferences.uiDesignMode.map { mode ->
-        mode.effective(InternalFeatureFlags.MATERIAL_3_EXPRESSIVE)
-    }
-    val expressiveWarningAcknowledgedFlow: Flow<Boolean> =
-        uiDesignPreferences.expressiveWarningAcknowledged
+    val uiDesignModeFlow: Flow<UiDesignMode> = uiDesignPreferences.uiDesignMode
     internal val schoolVacationsFlow = dao.observeSchoolVacations()
     val dayTypesFlow: Flow<List<DayTypeEntity>> = combine(
         dao.observeDayTypes(), schoolVacationsFlow, dao.observeUsageMode()
@@ -650,13 +646,7 @@ class SchedulerRepository(
     }
 
     suspend fun updateUiDesignMode(mode: UiDesignMode) {
-        uiDesignPreferences.setUiDesignMode(
-            mode.effective(InternalFeatureFlags.MATERIAL_3_EXPRESSIVE)
-        )
-    }
-
-    suspend fun acknowledgeExpressiveWarning() {
-        uiDesignPreferences.acknowledgeExpressiveWarning()
+        uiDesignPreferences.setUiDesignMode(mode)
     }
 
     suspend fun toggleAddTasksToCalendar(enabled: Boolean) {

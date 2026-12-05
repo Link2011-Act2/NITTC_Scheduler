@@ -33,25 +33,19 @@ class UiDesignPreferences(
         UiDesignMode.fromStoredValue(preferences[Keys.UI_DESIGN_MODE])
     }
 
-    val expressiveWarningAcknowledged: Flow<Boolean> = safePreferences.map { preferences ->
-        preferences[Keys.EXPRESSIVE_WARNING_ACKNOWLEDGED] ?: false
-    }
-
+    // 利用者が設定画面でデザインを選んだときだけ呼ぶ。起動時などに既定値を書き込まないことで、
+    // 未選択の利用者は常にUiDesignMode.DEFAULTに従い、明示的な選択だけが保存される。
     suspend fun setUiDesignMode(mode: UiDesignMode) {
         dataStore.edit { preferences ->
             preferences[Keys.UI_DESIGN_MODE] = mode.name
-        }
-    }
-
-    suspend fun acknowledgeExpressiveWarning() {
-        dataStore.edit { preferences ->
-            preferences[Keys.EXPRESSIVE_WARNING_ACKNOWLEDGED] = true
+            // 試験運用時代の警告確認フラグは不要になったため、保存時に併せて片付ける。
+            preferences.remove(Keys.LEGACY_EXPRESSIVE_WARNING_ACKNOWLEDGED)
         }
     }
 
     private object Keys {
         val UI_DESIGN_MODE = stringPreferencesKey("ui_design_mode")
-        val EXPRESSIVE_WARNING_ACKNOWLEDGED =
+        val LEGACY_EXPRESSIVE_WARNING_ACKNOWLEDGED =
             booleanPreferencesKey("material_3_expressive_warning_acknowledged")
     }
 }

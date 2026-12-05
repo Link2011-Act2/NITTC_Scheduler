@@ -35,14 +35,21 @@ class PyriteActivityMigrationTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         fun text(id: Int) = context.getString(id)
         val preferences = UiDesignPreferences(context)
-        runBlocking { preferences.setUiDesignMode(mode); preferences.acknowledgeExpressiveWarning() }
+        runBlocking { preferences.setUiDesignMode(mode) }
         context.getSharedPreferences("tutorial_hints", 0).edit().apply {
             for (key in listOf("semester_switch_hint_shown", "exam_button_hint_shown", "exam_label_hint_shown",
                 "lesson_long_press_hint_shown", "ab_multi_day_drag_hint_shown", "ab_custom_long_press_hint_shown")) putBoolean(key, true)
         }.commit()
         val dao = AppDatabase.getInstance(context).schedulerDao()
         val originalUsageMode = runBlocking(Dispatchers.IO) { dao.getUsageMode() }
-        runBlocking(Dispatchers.IO) { dao.upsertUsageMode(UsageModeEntity(mode = SchedulerUsageMode.GENERIC.name)) }
+        val originalSettings = runBlocking(Dispatchers.IO) { dao.getSettings() }
+        runBlocking(Dispatchers.IO) {
+            dao.upsertUsageMode(UsageModeEntity(mode = SchedulerUsageMode.GENERIC.name))
+            // 新規状態の端末でも初期設定ではなく通常画面から始める。
+            dao.upsertSettings((originalSettings ?: jp.linkserver.nittcsc.data.SettingsEntity(
+                termStart = java.time.LocalDate.now().minusMonths(1), termEnd = java.time.LocalDate.now().plusMonths(1)
+            )).copy(initialSetupCompleted = true, pendingLegacyTimetableYear = null))
+        }
         fun settings() = runBlocking(Dispatchers.IO) { dao.getSettings() }
         val log = File(context.getExternalFilesDir(null), "pyrite-migration/after/geometry-real-${mode.name}.txt")
         log.parentFile?.mkdirs(); log.writeText("")
@@ -154,6 +161,7 @@ class PyriteActivityMigrationTest {
             assertEquals(expectedMarker, settings()!!.showCurrentTimeMarker)
         } } finally {
             runBlocking(Dispatchers.IO) {
+                originalSettings?.let { dao.upsertSettings(it) }
                 if (originalUsageMode == null) dao.deleteUsageMode() else dao.upsertUsageMode(originalUsageMode)
             }
         }

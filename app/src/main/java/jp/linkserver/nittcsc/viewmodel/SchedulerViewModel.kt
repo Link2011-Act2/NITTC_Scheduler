@@ -124,8 +124,7 @@ private data class ExamDataBundle(
 
 private data class SyncAndDesignState(
     val syncDiagnostics: SyncDiagnostics,
-    val uiDesignMode: UiDesignMode,
-    val expressiveWarningAcknowledged: Boolean
+    val uiDesignMode: UiDesignMode
 )
 
 private data class ExtraLessonState(val resolver: SktjfExtraLessonResolver?, val invalid: Boolean,
@@ -165,8 +164,7 @@ data class SchedulerUiState(
     val registeredDevices: List<SyncRegisteredDeviceEntity> = emptyList(),
     val cancelledLessons: Set<Pair<LocalDate, Int>> = emptySet(),
     val syncDiagnostics: SyncDiagnostics = SyncDiagnostics(),
-    val uiDesignMode: UiDesignMode = UiDesignMode.MATERIAL_3,
-    val expressiveWarningAcknowledged: Boolean = false,
+    val uiDesignMode: UiDesignMode = UiDesignMode.DEFAULT,
     val appUpdate: GoldyState = GoldyState()
 )
 
@@ -323,18 +321,16 @@ class SchedulerViewModel(
     val uiDesignMode: StateFlow<UiDesignMode> = repository.uiDesignModeFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
-        initialValue = UiDesignMode.MATERIAL_3
+        initialValue = UiDesignMode.DEFAULT
     )
 
     private val syncAndDesignFlow = combine(
         syncDiagnosticsFlow,
-        uiDesignMode,
-        repository.expressiveWarningAcknowledgedFlow
-    ) { syncDiagnostics, designMode, warningAcknowledged ->
+        uiDesignMode
+    ) { syncDiagnostics, designMode ->
         SyncAndDesignState(
             syncDiagnostics = syncDiagnostics,
-            uiDesignMode = designMode,
-            expressiveWarningAcknowledged = warningAcknowledged
+            uiDesignMode = designMode
         )
     }
 
@@ -456,8 +452,7 @@ class SchedulerViewModel(
             registeredDevices = registeredDevices,
             cancelledLessons = cancelledLessons.map { it.date to it.slotIndex }.toSet(),
             syncDiagnostics = syncAndDesign.syncDiagnostics,
-            uiDesignMode = syncAndDesign.uiDesignMode,
-            expressiveWarningAcknowledged = syncAndDesign.expressiveWarningAcknowledged
+            uiDesignMode = syncAndDesign.uiDesignMode
         )
     }.combine(extraLessonFlow) { state, extra ->
         state.copy(sktjfExtraResolver = extra.resolver, sktjfTimedSchedule = extra.timed, sktjfElectiveSchedule = extra.elective,
@@ -811,10 +806,6 @@ class SchedulerViewModel(
 
     fun updateUiDesignMode(mode: UiDesignMode) {
         launchRepositoryUpdate { repository.updateUiDesignMode(mode) }
-    }
-
-    fun acknowledgeExpressiveWarning() {
-        launchRepositoryUpdate { repository.acknowledgeExpressiveWarning() }
     }
 
     fun toggleAddTasksToCalendar(enabled: Boolean) {

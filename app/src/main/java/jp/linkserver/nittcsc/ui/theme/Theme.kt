@@ -17,7 +17,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import jp.linkserver.nittcsc.InternalFeatureFlags
 import jp.linkserver.nittcsc.data.UiDesignMode
 
 private val LightColorScheme = lightColorScheme(
@@ -120,10 +119,8 @@ fun AppTheme(
         else -> LightColorScheme
     }
 
-    val effectiveMode = uiDesignMode.effective(InternalFeatureFlags.MATERIAL_3_EXPRESSIVE)
-
-    CompositionLocalProvider(LocalUiDesignMode provides effectiveMode, LocalAppDarkTheme provides darkTheme) {
-        when (effectiveMode) {
+    CompositionLocalProvider(LocalUiDesignMode provides uiDesignMode, LocalAppDarkTheme provides darkTheme) {
+        when (uiDesignMode) {
             UiDesignMode.MATERIAL_3 -> MaterialTheme(
                 colorScheme = colorScheme,
                 typography = Typography,

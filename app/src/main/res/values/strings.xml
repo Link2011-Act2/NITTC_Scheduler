@@ -246,7 +246,6 @@
     <string name="btn_discard_changes">破棄して戻る</string>
     <string name="btn_continue_editing">編集を続ける</string>
     <string name="btn_close">閉じる</string>
-    <string name="btn_use_expressive_design">このデザインを使用</string>
     <string name="label_none">なし</string>
     <string name="btn_add">追加</string>
     <string name="btn_delete">削除</string>
@@ -727,11 +726,7 @@
     <string name="label_ui_design">デザイン</string>
     <string name="ui_design_material_3">Material 3</string>
     <string name="ui_design_material_3_expressive">Material 3 Expressive</string>
-    <string name="ui_design_material_3_expressive_current">Material 3 Expressive（試験運用）</string>
-    <string name="ui_design_experimental_label">試験運用（Experimental）</string>
     <string name="dialog_ui_design_title">デザインを選択</string>
-    <string name="dialog_expressive_warning_title">Material 3 Expressiveについて</string>
-    <string name="dialog_expressive_warning_body">Material 3 Expressiveは試験運用中です。一部の画面やアニメーションが変更され、将来の更新でデザインが変わる場合があります。</string>
     <string name="section_task_plan_settings">カレンダー連携</string>
     <string name="section_notification_settings">通知設定</string>
     <string name="label_lesson_start_notification">授業前に通知</string>

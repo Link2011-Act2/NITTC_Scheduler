@@ -29,6 +29,7 @@ import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.NittcProgram
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
+import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.logic.InitialSetupDraft
 import jp.linkserver.nittcsc.logic.NittcAffiliationSelection
 import jp.linkserver.nittcsc.logic.NittcCourse
@@ -42,11 +43,16 @@ import jp.linkserver.nittcsc.sktjf.SktjfDiscoveryResult
 import jp.linkserver.nittcsc.sktjf.SktjfFetchResult
 import jp.linkserver.nittcsc.ui.components.AppSettingsCheckboxItem
 import jp.linkserver.nittcsc.ui.components.AppSettingsGroup
+import jp.linkserver.nittcsc.ui.components.AppSettingsItem
 import jp.linkserver.nittcsc.ui.components.AppSettingsRadioItem
 import jp.linkserver.nittcsc.ui.components.NittcAffiliationPicker
 import jp.linkserver.nittcsc.ui.components.collapseAffiliationPickersOnOutsideTap
 import jp.linkserver.nittcsc.ui.components.rememberAffiliationPickerCollapseState
+import jp.linkserver.nittcsc.ui.theme.LocalUiDesignMode
 import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
+import jp.linkserver.pyrite.screen.PyriteNavigationDirection
+import jp.linkserver.pyrite.screen.PyriteScreenScaffold
+import jp.linkserver.pyrite.screen.PyriteScreenTransition
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -255,193 +261,221 @@ internal fun InitialSetupScreen(
     }
     val failed = phase as? AutoFillPhase.Failed
     val pickerCollapse = rememberAffiliationPickerCollapseState()
-    Scaffold(
-        modifier = Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse),
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.setup_title)) }) },
-        bottomBar = {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
-                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-                if (failed != null) {
-                    Text(stringResource(failed.message), color = MaterialTheme.colorScheme.error)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(onClick = { phase = AutoFillPhase.Working(R.string.setup_working); scope.launch { finish() } },
-                            modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_start_without_timetable)) }
-                        Button(onClick = { startNittc(true) }, modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.setup_retry))
-                        }
-                    }
-                    return@Column
-                }
-                if (step == SetupStep.AUTO_FILL) {
-                    // 選んでから開始するのではなく、押したボタンの処理をそのまま始める。
-                    Button(onClick = { startNittc(true) }, enabled = !working, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.setup_auto_fill_yes))
-                    }
-                    OutlinedButton(onClick = { startNittc(false) }, enabled = !working, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.setup_manual_input))
-                    }
-                    TextButton(onClick = ::back, enabled = !working, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.setup_back))
-                    }
-                    return@Column
-                }
+    val expressive = LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE
+    val bottomBar: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+            error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+            if (failed != null) {
+                Text(stringResource(failed.message), color = MaterialTheme.colorScheme.error)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (step != SetupStep.SCHOOL) OutlinedButton(onClick = ::back, enabled = !working, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.setup_back))
+                    OutlinedButton(onClick = { phase = AutoFillPhase.Working(R.string.setup_working); scope.launch { finish() } },
+                        modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_start_without_timetable)) }
+                    Button(onClick = { startNittc(true) }, modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.setup_retry))
                     }
-                    val last = step == SetupStep.REVIEW
-                    Button(enabled = !working && canContinue, modifier = Modifier.weight(2f), onClick = {
-                        when {
-                            step == SetupStep.REVIEW -> scope.launch {
-                                busy = true
-                                error = null
-                                try { viewModel.completeInitialSetup(draft); onFinished() }
-                                catch (e: CancellationException) { throw e }
-                                catch (_: Exception) { error = R.string.setup_save_failed }
-                                finally { busy = false }
-                            }
-                            editingReview -> { step = SetupStep.REVIEW; editingReview = false }
-                            step == SetupStep.SCHOOL -> step = if (school == SchedulerUsageMode.NITTC) SetupStep.AFFILIATION else SetupStep.PATTERNS
-                            else -> step = SetupStep.entries[step.ordinal + 1]
+                }
+                return@Column
+            }
+            if (step == SetupStep.AUTO_FILL) {
+                // 選んでから開始するのではなく、押したボタンの処理をそのまま始める。
+                Button(onClick = { startNittc(true) }, enabled = !working, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.setup_auto_fill_yes))
+                }
+                OutlinedButton(onClick = { startNittc(false) }, enabled = !working, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.setup_manual_input))
+                }
+                TextButton(onClick = ::back, enabled = !working, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.setup_back))
+                }
+                return@Column
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (step != SetupStep.SCHOOL) OutlinedButton(onClick = ::back, enabled = !working, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.setup_back))
+                }
+                val last = step == SetupStep.REVIEW
+                Button(enabled = !working && canContinue, modifier = Modifier.weight(2f), onClick = {
+                    when {
+                        step == SetupStep.REVIEW -> scope.launch {
+                            busy = true
+                            error = null
+                            try { viewModel.completeInitialSetup(draft); onFinished() }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { error = R.string.setup_save_failed }
+                            finally { busy = false }
                         }
-                    }) {
-                        Text(stringResource(if (last) R.string.setup_start else R.string.setup_next))
+                        editingReview -> { step = SetupStep.REVIEW; editingReview = false }
+                        step == SetupStep.SCHOOL -> step = if (school == SchedulerUsageMode.NITTC) SetupStep.AFFILIATION else SetupStep.PATTERNS
+                        else -> step = SetupStep.entries[step.ordinal + 1]
                     }
+                }) {
+                    Text(stringResource(if (last) R.string.setup_start else R.string.setup_next))
                 }
             }
         }
-    ) { padding ->
-        val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
-        val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-        AnimatedContent(
-            targetState = step,
-            transitionSpec = {
-                val forward = targetState.position >= initialState.position
-                (slideInHorizontally(spatial) { if (forward) it / 4 else -it / 4 } + fadeIn(effects)) togetherWith
-                    (slideOutHorizontally(spatial) { if (forward) -it / 4 else it / 4 } + fadeOut(effects))
-            },
-            label = "initial-setup-step",
-            modifier = Modifier.padding(padding).fillMaxSize()
-        ) { current ->
-            Column(Modifier.fillMaxSize().verticalScroll(if (current == step) scroll else rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(stringResource(R.string.setup_progress, current.position, current.total(school)),
-                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text(stringResource(when (current) {
-                    SetupStep.SCHOOL -> R.string.setup_school_title
-                    SetupStep.AFFILIATION -> R.string.setup_affiliation_title
-                    SetupStep.AUTO_FILL -> R.string.setup_auto_fill_title
-                    SetupStep.PATTERNS -> R.string.setup_patterns_title
-                    SetupStep.REGULAR -> R.string.setup_regular_title
-                    SetupStep.EXAM -> R.string.setup_exam_title
-                    SetupStep.REVIEW -> R.string.setup_review_title
-                }), style = MaterialTheme.typography.headlineSmall)
-                when (current) {
-                    SetupStep.SCHOOL -> {
-                        SetupRadioGroup(
-                            listOf(SchedulerUsageMode.NITTC to R.string.setup_school_nittc,
-                                SchedulerUsageMode.GENERIC to R.string.setup_school_other),
-                            school, enabled = !working
-                        ) { school = it }
-                        Text(stringResource(R.string.setup_school_description), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(enabled = !working, onClick = {
-                            restoreLauncher.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
-                        }) { Text(stringResource(R.string.setup_restore)) }
-                    }
-                    SetupStep.AFFILIATION -> {
-                        Text(stringResource(R.string.setup_affiliation_year, target.academicYear),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        NittcAffiliationPicker(affiliation, { affiliation = it },
-                            enabled = !working, collapseState = pickerCollapse)
-                        // DDと留学生は独立して選べる。
-                        AppSettingsGroup {
-                            item("dd") {
-                                AppSettingsCheckboxItem(stringResource(R.string.nittc_dd), null, dd, { dd = it }, enabled = !working)
-                            }
-                            item("international") {
-                                AppSettingsCheckboxItem(stringResource(R.string.nittc_international), null, international,
-                                    { international = it }, enabled = !working)
-                            }
+    }
+    val page: @Composable (SetupStep) -> Unit = { current ->
+        // M3Eでは設定画面（AppSettingsScaffold）と同じ余白にそろえる。
+        Column(Modifier.fillMaxSize().verticalScroll(if (current == step) scroll else rememberScrollState())
+            .then(if (expressive) Modifier.padding(horizontal = 20.dp, vertical = 18.dp) else Modifier.padding(20.dp)),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(stringResource(R.string.setup_progress, current.position, current.total(school)),
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(stringResource(when (current) {
+                SetupStep.SCHOOL -> R.string.setup_school_title
+                SetupStep.AFFILIATION -> R.string.setup_affiliation_title
+                SetupStep.AUTO_FILL -> R.string.setup_auto_fill_title
+                SetupStep.PATTERNS -> R.string.setup_patterns_title
+                SetupStep.REGULAR -> R.string.setup_regular_title
+                SetupStep.EXAM -> R.string.setup_exam_title
+                SetupStep.REVIEW -> R.string.setup_review_title
+            }), style = MaterialTheme.typography.headlineSmall)
+            when (current) {
+                SetupStep.SCHOOL -> {
+                    SetupRadioGroup(
+                        listOf(SchedulerUsageMode.NITTC to R.string.setup_school_nittc,
+                            SchedulerUsageMode.GENERIC to R.string.setup_school_other),
+                        school, enabled = !working
+                    ) { school = it }
+                    Text(stringResource(R.string.setup_school_description), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(enabled = !working, onClick = {
+                        restoreLauncher.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
+                    }) { Text(stringResource(R.string.setup_restore)) }
+                }
+                SetupStep.AFFILIATION -> {
+                    Text(stringResource(R.string.setup_affiliation_year, target.academicYear),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    NittcAffiliationPicker(affiliation, { affiliation = it },
+                        enabled = !working, collapseState = pickerCollapse)
+                    // DDと留学生は独立して選べる。
+                    AppSettingsGroup {
+                        item("dd") {
+                            AppSettingsCheckboxItem(stringResource(R.string.nittc_dd), null, dd, { dd = it }, enabled = !working)
+                        }
+                        item("international") {
+                            AppSettingsCheckboxItem(stringResource(R.string.nittc_international), null, international,
+                                { international = it }, enabled = !working)
                         }
                     }
-                    SetupStep.AUTO_FILL -> {
-                        Text(stringResource(R.string.setup_auto_fill_description))
-                        (phase as? AutoFillPhase.Working)?.let {
-                            Text(stringResource(it.progress), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                SetupStep.AUTO_FILL -> {
+                    Text(stringResource(R.string.setup_auto_fill_description))
+                    (phase as? AutoFillPhase.Working)?.let {
+                        Text(stringResource(it.progress), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                SetupStep.PATTERNS -> {
+                    Text(stringResource(R.string.setup_patterns_description))
+                    AppSettingsGroup {
+                        item("semester") {
+                            AppSettingsCheckboxItem(stringResource(R.string.label_semester_timetables),
+                                stringResource(R.string.desc_semester_timetables), draft.semester,
+                                { draft = draft.copy(semester = it) })
+                        }
+                        item("ab") {
+                            AppSettingsCheckboxItem(stringResource(R.string.setup_ab_label),
+                                stringResource(R.string.setup_ab_description), draft.ab, { draft = draft.copy(ab = it) })
                         }
                     }
-                    SetupStep.PATTERNS -> {
-                        Text(stringResource(R.string.setup_patterns_description))
-                        AppSettingsGroup {
-                            item("semester") {
-                                AppSettingsCheckboxItem(stringResource(R.string.label_semester_timetables),
-                                    stringResource(R.string.desc_semester_timetables), draft.semester,
-                                    { draft = draft.copy(semester = it) })
-                            }
-                            item("ab") {
-                                AppSettingsCheckboxItem(stringResource(R.string.setup_ab_label),
-                                    stringResource(R.string.setup_ab_description), draft.ab, { draft = draft.copy(ab = it) })
-                            }
-                        }
-                        if (!draft.semester && !draft.ab) Text(stringResource(R.string.setup_same_year))
+                    if (!draft.semester && !draft.ab) Text(stringResource(R.string.setup_same_year))
+                }
+                SetupStep.REGULAR -> {
+                    Text(stringResource(R.string.setup_time_description))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            draft = draft.copy(regular = SetupTimeDraft("6", "08:40", "50", "10", "45", "4"),
+                                labelStyle = PeriodLabelStyle.SINGLE_KOSHI, tsuruokaPreset = false)
+                        }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_preset_50)) }
+                        OutlinedButton(onClick = {
+                            draft = draft.copy(regular = SetupTimeDraft(), labelStyle = PeriodLabelStyle.KOMA,
+                                tsuruokaPreset = false)
+                        }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_preset_90)) }
                     }
-                    SetupStep.REGULAR -> {
-                        Text(stringResource(R.string.setup_time_description))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                draft = draft.copy(regular = SetupTimeDraft("6", "08:40", "50", "10", "45", "4"),
-                                    labelStyle = PeriodLabelStyle.SINGLE_KOSHI, tsuruokaPreset = false)
-                            }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_preset_50)) }
-                            OutlinedButton(onClick = {
-                                draft = draft.copy(regular = SetupTimeDraft(), labelStyle = PeriodLabelStyle.KOMA,
-                                    tsuruokaPreset = false)
-                            }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_preset_90)) }
-                        }
-                        // 校時表記は昼休みの長さの直下で選び、プレビューへすぐ反映する。
+                    // 校時表記は昼休みの長さの直下で選び、プレビューへすぐ反映する。
+                    SetupCard {
                         SetupTimeEditor(draft.regular, draft.labelStyle,
                             onLabelStyleChange = { draft = draft.copy(labelStyle = it) }) { draft = draft.copy(regular = it) }
-                        Text(stringResource(R.string.setup_arrival_description), style = MaterialTheme.typography.bodySmall)
                     }
-                    SetupStep.EXAM -> {
-                        SetupRadioGroup(
-                            listOf(SetupExamChoice.SEPARATE to R.string.setup_exam_separate,
-                                SetupExamChoice.SAME to R.string.setup_exam_same,
-                                SetupExamChoice.LATER to R.string.setup_exam_later),
-                            draft.examChoice
-                        ) { draft = draft.copy(examChoice = it) }
-                        if (draft.examChoice == SetupExamChoice.SEPARATE) {
+                    Text(stringResource(R.string.setup_arrival_description), style = MaterialTheme.typography.bodySmall)
+                }
+                SetupStep.EXAM -> {
+                    SetupRadioGroup(
+                        listOf(SetupExamChoice.SEPARATE to R.string.setup_exam_separate,
+                            SetupExamChoice.SAME to R.string.setup_exam_same,
+                            SetupExamChoice.LATER to R.string.setup_exam_later),
+                        draft.examChoice
+                    ) { draft = draft.copy(examChoice = it) }
+                    if (draft.examChoice == SetupExamChoice.SEPARATE) {
+                        SetupCard {
                             SetupTimeEditor(draft.exam, draft.labelStyle.forExamTimetable(), exam = true) {
                                 draft = draft.copy(exam = it)
                             }
-                        } else Text(stringResource(R.string.setup_exam_later_description))
-                    }
-                    SetupStep.REVIEW -> {
-                        Text(stringResource(R.string.setup_review_description))
-                        SetupReviewCard(stringResource(R.string.setup_patterns_heading), onEdit = {
-                            editingReview = true; step = SetupStep.PATTERNS
-                        }) {
-                            Text(stringResource(if (draft.semester) R.string.setup_semester_on else R.string.setup_semester_off))
-                            Text(stringResource(if (draft.ab) R.string.setup_ab_on else R.string.setup_ab_off))
                         }
-                        SetupReviewCard(stringResource(R.string.section_timetable_settings), onEdit = {
-                            editingReview = true; step = SetupStep.REGULAR
-                        }) { SetupTimePreview(draft.regular, draft.labelStyle) }
-                        SetupReviewCard(stringResource(R.string.section_exam_timetable_settings), onEdit = {
-                            editingReview = true; step = SetupStep.EXAM
-                        }) {
-                            if (draft.examChoice == SetupExamChoice.SEPARATE) {
-                                SetupTimePreview(draft.exam, draft.labelStyle.forExamTimetable())
-                            } else Text(stringResource(if (draft.examChoice == SetupExamChoice.SAME)
-                                R.string.setup_exam_same else R.string.setup_exam_later))
-                        }
-                        if (draft.ab) Text(stringResource(R.string.setup_ab_next), style = MaterialTheme.typography.bodySmall)
-                        Text(stringResource(R.string.setup_notifications_later), style = MaterialTheme.typography.bodySmall)
+                    } else Text(stringResource(R.string.setup_exam_later_description))
+                }
+                SetupStep.REVIEW -> {
+                    Text(stringResource(R.string.setup_review_description))
+                    SetupReviewCard(stringResource(R.string.setup_patterns_heading), onEdit = {
+                        editingReview = true; step = SetupStep.PATTERNS
+                    }) {
+                        Text(stringResource(if (draft.semester) R.string.setup_semester_on else R.string.setup_semester_off))
+                        Text(stringResource(if (draft.ab) R.string.setup_ab_on else R.string.setup_ab_off))
                     }
+                    SetupReviewCard(stringResource(R.string.section_timetable_settings), onEdit = {
+                        editingReview = true; step = SetupStep.REGULAR
+                    }) { SetupTimePreview(draft.regular, draft.labelStyle) }
+                    SetupReviewCard(stringResource(R.string.section_exam_timetable_settings), onEdit = {
+                        editingReview = true; step = SetupStep.EXAM
+                    }) {
+                        if (draft.examChoice == SetupExamChoice.SEPARATE) {
+                            SetupTimePreview(draft.exam, draft.labelStyle.forExamTimetable())
+                        } else Text(stringResource(if (draft.examChoice == SetupExamChoice.SAME)
+                            R.string.setup_exam_same else R.string.setup_exam_later))
+                    }
+                    if (draft.ab) Text(stringResource(R.string.setup_ab_next), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(R.string.setup_notifications_later), style = MaterialTheme.typography.bodySmall)
                 }
             }
+        }
+    }
+    if (expressive) {
+        // 設定画面と同じPyriteの画面構成と遷移を使う。操作ボタンは画面下部に固定する。
+        PyriteScreenScaffold(stringResource(R.string.setup_title),
+            Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse)) { padding ->
+            Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+                PyriteScreenTransition(
+                    targetState = step,
+                    direction = { initial, target ->
+                        if (target.position >= initial.position) PyriteNavigationDirection.Forward
+                        else PyriteNavigationDirection.Backward
+                    },
+                    modifier = Modifier.weight(1f),
+                    contentKey = { it.name }
+                ) { current -> AdaptiveContentPane { page(current) } }
+                bottomBar()
+            }
+        }
+    } else {
+        Scaffold(
+            modifier = Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse),
+            topBar = { TopAppBar(title = { Text(stringResource(R.string.setup_title)) }) },
+            bottomBar = bottomBar
+        ) { padding ->
+            val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
+            val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+            AnimatedContent(
+                targetState = step,
+                transitionSpec = {
+                    val forward = targetState.position >= initialState.position
+                    (slideInHorizontally(spatial) { if (forward) it / 4 else -it / 4 } + fadeIn(effects)) togetherWith
+                        (slideOutHorizontally(spatial) { if (forward) -it / 4 else it / 4 } + fadeOut(effects))
+                },
+                label = "initial-setup-step",
+                modifier = Modifier.padding(padding).fillMaxSize()
+            ) { current -> page(current) }
         }
     }
     (phase as? AutoFillPhase.Importing)?.let { importing ->
@@ -543,15 +577,40 @@ private data class SetupPreviewRow(
     val key: String, val label: String?, val start: java.time.LocalTime, val end: java.time.LocalTime, val isLunch: Boolean
 )
 
+/**
+ * 時間入力などのまとまり。M3Eでは設定画面の授業時間ページと同じく、
+ * Pyriteのカードの上に通常M3の入力欄を置く。
+ */
+@Composable
+private fun SetupCard(content: @Composable ColumnScope.() -> Unit) {
+    if (LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE) {
+        AppSettingsItem(contentPadding = PaddingValues(20.dp)) {
+            Material3SettingsPresentation {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+            }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp), content = content)
+    }
+}
+
 @Composable
 private fun SetupReviewCard(title: String, onEdit: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = onEdit) { Text(stringResource(R.string.setup_edit)) }
-            }
-            content()
+    val body: @Composable ColumnScope.() -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = onEdit) { Text(stringResource(R.string.setup_edit)) }
+        }
+        content()
+    }
+    if (LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE) {
+        // 設定画面と同じPyriteのカード面を使う。
+        AppSettingsItem(contentPadding = PaddingValues(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 20.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), content = body)
+        }
+    } else {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = body)
         }
     }
 }

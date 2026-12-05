@@ -1,7 +1,6 @@
 package jp.linkserver.nittcsc.ui
 
 import android.content.Context
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -17,16 +16,27 @@ import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.AppDatabase
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
+import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.data.UiDesignPreferences
 import jp.linkserver.nittcsc.logic.currentSchoolTerm
+import jp.linkserver.nittcsc.ui.theme.AppTheme
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
 import java.util.UUID
 
-class InitialSetupFlowTest {
+/** 標準のM3Eと、明示的に選んだ通常M3の両方で同じ手順を確認する。 */
+@RunWith(Parameterized::class)
+class InitialSetupFlowTest(private val designMode: UiDesignMode) {
+    companion object {
+        @JvmStatic @Parameterized.Parameters(name = "{0}")
+        fun modes() = listOf(UiDesignMode.MATERIAL_3_EXPRESSIVE, UiDesignMode.MATERIAL_3)
+    }
+
     @get:Rule val compose = createComposeRule()
 
     private class Fixture(val context: Context, val db: AppDatabase, val repository: SchedulerRepository,
@@ -43,7 +53,7 @@ class InitialSetupFlowTest {
         lateinit var model: SchedulerViewModel
         compose.runOnIdle { model = SchedulerViewModel(repository); store.put("model", model) }
         compose.setContent {
-            MaterialTheme {
+            AppTheme(uiDesignMode = designMode, darkTheme = false, dynamicColor = false) {
                 val state by model.uiState.collectAsState()
                 if (state.initialized && state.settings?.initialSetupCompleted == false) {
                     InitialSetupScreen(model, state, onFinished = {}, noticePreferences = prefs)

@@ -100,7 +100,6 @@ import jp.linkserver.nittcsc.ui.components.AppSettingsExpandableItem
 import jp.linkserver.nittcsc.ui.components.AppSettingsGroup
 import jp.linkserver.nittcsc.ui.components.AppSettingsScaffold
 import jp.linkserver.nittcsc.ui.components.AppDialog
-import jp.linkserver.nittcsc.ui.components.AppPrimaryButton
 import jp.linkserver.nittcsc.ui.components.SettingsNavigationCard
 import jp.linkserver.nittcsc.ui.theme.LocalUiDesignMode
 import kotlinx.coroutines.Dispatchers
@@ -133,7 +132,6 @@ fun SettingsScreen(
     onToggleAbTimetable: (Boolean) -> Unit = {},
     onToggleExamTimetable: (Boolean) -> Unit = {},
     onUpdateUiDesignMode: (UiDesignMode) -> Unit = {},
-    onAcknowledgeExpressiveWarning: () -> Unit = {},
     onToggleAddTasksToCalendar: (Boolean) -> Unit,
     onToggleSyncLessonsToCalendar: (Boolean) -> Unit = {},
     onEnableSyncLessonsToCalendar: (LocalDate, LocalDate) -> Unit = { _, _ -> },
@@ -179,7 +177,6 @@ fun SettingsScreen(
             onOpenSpecialTimetableSettings = onOpenSpecialTimetableSettings,
             onUpdateSecondTermStart = onUpdateSecondTermStart,
             onUpdateUiDesignMode = onUpdateUiDesignMode,
-            onAcknowledgeExpressiveWarning = onAcknowledgeExpressiveWarning,
             onToggleAddTasksToCalendar = onToggleAddTasksToCalendar,
             onToggleSyncLessonsToCalendar = onToggleSyncLessonsToCalendar,
             onEnableSyncLessonsToCalendar = onEnableSyncLessonsToCalendar,
@@ -231,7 +228,6 @@ fun SettingsScreen(
         state.settings?.lessonStartNotificationChipMode ?: LessonStartNotificationChipMode.MINUTE_TEXT
     var showLocalAiWarningDialog by remember { mutableStateOf(false) }
     var showUiDesignModeDialog by rememberSaveable { mutableStateOf(false) }
-    var showExpressiveWarningDialog by rememberSaveable { mutableStateOf(false) }
     val s = state.settings
     val lessonCalendarSyncStart = s?.lessonCalendarSyncStart ?: s?.termStart ?: LocalDate.now()
     val lessonCalendarSyncEnd = s?.lessonCalendarSyncEnd ?: s?.termEnd ?: lessonCalendarSyncStart
@@ -506,7 +502,7 @@ fun SettingsScreen(
         )
     }
 
-    if (InternalFeatureFlags.MATERIAL_3_EXPRESSIVE && showUiDesignModeDialog) {
+    if (showUiDesignModeDialog) {
         AppDialog(
             onDismissRequest = { showUiDesignModeDialog = false },
             title = { Text(stringResource(R.string.dialog_ui_design_title)) },
@@ -523,15 +519,11 @@ fun SettingsScreen(
                     )
                     UiDesignModeOptionRow(
                         title = stringResource(R.string.ui_design_material_3_expressive),
-                        supportingText = stringResource(R.string.ui_design_experimental_label),
+                        supportingText = null,
                         selected = state.uiDesignMode == UiDesignMode.MATERIAL_3_EXPRESSIVE,
                         onSelect = {
+                            onUpdateUiDesignMode(UiDesignMode.MATERIAL_3_EXPRESSIVE)
                             showUiDesignModeDialog = false
-                            if (state.expressiveWarningAcknowledged) {
-                                onUpdateUiDesignMode(UiDesignMode.MATERIAL_3_EXPRESSIVE)
-                            } else {
-                                showExpressiveWarningDialog = true
-                            }
                         }
                     )
                 }
@@ -539,30 +531,6 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showUiDesignModeDialog = false }) {
                     Text(stringResource(R.string.btn_close))
-                }
-            }
-        )
-    }
-
-    if (InternalFeatureFlags.MATERIAL_3_EXPRESSIVE && showExpressiveWarningDialog) {
-        AppDialog(
-            onDismissRequest = { showExpressiveWarningDialog = false },
-            title = { Text(stringResource(R.string.dialog_expressive_warning_title)) },
-            text = { Text(stringResource(R.string.dialog_expressive_warning_body)) },
-            confirmButton = {
-                AppPrimaryButton(
-                    onClick = {
-                        onAcknowledgeExpressiveWarning()
-                        onUpdateUiDesignMode(UiDesignMode.MATERIAL_3_EXPRESSIVE)
-                        showExpressiveWarningDialog = false
-                    }
-                ) {
-                    Text(stringResource(R.string.btn_use_expressive_design))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showExpressiveWarningDialog = false }) {
-                    Text(stringResource(R.string.btn_cancel))
                 }
             }
         )
@@ -707,18 +675,16 @@ fun SettingsScreen(
             AppSettingsCategory(title = stringResource(R.string.section_display_settings))
 
             AppSettingsGroup {
-                if (InternalFeatureFlags.MATERIAL_3_EXPRESSIVE) {
-                    item("label_ui_design") {
-                        ValuePreferenceRow(
-                            title = stringResource(R.string.label_ui_design),
-                            value = when (state.uiDesignMode) {
-                                UiDesignMode.MATERIAL_3 -> stringResource(R.string.ui_design_material_3)
-                                UiDesignMode.MATERIAL_3_EXPRESSIVE -> stringResource(R.string.ui_design_material_3_expressive_current)
-                            },
-                            onClick = { showUiDesignModeDialog = true }
-                        )
+                item("label_ui_design") {
+                    ValuePreferenceRow(
+                        title = stringResource(R.string.label_ui_design),
+                        value = when (state.uiDesignMode) {
+                            UiDesignMode.MATERIAL_3 -> stringResource(R.string.ui_design_material_3)
+                            UiDesignMode.MATERIAL_3_EXPRESSIVE -> stringResource(R.string.ui_design_material_3_expressive)
+                        },
+                        onClick = { showUiDesignModeDialog = true }
+                    )
 
-                    }
                 }
                 item("label_show_current_time_marker") {
                     SettingsSwitchRow(

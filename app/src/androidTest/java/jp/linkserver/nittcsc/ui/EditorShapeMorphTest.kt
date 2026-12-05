@@ -31,7 +31,6 @@ class EditorShapeMorphTest {
         val originalUsageMode = runBlocking(Dispatchers.IO) { dao.getUsageMode() }
         runBlocking(Dispatchers.IO) {
             preferences.setUiDesignMode(UiDesignMode.MATERIAL_3_EXPRESSIVE)
-            preferences.acknowledgeExpressiveWarning()
             dao.upsertUsageMode(UsageModeEntity(mode = SchedulerUsageMode.GENERIC.name))
             dao.upsertSettings((originalSettings ?: SettingsEntity(termStart=LocalDate.now(), termEnd=LocalDate.now().plusMonths(1)))
                 .copy(initialSetupCompleted=true,pendingLegacyTimetableYear=null,useDrawerNavigation=false))

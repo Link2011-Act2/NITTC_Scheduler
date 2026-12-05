@@ -6,28 +6,29 @@ import org.junit.Test
 class UiDesignModeTest {
 
     @Test
-    fun missingStoredValueDefaultsToMaterial3() {
-        assertEquals(UiDesignMode.MATERIAL_3, UiDesignMode.fromStoredValue(null))
+    fun defaultDesignIsMaterial3Expressive() {
+        assertEquals(UiDesignMode.MATERIAL_3_EXPRESSIVE, UiDesignMode.DEFAULT)
     }
 
     @Test
-    fun invalidStoredValueDefaultsToMaterial3() {
-        assertEquals(UiDesignMode.MATERIAL_3, UiDesignMode.fromStoredValue("NOT_A_DESIGN_MODE"))
+    fun missingStoredValueDefaultsToMaterial3Expressive() {
+        assertEquals(UiDesignMode.MATERIAL_3_EXPRESSIVE, UiDesignMode.fromStoredValue(null))
     }
 
     @Test
-    fun storedExpressiveValueIsRestored() {
+    fun invalidStoredValueDefaultsToMaterial3Expressive() {
         assertEquals(
             UiDesignMode.MATERIAL_3_EXPRESSIVE,
-            UiDesignMode.fromStoredValue(UiDesignMode.MATERIAL_3_EXPRESSIVE.name)
+            UiDesignMode.fromStoredValue("NOT_A_DESIGN_MODE")
         )
     }
 
     @Test
-    fun unavailableExpressiveModeFallsBackToMaterial3() {
+    fun explicitlyStoredValuesAreRestored() {
+        assertEquals(UiDesignMode.MATERIAL_3, UiDesignMode.fromStoredValue(UiDesignMode.MATERIAL_3.name))
         assertEquals(
-            UiDesignMode.MATERIAL_3,
-            UiDesignMode.MATERIAL_3_EXPRESSIVE.effective(expressiveAvailable = false)
+            UiDesignMode.MATERIAL_3_EXPRESSIVE,
+            UiDesignMode.fromStoredValue(UiDesignMode.MATERIAL_3_EXPRESSIVE.name)
         )
     }
 }
