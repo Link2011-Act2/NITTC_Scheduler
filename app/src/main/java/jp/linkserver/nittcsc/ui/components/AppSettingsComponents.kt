@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -25,8 +26,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,8 +47,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -57,6 +63,7 @@ import jp.linkserver.pyrite.settings.SettingsSwitchItem
 import jp.linkserver.pyrite.settings.SettingsNavigationItem
 import jp.linkserver.pyrite.settings.SettingsSplitSwitchItem
 import jp.linkserver.pyrite.settings.SettingsActionItem
+import jp.linkserver.pyrite.settings.SettingsRadioItem
 import jp.linkserver.pyrite.screen.PyriteScreenScaffold
 import jp.linkserver.pyrite.screen.PyriteBackButton
 import jp.linkserver.nittcsc.R
@@ -302,6 +309,61 @@ fun AppSettingsSwitchItem(
             horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             SettingsItemText(title, summary, Modifier.weight(1f).alpha(if (enabled) 1f else .38f))
             SettingsSwitch(checked, enabled)
+        }
+    }
+}
+
+/** 設定行の形のまま、操作部品をラジオボタンにした選択行。親には selectableGroup を付ける。 */
+@Composable
+fun AppSettingsRadioItem(
+    title: String,
+    summary: String?,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    if (LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE) {
+        SettingsRadioItem(title, selected, onClick, modifier, summary, enabled)
+        return
+    }
+    AppSettingsItem {
+        Row(modifier.fillMaxWidth().heightIn(min = 80.dp)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(20.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            SettingsItemText(title, summary, Modifier.weight(1f).alpha(if (enabled) 1f else .38f))
+            RadioButton(selected = selected, onClick = null, enabled = enabled)
+        }
+    }
+}
+
+/** 設定行の形のまま、操作部品をチェックボックスにした行。行全体で切り替える。 */
+@Composable
+fun AppSettingsCheckboxItem(
+    title: String,
+    summary: String?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    if (LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE) {
+        SettingsActionItem(
+            title, { onCheckedChange(!checked) },
+            modifier.semantics { role = Role.Checkbox; toggleableState = ToggleableState(checked) },
+            summary, enabled = enabled,
+            trailingContent = { Checkbox(checked = checked, onCheckedChange = null, enabled = enabled) }
+        )
+        return
+    }
+    AppSettingsItem {
+        Row(modifier.fillMaxWidth().heightIn(min = 80.dp)
+            .toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .padding(20.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            SettingsItemText(title, summary, Modifier.weight(1f).alpha(if (enabled) 1f else .38f))
+            Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
         }
     }
 }

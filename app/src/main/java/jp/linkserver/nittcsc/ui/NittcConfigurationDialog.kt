@@ -19,6 +19,8 @@ import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.logic.NittcAffiliationSelection
 import jp.linkserver.nittcsc.logic.academicYearForDate
 import jp.linkserver.nittcsc.ui.components.NittcAffiliationPicker
+import jp.linkserver.nittcsc.ui.components.collapseAffiliationPickersOnOutsideTap
+import jp.linkserver.nittcsc.ui.components.rememberAffiliationPickerCollapseState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -48,8 +50,10 @@ internal fun NittcConfigurationDialog(
     val scope = rememberCoroutineScope()
     val classId = affiliation.classId
     val canSave = !saving && selection != null && (selection == SchedulerUsageMode.GENERIC || (year != null && classId != null))
+    val pickerCollapse = rememberAffiliationPickerCollapseState()
     AlertDialog(
         onDismissRequest = { if (!saving && !required) onDismiss() },
+        modifier = Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse),
         properties = DialogProperties(dismissOnBackPress = !required, dismissOnClickOutside = !required),
         title = { Text(stringResource(R.string.nittc_settings_title)) },
         text = {
@@ -63,7 +67,7 @@ internal fun NittcConfigurationDialog(
                         label = { Text(stringResource(R.string.nittc_academic_year)) }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), enabled = !saving && !lockYear,
                         modifier = Modifier.fillMaxWidth())
-                    NittcAffiliationPicker(affiliation, { affiliation = it }, enabled = !saving)
+                    NittcAffiliationPicker(affiliation, { affiliation = it }, enabled = !saving, collapseState = pickerCollapse)
                     Row { Checkbox(dd, { dd = it }, enabled = !saving); Text(stringResource(R.string.nittc_dd), modifier = Modifier.padding(top = 12.dp)) }
                     Row { Checkbox(international, { international = it }, enabled = !saving); Text(stringResource(R.string.nittc_international), modifier = Modifier.padding(top = 12.dp)) }
                 }

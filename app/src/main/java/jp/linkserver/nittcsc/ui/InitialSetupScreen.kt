@@ -12,9 +12,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -25,7 +23,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import jp.linkserver.nittcsc.R
@@ -39,14 +36,16 @@ import jp.linkserver.nittcsc.logic.PeriodLabelStyle
 import jp.linkserver.nittcsc.logic.SchoolTermRef
 import jp.linkserver.nittcsc.logic.SetupExamChoice
 import jp.linkserver.nittcsc.logic.SetupTimeDraft
-import jp.linkserver.nittcsc.logic.TimetableTerm
 import jp.linkserver.nittcsc.logic.forExamTimetable
 import jp.linkserver.nittcsc.logic.schoolTermForDate
 import jp.linkserver.nittcsc.sktjf.SktjfDiscoveryResult
 import jp.linkserver.nittcsc.sktjf.SktjfFetchResult
+import jp.linkserver.nittcsc.ui.components.AppSettingsCheckboxItem
 import jp.linkserver.nittcsc.ui.components.AppSettingsGroup
-import jp.linkserver.nittcsc.ui.components.AppSettingsSwitchItem
+import jp.linkserver.nittcsc.ui.components.AppSettingsRadioItem
 import jp.linkserver.nittcsc.ui.components.NittcAffiliationPicker
+import jp.linkserver.nittcsc.ui.components.collapseAffiliationPickersOnOutsideTap
+import jp.linkserver.nittcsc.ui.components.rememberAffiliationPickerCollapseState
 import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import kotlinx.coroutines.CancellationException
@@ -131,7 +130,6 @@ internal fun InitialSetupScreen(
     }
     var dd by rememberSaveable { mutableStateOf(savedProfile?.isDd ?: false) }
     var international by rememberSaveable { mutableStateOf(savedProfile?.isInternational ?: false) }
-    var autoFill by rememberSaveable { mutableStateOf(true) }
     var draft by rememberSaveable(stateSaver = SetupDraftSaver) { mutableStateOf(InitialSetupDraft()) }
     var editingReview by rememberSaveable { mutableStateOf(false) }
     var phase by remember { mutableStateOf<AutoFillPhase>(AutoFillPhase.Idle) }
@@ -256,7 +254,9 @@ internal fun InitialSetupScreen(
         else -> true
     }
     val failed = phase as? AutoFillPhase.Failed
+    val pickerCollapse = rememberAffiliationPickerCollapseState()
     Scaffold(
+        modifier = Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse),
         topBar = { TopAppBar(title = { Text(stringResource(R.string.setup_title)) }) },
         bottomBar = {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(16.dp),
@@ -274,14 +274,26 @@ internal fun InitialSetupScreen(
                     }
                     return@Column
                 }
+                if (step == SetupStep.AUTO_FILL) {
+                    // 選んでから開始するのではなく、押したボタンの処理をそのまま始める。
+                    Button(onClick = { startNittc(true) }, enabled = !working, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.setup_auto_fill_yes))
+                    }
+                    OutlinedButton(onClick = { startNittc(false) }, enabled = !working, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.setup_manual_input))
+                    }
+                    TextButton(onClick = ::back, enabled = !working, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.setup_back))
+                    }
+                    return@Column
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (step != SetupStep.SCHOOL) OutlinedButton(onClick = ::back, enabled = !working, modifier = Modifier.weight(1f)) {
                         Text(stringResource(R.string.setup_back))
                     }
-                    val last = step == SetupStep.REVIEW || step == SetupStep.AUTO_FILL
+                    val last = step == SetupStep.REVIEW
                     Button(enabled = !working && canContinue, modifier = Modifier.weight(2f), onClick = {
                         when {
-                            step == SetupStep.AUTO_FILL -> startNittc(autoFill)
                             step == SetupStep.REVIEW -> scope.launch {
                                 busy = true
                                 error = null
@@ -328,12 +340,11 @@ internal fun InitialSetupScreen(
                 }), style = MaterialTheme.typography.headlineSmall)
                 when (current) {
                     SetupStep.SCHOOL -> {
-                        Column(Modifier.selectableGroup()) {
-                            SetupRadioRow(stringResource(R.string.setup_school_nittc), school == SchedulerUsageMode.NITTC,
-                                enabled = !working) { school = SchedulerUsageMode.NITTC }
-                            SetupRadioRow(stringResource(R.string.setup_school_other), school == SchedulerUsageMode.GENERIC,
-                                enabled = !working) { school = SchedulerUsageMode.GENERIC }
-                        }
+                        SetupRadioGroup(
+                            listOf(SchedulerUsageMode.NITTC to R.string.setup_school_nittc,
+                                SchedulerUsageMode.GENERIC to R.string.setup_school_other),
+                            school, enabled = !working
+                        ) { school = it }
                         Text(stringResource(R.string.setup_school_description), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton(enabled = !working, onClick = {
@@ -344,37 +355,37 @@ internal fun InitialSetupScreen(
                         Text(stringResource(R.string.setup_affiliation_year, target.academicYear),
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         NittcAffiliationPicker(affiliation, { affiliation = it },
-                            enabled = !working)
+                            enabled = !working, collapseState = pickerCollapse)
+                        // DDと留学生は独立して選べる。
                         AppSettingsGroup {
                             item("dd") {
-                                AppSettingsSwitchItem(stringResource(R.string.nittc_dd), null, dd, { dd = it }, enabled = !working)
+                                AppSettingsCheckboxItem(stringResource(R.string.nittc_dd), null, dd, { dd = it }, enabled = !working)
                             }
                             item("international") {
-                                AppSettingsSwitchItem(stringResource(R.string.nittc_international), null, international,
+                                AppSettingsCheckboxItem(stringResource(R.string.nittc_international), null, international,
                                     { international = it }, enabled = !working)
                             }
                         }
                     }
                     SetupStep.AUTO_FILL -> {
-                        val termLabel = stringResource(if (target.term == TimetableTerm.FIRST) R.string.sktjf_first_term else R.string.sktjf_second_term)
-                        Text(stringResource(R.string.setup_auto_fill_description, target.academicYear, termLabel,
-                            affiliation.classId.orEmpty()))
-                        Column(Modifier.selectableGroup()) {
-                            SetupRadioRow(stringResource(R.string.setup_auto_fill_yes), autoFill, enabled = !working) { autoFill = true }
-                            SetupRadioRow(stringResource(R.string.setup_auto_fill_no), !autoFill, enabled = !working) { autoFill = false }
+                        Text(stringResource(R.string.setup_auto_fill_description))
+                        (phase as? AutoFillPhase.Working)?.let {
+                            Text(stringResource(it.progress), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(stringResource(R.string.setup_auto_fill_later), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        (phase as? AutoFillPhase.Working)?.let { Text(stringResource(it.progress)) }
                     }
                     SetupStep.PATTERNS -> {
                         Text(stringResource(R.string.setup_patterns_description))
-                        SetupCheckRow(stringResource(R.string.label_semester_timetables),
-                            stringResource(R.string.desc_semester_timetables), draft.semester) {
-                            draft = draft.copy(semester = it)
+                        AppSettingsGroup {
+                            item("semester") {
+                                AppSettingsCheckboxItem(stringResource(R.string.label_semester_timetables),
+                                    stringResource(R.string.desc_semester_timetables), draft.semester,
+                                    { draft = draft.copy(semester = it) })
+                            }
+                            item("ab") {
+                                AppSettingsCheckboxItem(stringResource(R.string.setup_ab_label),
+                                    stringResource(R.string.setup_ab_description), draft.ab, { draft = draft.copy(ab = it) })
+                            }
                         }
-                        SetupCheckRow(stringResource(R.string.setup_ab_label),
-                            stringResource(R.string.setup_ab_description), draft.ab) { draft = draft.copy(ab = it) }
                         if (!draft.semester && !draft.ab) Text(stringResource(R.string.setup_same_year))
                     }
                     SetupStep.REGULAR -> {
@@ -389,29 +400,18 @@ internal fun InitialSetupScreen(
                                     tsuruokaPreset = false)
                             }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_preset_90)) }
                         }
-                        SetupTimeEditor(draft.regular, draft.labelStyle) { draft = draft.copy(regular = it) }
-                        Text(stringResource(R.string.label_koshi_notation), style = MaterialTheme.typography.titleMedium)
-                        Column(Modifier.selectableGroup()) {
-                            PeriodLabelStyle.entries.forEach { style ->
-                                SetupRadioRow(stringResource(when (style) {
-                                    PeriodLabelStyle.PAIR_KOSHI -> R.string.period_label_pair_koshi
-                                    PeriodLabelStyle.SINGLE_KOSHI -> R.string.period_label_single_koshi
-                                    PeriodLabelStyle.KOMA -> R.string.period_label_koma
-                                }), draft.labelStyle == style) { draft = draft.copy(labelStyle = style) }
-                            }
-                        }
+                        // 校時表記は昼休みの長さの直下で選び、プレビューへすぐ反映する。
+                        SetupTimeEditor(draft.regular, draft.labelStyle,
+                            onLabelStyleChange = { draft = draft.copy(labelStyle = it) }) { draft = draft.copy(regular = it) }
                         Text(stringResource(R.string.setup_arrival_description), style = MaterialTheme.typography.bodySmall)
                     }
                     SetupStep.EXAM -> {
-                        Column(Modifier.selectableGroup()) {
-                            SetupExamChoice.entries.forEach { choice ->
-                                SetupRadioRow(stringResource(when (choice) {
-                                    SetupExamChoice.SEPARATE -> R.string.setup_exam_separate
-                                    SetupExamChoice.SAME -> R.string.setup_exam_same
-                                    SetupExamChoice.LATER -> R.string.setup_exam_later
-                                }), draft.examChoice == choice) { draft = draft.copy(examChoice = choice) }
-                            }
-                        }
+                        SetupRadioGroup(
+                            listOf(SetupExamChoice.SEPARATE to R.string.setup_exam_separate,
+                                SetupExamChoice.SAME to R.string.setup_exam_same,
+                                SetupExamChoice.LATER to R.string.setup_exam_later),
+                            draft.examChoice
+                        ) { draft = draft.copy(examChoice = it) }
                         if (draft.examChoice == SetupExamChoice.SEPARATE) {
                             SetupTimeEditor(draft.exam, draft.labelStyle.forExamTimetable(), exam = true) {
                                 draft = draft.copy(exam = it)
@@ -466,32 +466,27 @@ internal fun InitialSetupScreen(
     }
 }
 
+/** 設定行をつないだラジオボタンの選択肢。 */
 @Composable
-internal fun SetupCheckRow(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = onChange)
-        .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked, onCheckedChange = null)
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(description, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun <T> SetupRadioGroup(
+    options: List<Pair<T, Int>>,
+    selected: T?,
+    enabled: Boolean = true,
+    onSelect: (T) -> Unit
+) {
+    AppSettingsGroup(Modifier.selectableGroup()) {
+        options.forEach { (value, label) ->
+            item(value.toString()) {
+                AppSettingsRadioItem(stringResource(label), null, selected == value, { onSelect(value) }, enabled = enabled)
+            }
         }
     }
 }
 
 @Composable
-private fun SetupRadioRow(title: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-        .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected, onClick = null, enabled = enabled)
-        Text(title, modifier = Modifier.weight(1f).padding(start = 12.dp))
-    }
-}
-
-@Composable
 private fun SetupTimeEditor(
-    draft: SetupTimeDraft, style: PeriodLabelStyle, exam: Boolean = false, onChange: (SetupTimeDraft) -> Unit
+    draft: SetupTimeDraft, style: PeriodLabelStyle, exam: Boolean = false,
+    onLabelStyleChange: ((PeriodLabelStyle) -> Unit)? = null, onChange: (SetupTimeDraft) -> Unit
 ) {
     SetupField(stringResource(R.string.setup_max_periods), draft.count) { onChange(draft.copy(count = it)) }
     SetupField(stringResource(if (exam) R.string.setup_exam_start else R.string.label_first_period_start),
@@ -501,6 +496,7 @@ private fun SetupTimeEditor(
     SetupField(stringResource(R.string.setup_break_minutes), draft.breakMinutes) { onChange(draft.copy(breakMinutes = it)) }
     SetupField(stringResource(R.string.setup_lunch_after), draft.lunchAfter) { onChange(draft.copy(lunchAfter = it)) }
     SetupField(stringResource(R.string.setup_lunch_minutes), draft.lunchMinutes) { onChange(draft.copy(lunchMinutes = it)) }
+    onLabelStyleChange?.let { PeriodLabelStyleDropdown(style, it) }
     SetupTimePreview(draft, style)
 }
 
@@ -520,16 +516,32 @@ private fun SetupTimePreview(draft: SetupTimeDraft, style: PeriodLabelStyle) {
     if (values == null) {
         Text(stringResource(R.string.setup_invalid_time), color = MaterialTheme.colorScheme.error)
     } else {
-        Text(stringResource(R.string.label_timetable_blocks), style = MaterialTheme.typography.titleSmall)
-        slots.forEach { slot ->
-            Text(stringResource(R.string.setup_preview_slot, slot.label, slot.start.toString(), slot.end.toString()))
-            if (values.lunchAfter == slot.index + 1) {
-                Text(stringResource(R.string.setup_preview_lunch, values.lunchMinutes),
-                    color = MaterialTheme.colorScheme.primary)
+        // 設定画面の授業時間一覧と同じ行で表示する。
+        val rows = remember(slots, values) {
+            buildList {
+                slots.forEach { slot ->
+                    add(SetupPreviewRow("period-${slot.index}", slot.label, slot.start, slot.end, false))
+                    if (values.lunchAfter == slot.index + 1 && slot.index < slots.lastIndex) {
+                        add(SetupPreviewRow("lunch", null, slot.end, slots[slot.index + 1].start, true))
+                    }
+                }
+            }
+        }
+        val lunchLabel = stringResource(R.string.label_lunch_break)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.label_timetable_blocks), style = MaterialTheme.typography.bodyMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            TimeBlockList(rows, key = { it.key }) { row ->
+                TimeBlockRowContent(row.label ?: lunchLabel,
+                    stringResource(R.string.setup_preview_range, row.start.toString(), row.end.toString()), row.isLunch)
             }
         }
     }
 }
+
+private data class SetupPreviewRow(
+    val key: String, val label: String?, val start: java.time.LocalTime, val end: java.time.LocalTime, val isLunch: Boolean
+)
 
 @Composable
 private fun SetupReviewCard(title: String, onEdit: () -> Unit, content: @Composable ColumnScope.() -> Unit) {

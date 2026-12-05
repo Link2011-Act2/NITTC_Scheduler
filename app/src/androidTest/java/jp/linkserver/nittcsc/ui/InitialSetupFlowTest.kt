@@ -32,11 +32,11 @@ class InitialSetupFlowTest {
     private class Fixture(val context: Context, val db: AppDatabase, val repository: SchedulerRepository,
         val prefs: android.content.SharedPreferences)
 
-    private fun withFixture(test: (Fixture) -> Unit) {
+    private fun withFixture(prepare: suspend (SchedulerRepository, AppDatabase) -> Unit = { _, _ -> }, test: (Fixture) -> Unit) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         val repository = SchedulerRepository(db, UiDesignPreferences(context))
-        runBlocking { repository.initialize() }
+        runBlocking { repository.initialize(); prepare(repository, db) }
         val prefsName = "setup-test-${UUID.randomUUID()}"
         val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val store = ViewModelStore()
@@ -75,8 +75,8 @@ class InitialSetupFlowTest {
         compose.onNodeWithText(context.getString(R.string.nittc_dd)).performClick()
         compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
         waitForText(context.getString(R.string.setup_auto_fill_title))
-        compose.onNodeWithText(context.getString(R.string.setup_auto_fill_no)).performClick()
-        compose.onNodeWithText(context.getString(R.string.setup_start)).performClick()
+        // 「手動で入力する」を押すだけで開始し、配信時間割は適用しない。
+        compose.onNodeWithText(context.getString(R.string.setup_manual_input)).performClick()
         waitForText("setup-finished")
         val dao = fixture.db.schedulerDao()
         val settings = runBlocking { dao.getSettings() }!!
@@ -122,20 +122,25 @@ class InitialSetupFlowTest {
         check()
     }
 
-    @Test fun interruptedSchoolSetupIsNotCompletedAndResumesWithSavedAffiliation() = withFixture { fixture ->
-        val term = currentSchoolTerm(runBlocking { fixture.db.schedulerDao().getSettings() })
+    // 所属を保存した後に中断し、再起動した状態から始める。
+    @Test fun interruptedSchoolSetupIsNotCompletedAndResumesWithSavedAffiliation() = withFixture(prepare = { repository, db ->
+        val term = currentSchoolTerm(db.schedulerDao().getSettings())
         val profile = jp.linkserver.nittcsc.data.NittcProfileEntity(term.academicYear, "UNDERGRADUATE", 2, "2E", false, true)
-        assertTrue(runBlocking { fixture.repository.saveInitialNittcSetup(profile) })
+        assertTrue(repository.saveInitialNittcSetup(profile))
+        repository.initialize()
+    }) { fixture ->
+        val term = currentSchoolTerm(runBlocking { fixture.db.schedulerDao().getSettings() })
         // 所属を保存しただけでは完了扱いにならない。
-        runBlocking { SchedulerRepository(fixture.db, UiDesignPreferences(fixture.context)).initialize() }
         assertFalse(runBlocking { fixture.db.schedulerDao().getSettings() }!!.initialSetupCompleted)
         waitForText(fixture.context.getString(R.string.setup_school_title))
         compose.onNodeWithText(fixture.context.getString(R.string.setup_next)).performClick()
         waitForText(fixture.context.getString(R.string.setup_affiliation_title))
         compose.onNodeWithText(fixture.context.getString(R.string.setup_next)).performClick()
         waitForText(fixture.context.getString(R.string.setup_auto_fill_title))
-        compose.onNodeWithText(fixture.context.getString(R.string.setup_auto_fill_description, term.academicYear,
-            fixture.context.getString(if (term.sktjfCode == "S") R.string.sktjf_first_term else R.string.sktjf_second_term), "2E"))
-            .assertExists()
+        compose.onNodeWithText(fixture.context.getString(R.string.setup_auto_fill_description)).assertExists()
+        compose.onNodeWithText(fixture.context.getString(R.string.setup_auto_fill_yes)).assertExists()
+        compose.onNodeWithText(fixture.context.getString(R.string.setup_manual_input)).assertExists()
+        // 選択を挟まずに開始するため「この設定で始める」は出さない。
+        assertTrue(compose.onAllNodesWithText(fixture.context.getString(R.string.setup_start)).fetchSemanticsNodes().isEmpty())
     }
 }

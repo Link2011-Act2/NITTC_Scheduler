@@ -233,7 +233,6 @@ internal fun LegacySettingsScreen(
     var periodLabelStyle by remember(s) {
         mutableStateOf(s?.periodLabelStyle ?: PeriodLabelStyle.PAIR_KOSHI)
     }
-    var showPeriodLabelStyleMenu by rememberSaveable { mutableStateOf(false) }
     // 登下校時刻（空文字 = 未設定）
     var arrivalHour by remember(s) { mutableStateOf(if (s?.arrivalTimeAuto == false && (s.arrivalHour >= 0)) s.arrivalHour.toString() else "") }
     var arrivalMinute by remember(s) { mutableStateOf(if (s?.arrivalTimeAuto == false && (s.arrivalMinute >= 0)) s.arrivalMinute.toString().padStart(2,'0') else "") }
@@ -978,42 +977,7 @@ internal fun LegacySettingsScreen(
                 }
                 if (timetableSettingsPage == TimetableSettingsPage.LESSON || expandTimetableSettings) {
                     item("label_koshi_notation", contentPadding = PaddingValues(20.dp)) {
-                        ExposedDropdownMenuBox(
-                            expanded = showPeriodLabelStyleMenu,
-                            onExpandedChange = {
-                                showPeriodLabelStyleMenu = !showPeriodLabelStyleMenu
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            OutlinedTextField(
-                                value = stringResource(periodLabelStyle.labelRes),
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text(stringResource(R.string.label_koshi_notation)) },
-                                trailingIcon = {
-                                    ExposedDropdownMenuDefaults.TrailingIcon(
-                                        expanded = showPeriodLabelStyleMenu
-                                    )
-                                },
-                                modifier = Modifier
-                                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                                    .fillMaxWidth()
-                            )
-                            ExposedDropdownMenu(
-                                expanded = showPeriodLabelStyleMenu,
-                                onDismissRequest = { showPeriodLabelStyleMenu = false }
-                            ) {
-                                PeriodLabelStyle.entries.forEach { style ->
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(style.labelRes)) },
-                                        onClick = {
-                                            periodLabelStyle = style
-                                            showPeriodLabelStyleMenu = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                        PeriodLabelStyleDropdown(periodLabelStyle, { periodLabelStyle = it })
                     }
 
                     if (enabledAdvancedTimeSettingsUi) {
@@ -1896,58 +1860,39 @@ private fun AdvancedTimeBlocksEditor(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column {
-                val displayedLunchAfterPeriod = previewLunchAfterPeriod ?: lunchAfterPeriod
-                val items = buildAdvancedTimeItems(
-                    periodRanges = periodRanges,
-                    lunchRange = lunchRange,
-                    lunchAfterPeriod = displayedLunchAfterPeriod,
-                    periodLabelStyle = periodLabelStyle,
-                    arrivalHour = arrivalHour,
-                    arrivalMinute = arrivalMinute,
-                    departureHour = departureHour,
-                    departureMinute = departureMinute,
-                    startLabel = startLabel,
-                    showEndPoint = showEndPoint,
-                    startPointOptional = startPointOptional
-                )
-                items.forEachIndexed { index, item ->
-                    key(item.key) {
-                        CompactTimeListRow(
-                            item = item,
-                            rowIndex = index,
-                            lunchAfterPeriod = displayedLunchAfterPeriod,
-                            expanded = expandedItemKey == item.key,
-                            isDraggingLunch = isDraggingLunch && item.isLunch,
-                            onToggleExpanded = {
-                                onExpandedItemChange(if (expandedItemKey == item.key) null else item.key)
-                            },
-                            onRangeChange = { updated ->
-                                onRangeChange(item.periodIndex, item.isLunch, updated)
-                            },
-                            onPointChange = { updated -> onPointChange(item.key, updated) },
-                            onLunchDragStart = onLunchDragStart,
-                            onLunchDragPreview = onLunchDragPreview,
-                            onLunchDragEnd = onLunchDragEnd,
-                            onLunchDragCancel = onLunchDragCancel
-                        )
-                    }
-                    if (index < items.lastIndex) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .height(1.dp)
-                        ) {}
-                    }
-                }
-            }
+        val displayedLunchAfterPeriod = previewLunchAfterPeriod ?: lunchAfterPeriod
+        val items = buildAdvancedTimeItems(
+            periodRanges = periodRanges,
+            lunchRange = lunchRange,
+            lunchAfterPeriod = displayedLunchAfterPeriod,
+            periodLabelStyle = periodLabelStyle,
+            arrivalHour = arrivalHour,
+            arrivalMinute = arrivalMinute,
+            departureHour = departureHour,
+            departureMinute = departureMinute,
+            startLabel = startLabel,
+            showEndPoint = showEndPoint,
+            startPointOptional = startPointOptional
+        )
+        TimeBlockList(items, key = { it.key }) { item ->
+            CompactTimeListRow(
+                item = item,
+                rowIndex = items.indexOf(item),
+                lunchAfterPeriod = displayedLunchAfterPeriod,
+                expanded = expandedItemKey == item.key,
+                isDraggingLunch = isDraggingLunch && item.isLunch,
+                onToggleExpanded = {
+                    onExpandedItemChange(if (expandedItemKey == item.key) null else item.key)
+                },
+                onRangeChange = { updated ->
+                    onRangeChange(item.periodIndex, item.isLunch, updated)
+                },
+                onPointChange = { updated -> onPointChange(item.key, updated) },
+                onLunchDragStart = onLunchDragStart,
+                onLunchDragPreview = onLunchDragPreview,
+                onLunchDragEnd = onLunchDragEnd,
+                onLunchDragCancel = onLunchDragCancel
+            )
         }
     }
 
@@ -1978,13 +1923,6 @@ private fun AdvancedTimeBlocksEditor(
         }
     }
 }
-
-private val PeriodLabelStyle.labelRes: Int
-    get() = when (this) {
-        PeriodLabelStyle.PAIR_KOSHI -> R.string.period_label_pair_koshi
-        PeriodLabelStyle.SINGLE_KOSHI -> R.string.period_label_single_koshi
-        PeriodLabelStyle.KOMA -> R.string.period_label_koma
-    }
 
 private data class LegacyAdvancedTimeListItem(
     val key: String,
@@ -2202,39 +2140,14 @@ private fun CompactTimeListRow(
                     measuredRowHeightPx = it.height.toFloat()
                 }
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (item.isLunch) {
-                        Text(
-                            text = "≡",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Text(
-                        text = item.label,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (item.isLunch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Text(
-                    text = item.range?.let(::formatTimeRangeDraft)
-                        ?: item.point?.let(::formatLegacyTimePointDraft)
-                        ?: "--:--",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            TimeBlockRowContent(
+                label = item.label,
+                value = item.range?.let(::formatTimeRangeDraft)
+                    ?: item.point?.let(::formatLegacyTimePointDraft)
+                    ?: "--:--",
+                isLunch = item.isLunch,
+                showDragHandle = item.isLunch
+            )
         }
         if (expanded) {
             Surface(

@@ -42,8 +42,16 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Text
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -102,23 +110,84 @@ private const val WheelOverscrollResistance = 0.35f
 private const val WheelOverscrollLimit = 0.6f
 
 /**
+ * 画面内の所属ピッカーを、操作部品のない場所のタップでまとめて折りたたむための状態。
+ * 画面またはダイアログの外枠に [collapseAffiliationPickersOnOutsideTap] を付け、
+ * 同じ状態を [NittcAffiliationPicker] に渡す。
+ */
+@Stable
+internal class AffiliationPickerCollapseState {
+    private val collapseActions = mutableMapOf<Any, () -> Unit>()
+    /** ピッカーの中で始まった操作のポインターID。外側タップとして扱わない。 */
+    private var insidePointer: PointerId? = null
+
+    internal fun register(token: Any, collapse: () -> Unit) { collapseActions[token] = collapse }
+    internal fun unregister(token: Any) { collapseActions.remove(token) }
+    internal fun markInside(pointer: PointerId) { insidePointer = pointer }
+    internal fun startedInside(pointer: PointerId) = insidePointer == pointer
+    internal fun collapseAll() { collapseActions.values.toList().forEach { it() } }
+}
+
+@Composable
+internal fun rememberAffiliationPickerCollapseState(): AffiliationPickerCollapseState =
+    remember { AffiliationPickerCollapseState() }
+
+/**
+ * 子の操作部品が処理しなかったタップだけを外側タップとして扱い、ピッカーを折りたたむ。
+ * イベントは消費しないため、子の操作・スクロール・スワイプを妨げない。
+ * ボタン・スイッチ・チェックボックス・ラジオボタン・入力欄・クリック可能な行は
+ * タップを消費するので対象外になり、指が動いたスクロールも対象外になる。
+ */
+internal fun Modifier.collapseAffiliationPickersOnOutsideTap(state: AffiliationPickerCollapseState): Modifier =
+    pointerInput(state) {
+        awaitEachGesture {
+            // Finalパスは子のMainパス（クリック・スクロールの処理）の後に届く。
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+            if (down.isConsumed || state.startedInside(down.id)) return@awaitEachGesture
+            val slop = viewConfiguration.touchSlop
+            while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Final).changes
+                    .firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                if (change.isConsumed || (change.position - down.position).getDistance() > slop) return@awaitEachGesture
+                if (change.changedToUp()) {
+                    state.collapseAll()
+                    return@awaitEachGesture
+                }
+            }
+        }
+    }
+
+/**
  * 学年と組・コースを選ぶ所属ピッカー。各ボックスはタップすると同じコンテナのまま
  * 縦に伸びてホイールへ変形する。値はスクロールの静止または項目タップでのみ確定し、
  * [onSelectionChange] には常に [NittcAffiliationSelection] の有効な状態だけを渡す。
- * 保存は呼び出し側の確定操作に任せる。
+ * 保存は呼び出し側の確定操作に任せる。[collapseState] を渡すと外側タップで折りたたむ。
  */
 @Composable
 internal fun NittcAffiliationPicker(
     selection: NittcAffiliationSelection,
     onSelectionChange: (NittcAffiliationSelection) -> Unit,
     enabled: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    collapseState: AffiliationPickerCollapseState? = null
 ) {
     val reducedMotion = rememberReducedMotion()
     val motion = MaterialTheme.motionScheme
     val spatialFloat: AnimationSpec<Float> = if (reducedMotion) snap() else motion.defaultSpatialSpec()
     var gradeExpanded by rememberSaveable { mutableStateOf(false) }
     var classExpanded by rememberSaveable { mutableStateOf(false) }
+    // 折りたたみは表示状態だけを戻し、選択値や保存済みの所属は変更しない。
+    if (collapseState != null) {
+        val token = remember { Any() }
+        DisposableEffect(collapseState, token) {
+            collapseState.register(token) { gradeExpanded = false; classExpanded = false }
+            onDispose { collapseState.unregister(token) }
+        }
+    }
+    val insideTracking = if (collapseState == null) Modifier else Modifier.pointerInput(collapseState) {
+        awaitEachGesture {
+            collapseState.markInside(awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).id)
+        }
+    }
     val gradeProgress by animateFloatAsState(if (gradeExpanded) 1f else 0f, spatialFloat, label = "gradeExpansion")
     val classProgress by animateFloatAsState(if (classExpanded) 1f else 0f, spatialFloat, label = "classExpansion")
     val latest by rememberUpdatedState(selection)
@@ -134,7 +203,7 @@ internal fun NittcAffiliationPicker(
     val gradeDescriptions = NittcAffiliationSelection.GRADES.map { stringResource(R.string.nittc_grade_value, it) }
 
     val itemPx = with(LocalDensity.current) { itemHeight.toPx() }
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+    Row(modifier.fillMaxWidth().then(insideTracking), verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f).alignSelectedRow(itemPx, { gradeProgress }, { classProgress }), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(gradeLabel, style = labelStyle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
