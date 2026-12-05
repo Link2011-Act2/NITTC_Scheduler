@@ -645,7 +645,7 @@
     <string name="setup_affiliation_title">所属を選んでください</string>
     <string name="setup_affiliation_year">%d年度の所属</string>
     <string name="setup_auto_fill_title">準備ができました</string>
-    <string name="setup_auto_fill_description">配信時間割を使って、時間割を自動で入力できます。自分で入力することもできます。</string>
+    <string name="setup_auto_fill_description">時間割を自動入力できますが、どうしますか？\n\n⚠️ 時間割配信では適当な時間割が配信されることがあり、見づらいところもあると思います。後で手動で編集もできます</string>
     <string name="setup_auto_fill_yes">自動入力する</string>
     <string name="setup_manual_input">手動で入力する</string>
     <string name="setup_auto_fill_cancelled">時間割は入力されていません。</string>
