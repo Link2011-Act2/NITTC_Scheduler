@@ -10,8 +10,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -19,9 +19,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -143,10 +148,14 @@ internal fun InitialSetupScreen(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
-    val scroll = rememberScrollState()
     val latestProfiles by rememberUpdatedState(state.nittcProfiles)
     val working = busy || phase is AutoFillPhase.Working || phase is AutoFillPhase.Importing
-    LaunchedEffect(step) { scroll.scrollTo(0); error = null }
+    // M3Eの各ページの保存状態。表示中以外のページは戻ってきたときに先頭から始めるため、保存しない。
+    val pageStates = rememberSaveableStateHolder()
+    LaunchedEffect(step) {
+        error = null
+        SetupStep.entries.filter { it != step }.forEach { pageStates.removeState(it.name) }
+    }
 
     fun profile(): NittcProfileEntity? = affiliation.classId?.let {
         NittcProfileEntity(target.academicYear, NittcProgram.UNDERGRADUATE.name, affiliation.grade, it, dd,
@@ -323,9 +332,15 @@ internal fun InitialSetupScreen(
             }
         }
     }
+    // 下部の操作ボタンはページに重ねて置き、その高さ分だけページ末尾に余白を入れる。
+    // 遷移領域の高さをステップによって変えないため（変わるとAnimatedContentのサイズ補間で縦にずれる）。
+    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    val bottomBarHeight = with(LocalDensity.current) { bottomBarHeightPx.toDp() }
     val page: @Composable (SetupStep) -> Unit = { current ->
+        // ページごとにスクロール状態を持つ。退出中のページは位置を保ったまま去り、表示するページは先頭から始まる。
+        val pageScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
         // M3Eでは設定画面（AppSettingsScaffold）と同じ余白にそろえる。
-        Column(Modifier.fillMaxSize().verticalScroll(if (current == step) scroll else rememberScrollState())
+        Column(Modifier.fillMaxSize().verticalScroll(pageScroll).padding(bottom = bottomBarHeight)
             .then(if (expressive) Modifier.padding(horizontal = 20.dp, vertical = 18.dp) else Modifier.padding(20.dp)),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(stringResource(R.string.setup_progress, current.position, current.total(school)),
@@ -444,41 +459,51 @@ internal fun InitialSetupScreen(
             }
         }
     }
+    // 画面下部に固定する操作ボタン。ページの上に重ね、背景で下のページ内容を隠す。
+    val overlaidBottomBar: @Composable BoxScope.(Color) -> Unit = { color ->
+        Surface(color = color, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            .onSizeChanged { bottomBarHeightPx = it.height }) { bottomBar() }
+    }
     if (expressive) {
-        // 設定画面と同じPyriteの画面構成と遷移を使う。操作ボタンは画面下部に固定する。
+        // 設定画面と同じPyriteの画面構成と遷移を使う。
         PyriteScreenScaffold(stringResource(R.string.setup_title),
             Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse)) { padding ->
-            Column(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+            Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
                 PyriteScreenTransition(
                     targetState = step,
                     direction = { initial, target ->
                         if (target.position >= initial.position) PyriteNavigationDirection.Forward
                         else PyriteNavigationDirection.Backward
                     },
-                    modifier = Modifier.weight(1f),
-                    contentKey = { it.name }
+                    contentKey = { it.name },
+                    stateHolder = pageStates
                 ) { current -> AdaptiveContentPane { page(current) } }
-                bottomBar()
+                overlaidBottomBar(MaterialTheme.colorScheme.surface)
             }
         }
     } else {
         Scaffold(
             modifier = Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse),
-            topBar = { TopAppBar(title = { Text(stringResource(R.string.setup_title)) }) },
-            bottomBar = bottomBar
+            topBar = { TopAppBar(title = { Text(stringResource(R.string.setup_title)) }) }
         ) { padding ->
             val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
             val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-            AnimatedContent(
-                targetState = step,
-                transitionSpec = {
-                    val forward = targetState.position >= initialState.position
-                    (slideInHorizontally(spatial) { if (forward) it / 4 else -it / 4 } + fadeIn(effects)) togetherWith
-                        (slideOutHorizontally(spatial) { if (forward) -it / 4 else it / 4 } + fadeOut(effects))
-                },
-                label = "initial-setup-step",
-                modifier = Modifier.padding(padding).fillMaxSize()
-            ) { current -> page(current) }
+            // 下端の余白は重ねた操作ボタンが受け持つ。上と左右はこれまでどおりScaffoldの余白を使う。
+            val direction = LocalLayoutDirection.current
+            Box(Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(direction),
+                top = padding.calculateTopPadding(), end = padding.calculateEndPadding(direction))) {
+                AnimatedContent(
+                    targetState = step,
+                    transitionSpec = {
+                        val forward = targetState.position >= initialState.position
+                        (slideInHorizontally(spatial) { if (forward) it / 4 else -it / 4 } + fadeIn(effects)) togetherWith
+                            (slideOutHorizontally(spatial) { if (forward) -it / 4 else it / 4 } + fadeOut(effects))
+                    },
+                    label = "initial-setup-step",
+                    modifier = Modifier.fillMaxSize()
+                ) { current -> page(current) }
+                overlaidBottomBar(MaterialTheme.colorScheme.background)
+            }
         }
     }
     (phase as? AutoFillPhase.Importing)?.let { importing ->

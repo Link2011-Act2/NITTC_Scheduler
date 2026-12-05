@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -93,6 +94,74 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         waitForText(text(R.string.setup_patterns_title))
         compose.onNodeWithText(text(R.string.setup_progress).format(2, 5)).assertExists()
         assertFalse(runBlocking { fixture.db.schedulerDao().getSettings() }!!.initialSetupCompleted)
+    }
+
+    /** 表示中（切り取られていない）のテキストの上端。 */
+    private fun visibleTops(text: String) = compose.onAllNodesWithText(text, useUnmergedTree = true)
+        .fetchSemanticsNodes().map { it.boundsInRoot }.filter { it.height > 0f }.map { it.top }
+
+    /** 操作から1フレームずつ進め、遷移元・遷移先の基準テキストが縦に動かないことを確かめる。 */
+    private fun assertHorizontalOnly(fromAnchor: String, toAnchor: String, expectedTop: Float, action: () -> Unit) {
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        action()
+        repeat(40) { frame ->
+            (visibleTops(fromAnchor) + visibleTops(toAnchor)).forEach {
+                assertEquals("frame $frame", expectedTop, it, 1f)
+            }
+            compose.mainClock.advanceTimeByFrame()
+        }
+        compose.mainClock.autoAdvance = true
+        waitForText(toAnchor)
+    }
+
+    // 下部の操作ボタンの高さが変わる遷移でも、ページは横にだけ動く（縦にずれない）。
+    @Test fun stepTransitionsDoNotMovePagesVertically() = withFixture { fixture ->
+        fun text(id: Int) = fixture.context.getString(id)
+        val school = text(R.string.setup_school_title)
+        val affiliation = text(R.string.setup_affiliation_title)
+        waitForText(school)
+        compose.waitForIdle()
+        val titleTop = visibleTops(school).single()
+        assertHorizontalOnly(school, affiliation, titleTop) { compose.onNodeWithText(text(R.string.setup_school_nittc)).performClick() }
+        assertHorizontalOnly(affiliation, school, titleTop) { compose.onNodeWithText(text(R.string.setup_back)).performClick() }
+        assertHorizontalOnly(school, affiliation, titleTop) { compose.onNodeWithText(text(R.string.setup_school_nittc)).performClick() }
+        compose.onNode(hasContentDescription(text(R.string.nittc_class_group))).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("3")).performClick()
+        assertHorizontalOnly(affiliation, text(R.string.setup_auto_fill_title), titleTop) {
+            compose.onNodeWithText(text(R.string.setup_next)).performClick()
+        }
+    }
+
+    // スクロールしたページから進んでも、退出中のページはスクロール位置を保ったまま去る。
+    @Test fun scrolledPageKeepsPositionWhileLeaving() = withFixture { fixture ->
+        fun text(id: Int) = fixture.context.getString(id)
+        waitForText(text(R.string.setup_school_other))
+        compose.onNodeWithText(text(R.string.setup_school_other)).performClick()
+        waitForText(text(R.string.setup_patterns_title))
+        compose.onNodeWithText(text(R.string.setup_next)).performClick()
+        waitForText(text(R.string.setup_regular_title))
+        val bottomText = text(R.string.setup_arrival_description)
+        compose.onNodeWithText(bottomText).performScrollTo()
+        compose.waitForIdle()
+        val scrolledTop = visibleTops(bottomText).single()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText(text(R.string.setup_next)).performClick()
+        repeat(6) { frame ->
+            // 退出中もスクロール位置のまま見えている（先頭へ戻ると画面外へ消える）。
+            val tops = visibleTops(bottomText)
+            assertTrue("frame $frame", tops.isNotEmpty())
+            tops.forEach { assertEquals("frame $frame", scrolledTop, it, 1f) }
+            compose.mainClock.advanceTimeByFrame()
+        }
+        compose.mainClock.autoAdvance = true
+        waitForText(text(R.string.setup_exam_title))
+        // 戻ったページは先頭から表示する。
+        compose.onNodeWithText(text(R.string.setup_back)).performClick()
+        waitForText(text(R.string.setup_regular_title))
+        compose.waitForIdle()
+        assertEquals(1, visibleTops(text(R.string.setup_regular_title)).size)
     }
 
     @Test fun declinedAutoFillCompletesSchoolSetupWithoutTimetable() = withFixture { fixture ->
