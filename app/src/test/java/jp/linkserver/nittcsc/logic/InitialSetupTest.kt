@@ -23,6 +23,21 @@ class InitialSetupTest {
     }
 
     @Test
+    fun schoolPresetCanBeSavedWithoutCompletingSetup() {
+        val saved = InitialSetupDraft.tsuruoka().applyTo(settings, complete = false)
+        assertFalse(saved.initialSetupCompleted)
+        assertEquals(settings, saved)
+    }
+
+    @Test
+    fun specialTimetablesCanAllBeDisabled() {
+        val result = InitialSetupDraft(semester = false, ab = false, examChoice = SetupExamChoice.LATER).applyTo(settings)
+        assertFalse(result.enableSemesterTimetables)
+        assertFalse(result.enableAbTimetable)
+        assertFalse(result.enableExamTimetable)
+    }
+
+    @Test
     fun semesterAndAbCanBeSelectedIndependently() {
         for (semester in listOf(false, true)) for (ab in listOf(false, true)) {
             val result = InitialSetupDraft(semester = semester, ab = ab).applyTo(settings)

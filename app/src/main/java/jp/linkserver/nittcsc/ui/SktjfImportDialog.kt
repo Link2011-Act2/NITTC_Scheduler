@@ -21,6 +21,8 @@ import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.data.attributes
 import jp.linkserver.nittcsc.logic.academicYearForDate
+import jp.linkserver.nittcsc.logic.schoolTermForDate
+import jp.linkserver.nittcsc.logic.sktjfCode
 import jp.linkserver.nittcsc.sktjf.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -72,15 +74,26 @@ internal fun SktjfImportDialog(
     initialTimed: SktjfV2Candidate? = null,
     previewSelections: suspend (SktjfV3Candidate, Map<String, String?>) -> SktjfV2ApplyPreview? = { _, _ -> null },
     initialSelections: SktjfV3Candidate? = null,
+    /** 対象が決まっていない手動取り込みの初期学期。省略時は現在の学期。 */
+    defaultTerm: String? = null,
+    /**
+     * 対象を指定して開いた場合に、手動取り込みフォームを表示せず呼び出し元へ戻す。
+     * 引数はエラー文言のリソースIDで、取り消し時は0。
+     */
+    onInitialFailure: ((Int) -> Unit)? = null,
 ) {
-    var yearText by remember { mutableStateOf((initialPreview?.document?.academicYear ?: defaultYear.takeIf { it in 1900..9998 }
+    // 通知や既存プレビューから開いた場合はその対象を保ち、それ以外は現在の年度・学期を初期選択にする。
+    val initialTarget = initialPreview?.document ?: initialSelections?.timetable?.document ?: initialTimed?.document ?: initialDocument
+    var yearText by remember { mutableStateOf((initialTarget?.academicYear ?: defaultYear.takeIf { it in 1900..9998 }
         ?: academicYearForDate(LocalDate.now())).toString()) }
-    var term by remember { mutableStateOf(initialPreview?.document?.term ?: "S") }
+    var term by remember { mutableStateOf(initialTarget?.term ?: defaultTerm?.takeIf { it in setOf("S", "F") }
+        ?: schoolTermForDate(LocalDate.now(), true).sktjfCode) }
     var pending by remember { mutableStateOf(false) }
     var applying by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     var error by remember { mutableIntStateOf(0) }
     var prepared by remember { mutableStateOf(initialPreview) }
+    var initialDone by remember { mutableStateOf(initialPreview != null) }
     var courseSelection by remember { mutableStateOf<SktjfCourseSelection?>(null) }
     var timedCourseSelection by remember { mutableStateOf<SktjfV2Candidate?>(null) }
     var electiveCandidate by remember { mutableStateOf<SktjfV3Candidate?>(null) }
@@ -189,7 +202,7 @@ internal fun SktjfImportDialog(
             }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { error = R.string.sktjf_cannot_apply }
-            finally { pending = false; progress = 0 }
+            finally { pending = false; progress = 0; initialDone = true }
         }
     }
 
@@ -278,6 +291,11 @@ internal fun SktjfImportDialog(
                 finally { pending = false; applying = false; progress = 0 }
             }
         }, onDismiss = { if (!applying) onDismiss() })
+        return
+    }
+    if (onInitialFailure != null && initialDone && !pending && !applying) {
+        val failure = error
+        LaunchedEffect(failure) { onInitialFailure(failure) }
         return
     }
     AlertDialog(

@@ -1,8 +1,15 @@
 package jp.linkserver.nittcsc.ui
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -22,15 +29,32 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import jp.linkserver.nittcsc.R
+import jp.linkserver.nittcsc.data.NittcProfileEntity
+import jp.linkserver.nittcsc.data.NittcProgram
+import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.logic.InitialSetupDraft
+import jp.linkserver.nittcsc.logic.NittcAffiliationSelection
+import jp.linkserver.nittcsc.logic.NittcCourse
 import jp.linkserver.nittcsc.logic.PeriodLabelStyle
+import jp.linkserver.nittcsc.logic.SchoolTermRef
 import jp.linkserver.nittcsc.logic.SetupExamChoice
 import jp.linkserver.nittcsc.logic.SetupTimeDraft
+import jp.linkserver.nittcsc.logic.TimetableTerm
 import jp.linkserver.nittcsc.logic.forExamTimetable
+import jp.linkserver.nittcsc.logic.schoolTermForDate
+import jp.linkserver.nittcsc.sktjf.SktjfDiscoveryResult
+import jp.linkserver.nittcsc.sktjf.SktjfFetchResult
+import jp.linkserver.nittcsc.ui.components.AppSettingsGroup
+import jp.linkserver.nittcsc.ui.components.AppSettingsSwitchItem
+import jp.linkserver.nittcsc.ui.components.NittcAffiliationPicker
+import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
+import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal val LocalAbTimetableEnabled = staticCompositionLocalOf { true }
 
@@ -50,25 +74,148 @@ private val SetupDraftSaver = listSaver<InitialSetupDraft, String>(
     }
 )
 
+/** 学年を行き来しても1年の組と2〜5年のコースを個別に保持する。 */
+private val AffiliationSaver = listSaver<NittcAffiliationSelection, Int>(
+    save = { listOf(it.grade, it.firstYearClass ?: -1, it.course?.ordinal ?: -1) },
+    restore = { values ->
+        NittcAffiliationSelection(values[0], values[1].takeIf { it > 0 },
+            NittcCourse.entries.getOrNull(values[2]))
+    }
+)
+
+/** 初期設定の画面。学校の選択によって鶴岡高専モードと汎用モードの手順に分かれる。 */
+internal enum class SetupStep(val nittc: Boolean?, val position: Int) {
+    SCHOOL(null, 1),
+    AFFILIATION(true, 2), AUTO_FILL(true, 3),
+    PATTERNS(false, 2), REGULAR(false, 3), EXAM(false, 4), REVIEW(false, 5);
+
+    fun total(school: SchedulerUsageMode?) = if (school == SchedulerUsageMode.GENERIC) 5 else 3
+}
+
+/** 配信時間割の自動入力の進行状況。画面回転では保持しない一時状態。 */
+private sealed interface AutoFillPhase {
+    data object Idle : AutoFillPhase
+    data class Working(val progress: Int) : AutoFillPhase
+    data class Importing(val result: SktjfFetchResult.Success) : AutoFillPhase
+    data class Failed(val message: Int) : AutoFillPhase
+}
+
+/** 初期設定で自動入力する年度・学期。新規利用者には現在の年度・学期だけを取り込む。 */
+internal fun initialSetupSktjfTarget(state: SchedulerUiState, today: java.time.LocalDate): SchoolTermRef =
+    schoolTermForDate(today, true, state.settings?.secondTermStartMonth ?: 10, state.settings?.secondTermStartDay ?: 1)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InitialSetupScreen(
-    onComplete: suspend (InitialSetupDraft) -> Unit,
-    onRestore: suspend (String) -> Unit
+internal fun InitialSetupScreen(
+    viewModel: SchedulerViewModel,
+    state: SchedulerUiState,
+    onFinished: () -> Unit,
+    noticePreferences: android.content.SharedPreferences? = null
 ) {
+    val context = LocalContext.current
+    val prefs = remember(context, noticePreferences) {
+        noticePreferences ?: context.getSharedPreferences(SKTJF_UPDATE_NOTICE_PREFERENCES, Context.MODE_PRIVATE)
+    }
+    val today = rememberCurrentDate()
+    val target = initialSetupSktjfTarget(state, today)
+    // 途中で終了した場合は保存済みの所属から再開する。
+    val savedProfile = state.nittcProfiles.singleOrNull {
+        it.academicYear == target.academicYear && it.program == NittcProgram.UNDERGRADUATE.name
+    }
+    var school by rememberSaveable {
+        mutableStateOf(state.usageMode?.mode?.let { name -> SchedulerUsageMode.entries.firstOrNull { it.name == name } })
+    }
+    var step by rememberSaveable { mutableStateOf(SetupStep.SCHOOL) }
+    var affiliation by rememberSaveable(stateSaver = AffiliationSaver) {
+        mutableStateOf(NittcAffiliationSelection.fromProfile(savedProfile?.grade, savedProfile?.classId))
+    }
+    var dd by rememberSaveable { mutableStateOf(savedProfile?.isDd ?: false) }
+    var international by rememberSaveable { mutableStateOf(savedProfile?.isInternational ?: false) }
+    var autoFill by rememberSaveable { mutableStateOf(true) }
     var draft by rememberSaveable(stateSaver = SetupDraftSaver) { mutableStateOf(InitialSetupDraft()) }
-    var step by rememberSaveable { mutableIntStateOf(0) }
     var editingReview by rememberSaveable { mutableStateOf(false) }
+    var phase by remember { mutableStateOf<AutoFillPhase>(AutoFillPhase.Idle) }
+    var applied by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val scroll = rememberScrollState()
+    val latestProfiles by rememberUpdatedState(state.nittcProfiles)
+    val working = busy || phase is AutoFillPhase.Working || phase is AutoFillPhase.Importing
     LaunchedEffect(step) { scroll.scrollTo(0); error = null }
-    fun back() {
-        if (editingReview) { step = 4; editingReview = false } else step = (step - 1).coerceAtLeast(0)
+
+    fun profile(): NittcProfileEntity? = affiliation.classId?.let {
+        NittcProfileEntity(target.academicYear, NittcProgram.UNDERGRADUATE.name, affiliation.grade, it, dd,
+            international, savedProfile?.takeIf { saved -> saved.classId == it }?.additionalAttributesJson ?: "[]")
     }
-    BackHandler(enabled = busy || step > 0) { if (!busy) back() }
+
+    suspend fun finish() {
+        if (!viewModel.finishInitialSetup()) { phase = AutoFillPhase.Idle; error = R.string.setup_save_failed; return }
+        if (applied) withContext(Dispatchers.IO) {
+            try {
+                jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(context)
+                jp.linkserver.nittcsc.widget.WidgetUpdater.updateAll(context)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { }
+        }
+        onFinished()
+    }
+
+    /** 所属と学校標準設定を保存してから、配信を取得する。既に適用済みならそのまま完了する。 */
+    fun startNittc(fill: Boolean) {
+        val selected = profile() ?: return
+        error = null
+        phase = AutoFillPhase.Working(R.string.setup_working)
+        scope.launch {
+            try {
+                if (!viewModel.saveInitialNittcSetup(selected)) { phase = AutoFillPhase.Idle; error = R.string.setup_save_failed; return@launch }
+                if (!fill) {
+                    recordSktjfInitialImportDeclined(prefs, target.academicYear, target.sktjfCode, selected.classId)
+                    finish(); return@launch
+                }
+                if (state.sktjfSourceStates.any { it.academicYear == target.academicYear &&
+                        it.term == target.sktjfCode && it.classId == selected.classId }) { applied = true; finish(); return@launch }
+                phase = AutoFillPhase.Working(R.string.sktjf_progress_search)
+                val message = when (val found = viewModel.discoverSktjf(target.academicYear, target.sktjfCode)) {
+                    is SktjfDiscoveryResult.Found -> {
+                        phase = AutoFillPhase.Working(R.string.sktjf_progress_download)
+                        when (val fetched = viewModel.fetchSktjf(found.revision, selected.classId)) {
+                            is SktjfFetchResult.Success -> {
+                                // 取り込み処理は保存済みの所属を参照するため、画面の状態へ反映されるまで待つ。
+                                withTimeoutOrNull(5_000) {
+                                    snapshotFlow { latestProfiles }.first { profiles -> profiles.any { it == selected } }
+                                } ?: return@launch run { phase = AutoFillPhase.Failed(R.string.sktjf_cannot_apply) }
+                                phase = AutoFillPhase.Importing(fetched)
+                                return@launch
+                            }
+                            SktjfFetchResult.ClassNotFound -> R.string.sktjf_not_published
+                            SktjfFetchResult.RateLimited -> R.string.sktjf_rate_limited
+                            SktjfFetchResult.NetworkFailure -> R.string.sktjf_network_error
+                            is SktjfFetchResult.HttpFailure -> R.string.sktjf_fetch_failed
+                            SktjfFetchResult.ReleaseNotFound, SktjfFetchResult.InvalidData -> R.string.sktjf_invalid_data
+                        }
+                    }
+                    SktjfDiscoveryResult.NotPublished -> R.string.sktjf_not_published
+                    SktjfDiscoveryResult.RateLimited -> R.string.sktjf_rate_limited
+                    SktjfDiscoveryResult.NetworkFailure -> R.string.sktjf_network_error
+                    is SktjfDiscoveryResult.HttpFailure -> R.string.sktjf_fetch_failed
+                    SktjfDiscoveryResult.InvalidData -> R.string.sktjf_invalid_data
+                }
+                phase = AutoFillPhase.Failed(message)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { phase = AutoFillPhase.Failed(R.string.sktjf_fetch_failed) }
+        }
+    }
+
+    fun back() {
+        when {
+            editingReview -> { step = SetupStep.REVIEW; editingReview = false }
+            step == SetupStep.AFFILIATION || step == SetupStep.PATTERNS -> step = SetupStep.SCHOOL
+            step == SetupStep.AUTO_FILL -> { phase = AutoFillPhase.Idle; step = SetupStep.AFFILIATION }
+            step.nittc == false -> step = SetupStep.entries[step.ordinal - 1]
+        }
+    }
+    BackHandler(enabled = working || step != SetupStep.SCHOOL) { if (!working) back() }
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             busy = true
@@ -88,7 +235,8 @@ fun InitialSetupScreen(
                         output.toString(Charsets.UTF_8.name())
                     } ?: error("Cannot open backup")
                 }
-                onRestore(json)
+                // 復元した所属・利用モード・設定・時間割をそのまま使う。不足する所属だけ後で尋ねる。
+                viewModel.restoreInitialSetup(json)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -99,142 +247,222 @@ fun InitialSetupScreen(
         }
     }
     val canContinue = when (step) {
-        2 -> draft.regular.values() != null
-        3 -> draft.examChoice != SetupExamChoice.SEPARATE || draft.exam.values() != null
-        4 -> draft.regular.values() != null &&
+        SetupStep.SCHOOL -> school != null
+        SetupStep.AFFILIATION -> affiliation.classId != null
+        SetupStep.REGULAR -> draft.regular.values() != null
+        SetupStep.EXAM -> draft.examChoice != SetupExamChoice.SEPARATE || draft.exam.values() != null
+        SetupStep.REVIEW -> draft.regular.values() != null &&
             (draft.examChoice != SetupExamChoice.SEPARATE || draft.exam.values() != null)
         else -> true
     }
+    val failed = phase as? AutoFillPhase.Failed
     Scaffold(
         topBar = { TopAppBar(title = { Text(stringResource(R.string.setup_title)) }) },
         bottomBar = {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(16.dp)) {
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 12.dp))
-                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(bottom = 12.dp)) }
-                if (step > 0) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = ::back, enabled = !busy, modifier = Modifier.weight(1f)) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+                error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                if (failed != null) {
+                    Text(stringResource(failed.message), color = MaterialTheme.colorScheme.error)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(onClick = { phase = AutoFillPhase.Working(R.string.setup_working); scope.launch { finish() } },
+                            modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_start_without_timetable)) }
+                        Button(onClick = { startNittc(true) }, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.setup_retry))
+                        }
+                    }
+                    return@Column
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (step != SetupStep.SCHOOL) OutlinedButton(onClick = ::back, enabled = !working, modifier = Modifier.weight(1f)) {
                         Text(stringResource(R.string.setup_back))
                     }
-                    Button(enabled = !busy && canContinue, modifier = Modifier.weight(2f), onClick = {
-                        if (step == 4) scope.launch {
-                            busy = true
-                            error = null
-                            try { onComplete(draft) }
-                            catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { error = R.string.setup_save_failed }
-                            finally { busy = false }
-                        } else if (editingReview) {
-                            step = 4
-                            editingReview = false
-                        } else step++
+                    val last = step == SetupStep.REVIEW || step == SetupStep.AUTO_FILL
+                    Button(enabled = !working && canContinue, modifier = Modifier.weight(2f), onClick = {
+                        when {
+                            step == SetupStep.AUTO_FILL -> startNittc(autoFill)
+                            step == SetupStep.REVIEW -> scope.launch {
+                                busy = true
+                                error = null
+                                try { viewModel.completeInitialSetup(draft); onFinished() }
+                                catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { error = R.string.setup_save_failed }
+                                finally { busy = false }
+                            }
+                            editingReview -> { step = SetupStep.REVIEW; editingReview = false }
+                            step == SetupStep.SCHOOL -> step = if (school == SchedulerUsageMode.NITTC) SetupStep.AFFILIATION else SetupStep.PATTERNS
+                            else -> step = SetupStep.entries[step.ordinal + 1]
+                        }
                     }) {
-                        Text(stringResource(if (step == 4) R.string.setup_start else R.string.setup_next))
+                        Text(stringResource(if (last) R.string.setup_start else R.string.setup_next))
                     }
                 }
             }
         }
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize().verticalScroll(scroll).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(stringResource(R.string.setup_progress, step + 1, 5),
-                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            Text(stringResource(when (step) {
-                0 -> R.string.setup_welcome
-                1 -> R.string.setup_patterns_title
-                2 -> R.string.setup_regular_title
-                3 -> R.string.setup_exam_title
-                else -> R.string.setup_review_title
-            }), style = MaterialTheme.typography.headlineSmall)
-            if (busy) Text(stringResource(R.string.setup_working)) else when (step) {
-                0 -> {
-                    Text(stringResource(R.string.setup_welcome_description))
-                    Button(enabled = !busy, onClick = {
-                        draft = InitialSetupDraft.tsuruoka(); step = 4
-                    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.setup_tsuruoka)) }
-                    Text(stringResource(R.string.setup_tsuruoka_description), style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(enabled = !busy, onClick = { step = 1 }, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.setup_custom))
+        val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
+        val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+        AnimatedContent(
+            targetState = step,
+            transitionSpec = {
+                val forward = targetState.position >= initialState.position
+                (slideInHorizontally(spatial) { if (forward) it / 4 else -it / 4 } + fadeIn(effects)) togetherWith
+                    (slideOutHorizontally(spatial) { if (forward) -it / 4 else it / 4 } + fadeOut(effects))
+            },
+            label = "initial-setup-step",
+            modifier = Modifier.padding(padding).fillMaxSize()
+        ) { current ->
+            Column(Modifier.fillMaxSize().verticalScroll(if (current == step) scroll else rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(stringResource(R.string.setup_progress, current.position, current.total(school)),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(stringResource(when (current) {
+                    SetupStep.SCHOOL -> R.string.setup_school_title
+                    SetupStep.AFFILIATION -> R.string.setup_affiliation_title
+                    SetupStep.AUTO_FILL -> R.string.setup_auto_fill_title
+                    SetupStep.PATTERNS -> R.string.setup_patterns_title
+                    SetupStep.REGULAR -> R.string.setup_regular_title
+                    SetupStep.EXAM -> R.string.setup_exam_title
+                    SetupStep.REVIEW -> R.string.setup_review_title
+                }), style = MaterialTheme.typography.headlineSmall)
+                when (current) {
+                    SetupStep.SCHOOL -> {
+                        Column(Modifier.selectableGroup()) {
+                            SetupRadioRow(stringResource(R.string.setup_school_nittc), school == SchedulerUsageMode.NITTC,
+                                enabled = !working) { school = SchedulerUsageMode.NITTC }
+                            SetupRadioRow(stringResource(R.string.setup_school_other), school == SchedulerUsageMode.GENERIC,
+                                enabled = !working) { school = SchedulerUsageMode.GENERIC }
+                        }
+                        Text(stringResource(R.string.setup_school_description), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(enabled = !working, onClick = {
+                            restoreLauncher.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
+                        }) { Text(stringResource(R.string.setup_restore)) }
                     }
-                    OutlinedButton(enabled = !busy, onClick = {
-                        restoreLauncher.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
-                    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.setup_restore)) }
-                }
-                1 -> {
-                    Text(stringResource(R.string.setup_patterns_description))
-                    SetupCheckRow(stringResource(R.string.label_semester_timetables),
-                        stringResource(R.string.desc_semester_timetables), draft.semester) {
-                        draft = draft.copy(semester = it)
-                    }
-                    SetupCheckRow(stringResource(R.string.setup_ab_label),
-                        stringResource(R.string.setup_ab_description), draft.ab) { draft = draft.copy(ab = it) }
-                    if (!draft.semester && !draft.ab) Text(stringResource(R.string.setup_same_year))
-                }
-                2 -> {
-                    Text(stringResource(R.string.setup_time_description))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            draft = draft.copy(regular = SetupTimeDraft("6", "08:40", "50", "10", "45", "4"),
-                                labelStyle = PeriodLabelStyle.SINGLE_KOSHI, tsuruokaPreset = false)
-                        }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_preset_50)) }
-                        OutlinedButton(onClick = {
-                            draft = draft.copy(regular = SetupTimeDraft(), labelStyle = PeriodLabelStyle.KOMA,
-                                tsuruokaPreset = false)
-                        }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_preset_90)) }
-                    }
-                    SetupTimeEditor(draft.regular, draft.labelStyle) { draft = draft.copy(regular = it) }
-                    Text(stringResource(R.string.label_koshi_notation), style = MaterialTheme.typography.titleMedium)
-                    Column(Modifier.selectableGroup()) {
-                        PeriodLabelStyle.entries.forEach { style ->
-                            SetupRadioRow(stringResource(when (style) {
-                                PeriodLabelStyle.PAIR_KOSHI -> R.string.period_label_pair_koshi
-                                PeriodLabelStyle.SINGLE_KOSHI -> R.string.period_label_single_koshi
-                                PeriodLabelStyle.KOMA -> R.string.period_label_koma
-                            }), draft.labelStyle == style) { draft = draft.copy(labelStyle = style) }
+                    SetupStep.AFFILIATION -> {
+                        Text(stringResource(R.string.setup_affiliation_year, target.academicYear),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        NittcAffiliationPicker(affiliation, { affiliation = it },
+                            enabled = !working)
+                        AppSettingsGroup {
+                            item("dd") {
+                                AppSettingsSwitchItem(stringResource(R.string.nittc_dd), null, dd, { dd = it }, enabled = !working)
+                            }
+                            item("international") {
+                                AppSettingsSwitchItem(stringResource(R.string.nittc_international), null, international,
+                                    { international = it }, enabled = !working)
+                            }
                         }
                     }
-                    Text(stringResource(R.string.setup_arrival_description), style = MaterialTheme.typography.bodySmall)
-                }
-                3 -> {
-                    Column(Modifier.selectableGroup()) {
-                        SetupExamChoice.entries.forEach { choice ->
-                            SetupRadioRow(stringResource(when (choice) {
-                                SetupExamChoice.SEPARATE -> R.string.setup_exam_separate
-                                SetupExamChoice.SAME -> R.string.setup_exam_same
-                                SetupExamChoice.LATER -> R.string.setup_exam_later
-                            }), draft.examChoice == choice) { draft = draft.copy(examChoice = choice) }
+                    SetupStep.AUTO_FILL -> {
+                        val termLabel = stringResource(if (target.term == TimetableTerm.FIRST) R.string.sktjf_first_term else R.string.sktjf_second_term)
+                        Text(stringResource(R.string.setup_auto_fill_description, target.academicYear, termLabel,
+                            affiliation.classId.orEmpty()))
+                        Column(Modifier.selectableGroup()) {
+                            SetupRadioRow(stringResource(R.string.setup_auto_fill_yes), autoFill, enabled = !working) { autoFill = true }
+                            SetupRadioRow(stringResource(R.string.setup_auto_fill_no), !autoFill, enabled = !working) { autoFill = false }
                         }
+                        Text(stringResource(R.string.setup_auto_fill_later), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        (phase as? AutoFillPhase.Working)?.let { Text(stringResource(it.progress)) }
                     }
-                    if (draft.examChoice == SetupExamChoice.SEPARATE) {
-                        SetupTimeEditor(draft.exam, draft.labelStyle.forExamTimetable(), exam = true) {
-                            draft = draft.copy(exam = it)
+                    SetupStep.PATTERNS -> {
+                        Text(stringResource(R.string.setup_patterns_description))
+                        SetupCheckRow(stringResource(R.string.label_semester_timetables),
+                            stringResource(R.string.desc_semester_timetables), draft.semester) {
+                            draft = draft.copy(semester = it)
                         }
-                    } else Text(stringResource(R.string.setup_exam_later_description))
-                }
-                4 -> {
-                    Text(stringResource(R.string.setup_review_description))
-                    SetupReviewCard(stringResource(R.string.setup_patterns_heading), onEdit = {
-                        editingReview = true; step = 1
-                    }) {
-                        Text(stringResource(if (draft.semester) R.string.setup_semester_on else R.string.setup_semester_off))
-                        Text(stringResource(if (draft.ab) R.string.setup_ab_on else R.string.setup_ab_off))
+                        SetupCheckRow(stringResource(R.string.setup_ab_label),
+                            stringResource(R.string.setup_ab_description), draft.ab) { draft = draft.copy(ab = it) }
+                        if (!draft.semester && !draft.ab) Text(stringResource(R.string.setup_same_year))
                     }
-                    SetupReviewCard(stringResource(R.string.section_timetable_settings), onEdit = {
-                        editingReview = true; step = 2
-                    }) { SetupTimePreview(draft.regular, draft.labelStyle) }
-                    SetupReviewCard(stringResource(R.string.section_exam_timetable_settings), onEdit = {
-                        editingReview = true; step = 3
-                    }) {
+                    SetupStep.REGULAR -> {
+                        Text(stringResource(R.string.setup_time_description))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = {
+                                draft = draft.copy(regular = SetupTimeDraft("6", "08:40", "50", "10", "45", "4"),
+                                    labelStyle = PeriodLabelStyle.SINGLE_KOSHI, tsuruokaPreset = false)
+                            }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_preset_50)) }
+                            OutlinedButton(onClick = {
+                                draft = draft.copy(regular = SetupTimeDraft(), labelStyle = PeriodLabelStyle.KOMA,
+                                    tsuruokaPreset = false)
+                            }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.setup_preset_90)) }
+                        }
+                        SetupTimeEditor(draft.regular, draft.labelStyle) { draft = draft.copy(regular = it) }
+                        Text(stringResource(R.string.label_koshi_notation), style = MaterialTheme.typography.titleMedium)
+                        Column(Modifier.selectableGroup()) {
+                            PeriodLabelStyle.entries.forEach { style ->
+                                SetupRadioRow(stringResource(when (style) {
+                                    PeriodLabelStyle.PAIR_KOSHI -> R.string.period_label_pair_koshi
+                                    PeriodLabelStyle.SINGLE_KOSHI -> R.string.period_label_single_koshi
+                                    PeriodLabelStyle.KOMA -> R.string.period_label_koma
+                                }), draft.labelStyle == style) { draft = draft.copy(labelStyle = style) }
+                            }
+                        }
+                        Text(stringResource(R.string.setup_arrival_description), style = MaterialTheme.typography.bodySmall)
+                    }
+                    SetupStep.EXAM -> {
+                        Column(Modifier.selectableGroup()) {
+                            SetupExamChoice.entries.forEach { choice ->
+                                SetupRadioRow(stringResource(when (choice) {
+                                    SetupExamChoice.SEPARATE -> R.string.setup_exam_separate
+                                    SetupExamChoice.SAME -> R.string.setup_exam_same
+                                    SetupExamChoice.LATER -> R.string.setup_exam_later
+                                }), draft.examChoice == choice) { draft = draft.copy(examChoice = choice) }
+                            }
+                        }
                         if (draft.examChoice == SetupExamChoice.SEPARATE) {
-                            SetupTimePreview(draft.exam, draft.labelStyle.forExamTimetable())
-                        } else Text(stringResource(if (draft.examChoice == SetupExamChoice.SAME)
-                            R.string.setup_exam_same else R.string.setup_exam_later))
+                            SetupTimeEditor(draft.exam, draft.labelStyle.forExamTimetable(), exam = true) {
+                                draft = draft.copy(exam = it)
+                            }
+                        } else Text(stringResource(R.string.setup_exam_later_description))
                     }
-                    if (draft.ab) Text(stringResource(R.string.setup_ab_next), style = MaterialTheme.typography.bodySmall)
-                    Text(stringResource(R.string.setup_notifications_later), style = MaterialTheme.typography.bodySmall)
+                    SetupStep.REVIEW -> {
+                        Text(stringResource(R.string.setup_review_description))
+                        SetupReviewCard(stringResource(R.string.setup_patterns_heading), onEdit = {
+                            editingReview = true; step = SetupStep.PATTERNS
+                        }) {
+                            Text(stringResource(if (draft.semester) R.string.setup_semester_on else R.string.setup_semester_off))
+                            Text(stringResource(if (draft.ab) R.string.setup_ab_on else R.string.setup_ab_off))
+                        }
+                        SetupReviewCard(stringResource(R.string.section_timetable_settings), onEdit = {
+                            editingReview = true; step = SetupStep.REGULAR
+                        }) { SetupTimePreview(draft.regular, draft.labelStyle) }
+                        SetupReviewCard(stringResource(R.string.section_exam_timetable_settings), onEdit = {
+                            editingReview = true; step = SetupStep.EXAM
+                        }) {
+                            if (draft.examChoice == SetupExamChoice.SEPARATE) {
+                                SetupTimePreview(draft.exam, draft.labelStyle.forExamTimetable())
+                            } else Text(stringResource(if (draft.examChoice == SetupExamChoice.SAME)
+                                R.string.setup_exam_same else R.string.setup_exam_later))
+                        }
+                        if (draft.ab) Text(stringResource(R.string.setup_ab_next), style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(R.string.setup_notifications_later), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
+    }
+    (phase as? AutoFillPhase.Importing)?.let { importing ->
+        val fetched = importing.result
+        // 既存の履修選択・競合確認・適用処理をそのまま使う。新規環境で競合がなければ確認なしで適用される。
+        SktjfImportDialog(
+            mode = state.usageMode, profiles = state.nittcProfiles,
+            defaultYear = target.academicYear, defaultTerm = target.sktjfCode,
+            discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf,
+            preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
+            onApplied = { applied = true },
+            onDismiss = {
+                if (applied) { phase = AutoFillPhase.Working(R.string.setup_working); scope.launch { finish() } }
+                else phase = AutoFillPhase.Failed(R.string.setup_auto_fill_cancelled)
+            },
+            initialDocument = fetched.document, previewTimed = viewModel::previewTimedSktjf, initialTimed = fetched.timed,
+            previewSelections = viewModel::previewSelectionSktjf, initialSelections = fetched.selections,
+            onInitialFailure = { message ->
+                if (!applied) phase = AutoFillPhase.Failed(if (message == 0) R.string.setup_auto_fill_cancelled else message)
+            }
+        )
     }
 }
 
@@ -252,10 +480,11 @@ internal fun SetupCheckRow(title: String, description: String, checked: Boolean,
 }
 
 @Composable
-private fun SetupRadioRow(title: String, selected: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = onClick)
+private fun SetupRadioRow(title: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
         .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected, onClick = null)
+        RadioButton(selected, onClick = null, enabled = enabled)
         Text(title, modifier = Modifier.weight(1f).padding(start = 12.dp))
     }
 }

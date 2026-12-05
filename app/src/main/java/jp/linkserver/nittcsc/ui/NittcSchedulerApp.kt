@@ -232,7 +232,13 @@ import jp.linkserver.nittcsc.logic.normalizeSearchText
 import jp.linkserver.nittcsc.logic.planMatchesLesson
 import jp.linkserver.nittcsc.logic.taskMatchesLesson
 import jp.linkserver.nittcsc.logic.timetableTermForDate
-import jp.linkserver.nittcsc.logic.unconfiguredSecondTermYears
+import jp.linkserver.nittcsc.logic.SchoolTermRef
+import jp.linkserver.nittcsc.logic.configuredTimetableTerms
+import jp.linkserver.nittcsc.logic.currentSchoolTerm
+import jp.linkserver.nittcsc.logic.schoolTermForDate
+import jp.linkserver.nittcsc.logic.sktjfCode
+import jp.linkserver.nittcsc.logic.timetableTermFromSktjfCode
+import jp.linkserver.nittcsc.logic.timetableTermNeedsSetup
 import jp.linkserver.nittcsc.logic.tokenizeSearchQuery
 import jp.linkserver.nittcsc.logic.usesNoLessonAppearance
 import jp.linkserver.nittcsc.ml.ModelDownloadManager
@@ -385,7 +391,7 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
     var startOnTimetable by rememberSaveable { mutableStateOf(false) }
     var showInitialSktjfImport by rememberSaveable { mutableStateOf(false) }
     var skipAutomaticUntilResume by remember { mutableStateOf(false) }
-    var showSecondTermUnsetDialog by rememberSaveable { mutableStateOf(false) }
+    var unsetDialogTerm by remember { mutableStateOf<SchoolTermRef?>(null) }
     val rootContext = LocalContext.current
     val rootScope = rememberCoroutineScope()
     LaunchedEffect(resumeRequest) { skipAutomaticUntilResume = false }
@@ -409,6 +415,15 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
         )
         return
     }
+    // 新規利用者は学校の選択から始まる初期設定だけを表示し、所属ダイアログや自動更新を重ねない。
+    if (InternalFeatureFlags.INITIAL_SETUP && state.settings?.initialSetupCompleted == false) {
+        InitialSetupScreen(viewModel, state, onFinished = {
+            startOnTimetable = true
+            skipAutomaticUntilResume = true
+        })
+        return
+    }
+    // 初期設定済みの既存利用者や、利用モードを含まないバックアップから復元した場合だけ所属を尋ねる。
     if (state.usageMode?.mode == null) {
         NittcConfigurationDialog(state.usageMode, state.nittcProfiles, state.settings?.activeAcademicYear ?: 0,
             onSave = { expectedMode, expectedProfile, mode, profile ->
@@ -424,36 +439,38 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
         if (state.usageMode?.mode != jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name)
             showInitialSktjfImport = false
     }
-    if (InternalFeatureFlags.INITIAL_SETUP && state.settings?.initialSetupCompleted == false) {
-        InitialSetupScreen(
-            onComplete = { draft ->
-                startOnTimetable = true
-                viewModel.completeInitialSetup(draft)
-            },
-            onRestore = { json ->
-                startOnTimetable = false
-                viewModel.restoreInitialSetup(json)
-            }
-        )
-        return
-    }
     if (state.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) {
         SchoolVacationUpdateNotice(viewModel, resumeRequest)
     }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalAbTimetableEnabled provides (state.settings?.enableAbTimetable != false),
-        LocalSecondTermUnset provides SecondTermUnsetDisplay(
-            years = remember(state.lessons) { unconfiguredSecondTermYears(state.lessons.values) },
-            enabled = state.settings?.enableSemesterTimetables == true,
+        LocalTimetableUnset provides TimetableUnsetDisplay(
+            configured = remember(state.lessons, state.sktjfExtraLessons, state.sktjfSelectionGroups, state.sktjfSourceStates) {
+                configuredTimetableTerms(state.lessons.values, buildList {
+                    // 配信を適用済みの学期は、授業がない日でも設定済みとして扱う。
+                    state.sktjfSourceStates.forEach { source ->
+                        timetableTermFromSktjfCode(source.term)?.let { add(SchoolTermRef(source.academicYear, it)) }
+                    }
+                    state.sktjfExtraLessons.forEach { extra ->
+                        timetableTermFromSktjfCode(extra.term)?.let { add(SchoolTermRef(extra.academicYear, it)) }
+                    }
+                    state.sktjfSelectionGroups.filter { it.selectedLessonId != null }.forEach { group ->
+                        timetableTermFromSktjfCode(group.term)?.let { add(SchoolTermRef(group.academicYear, it)) }
+                    }
+                })
+            },
+            current = currentSchoolTerm(state.settings, rememberCurrentDate()),
+            semesters = state.settings?.enableSemesterTimetables == true,
             month = state.settings?.secondTermStartMonth ?: 10,
             day = state.settings?.secondTermStartDay ?: 1,
-            onOpen = { showSecondTermUnsetDialog = true }
+            onOpenTerm = { term -> unsetDialogTerm = term }
         )
     ) {
         NittcSchedulerContent(viewModel, startOnTimetable, openTransferRequest)
         if (showInitialSktjfImport && state.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
             mode = state.usageMode, profiles = state.nittcProfiles,
-            defaultYear = state.settings?.activeAcademicYear ?: 0,
+            defaultYear = currentSchoolTerm(state.settings).academicYear,
+            defaultTerm = currentSchoolTerm(state.settings).sktjfCode,
             discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf,
             preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
             previewTimed = viewModel::previewTimedSktjf,
@@ -486,13 +503,24 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
                 }
             }
         )
-        if (showSecondTermUnsetDialog) {
+        unsetDialogTerm?.let { term ->
+            val semesters = state.settings?.enableSemesterTimetables == true
+            val nittc = state.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name
+            val firstConfigured = LocalTimetableUnset.current.configured?.contains(SchoolTermRef(term.academicYear, TimetableTerm.FIRST)) == true
             AlertDialog(
-                onDismissRequest = { showSecondTermUnsetDialog = false },
-                title = { Text(stringResource(R.string.dialog_second_term_unset_title)) },
-                text = { Text(stringResource(R.string.dialog_second_term_unset_message)) },
+                onDismissRequest = { unsetDialogTerm = null },
+                title = { Text(stringResource(when {
+                    !semesters -> R.string.dialog_timetable_unset_title
+                    term.term == TimetableTerm.SECOND -> R.string.dialog_second_term_unset_title
+                    else -> R.string.dialog_first_term_unset_title
+                })) },
+                text = { Text(stringResource(when {
+                    nittc -> R.string.dialog_timetable_unset_sktjf_message
+                    semesters && term.term == TimetableTerm.SECOND && firstConfigured -> R.string.dialog_second_term_unset_message
+                    else -> R.string.dialog_timetable_unset_message
+                })) },
                 confirmButton = {
-                    TextButton(onClick = { showSecondTermUnsetDialog = false }) {
+                    TextButton(onClick = { unsetDialogTerm = null }) {
                         Text(stringResource(R.string.btn_close))
                     }
                 }
@@ -501,19 +529,27 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
     }
 }
 
-private data class SecondTermUnsetDisplay(
-    val years: Set<Int> = emptySet(),
-    val enabled: Boolean = false,
+/**
+ * 年度・学期ごとの時間割未設定表示。前期の設定状況には依存せず、終了済みの学期には表示しない。
+ * 初期値は設定済みとみなし、表示を出さない。
+ */
+private data class TimetableUnsetDisplay(
+    val configured: Set<SchoolTermRef>? = null,
+    val current: SchoolTermRef = SchoolTermRef(0, TimetableTerm.FIRST),
+    val semesters: Boolean = true,
     val month: Int = 10,
     val day: Int = 1,
-    val onOpen: () -> Unit = {}
+    val onOpenTerm: (SchoolTermRef) -> Unit = {}
 ) {
-    fun applies(date: LocalDate): Boolean = enabled &&
-        academicYearForDate(date) in years &&
-        timetableTermForDate(date, true, month, day) == TimetableTerm.SECOND
+    fun termAt(date: LocalDate): SchoolTermRef = schoolTermForDate(date, semesters, month, day)
+
+    fun applies(date: LocalDate): Boolean =
+        configured != null && timetableTermNeedsSetup(termAt(date), current, configured)
+
+    fun onOpen(date: LocalDate) = onOpenTerm(termAt(date))
 }
 
-private val LocalSecondTermUnset = staticCompositionLocalOf { SecondTermUnsetDisplay() }
+private val LocalTimetableUnset = staticCompositionLocalOf { TimetableUnsetDisplay() }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -650,7 +686,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
         uiState.settings?.secondTermStartDay
     ) {
         mutableStateOf(timetableTermForDate(
-            LocalDate.now(), semesterTimetablesEnabled,
+            currentDate, semesterTimetablesEnabled,
             uiState.settings?.secondTermStartMonth ?: 10,
             uiState.settings?.secondTermStartDay ?: 1
         ))
@@ -702,10 +738,14 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
             }
         }
     }
+    // 選択中の対象がなくなった場合は、一覧の先頭（前期）ではなく現在の学期へ戻す。
+    val currentTimetableTerm = currentSchoolTerm(uiState.settings, currentDate)
     val selectedTimetableTargetIndex = timetableTargets.indexOfFirst { target ->
         target.academicYear == selectedTimetableAcademicYear &&
             target.timetableTerm == selectedTimetableTerm
-    }.takeIf { it >= 0 } ?: 0
+    }.takeIf { it >= 0 } ?: timetableTargets.indexOfFirst { target ->
+        target.academicYear == currentTimetableTerm.academicYear && target.timetableTerm == currentTimetableTerm.term
+    }.takeIf { it >= 0 } ?: timetableTargets.indexOfFirst { it.academicYear == activeAcademicYear }.coerceAtLeast(0)
     val selectedTimetableTarget = timetableTargets[selectedTimetableTargetIndex]
 
     LaunchedEffect(
@@ -2100,7 +2140,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                 )
                 if (showSktjfImport) SktjfImportDialog(
                     mode = uiState.usageMode, profiles = uiState.nittcProfiles,
-                    defaultYear = uiState.settings?.activeAcademicYear ?: 0,
+                    defaultYear = currentSchoolTerm(uiState.settings, currentDate).academicYear,
+                    defaultTerm = currentSchoolTerm(uiState.settings, currentDate).sktjfCode,
                     discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf,
                     preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
                     previewTimed = viewModel::previewTimedSktjf,
@@ -5933,8 +5974,8 @@ private fun DayScheduleTable(
     val timeColWidth = 52.dp
     val strLunchBreak = stringResource(R.string.label_lunch_break)
     val secondTermUnset = !isExamSchedule && dayType != DayType.HOLIDAY &&
-        LocalSecondTermUnset.current.applies(date)
-    val secondTermUnsetDisplay = LocalSecondTermUnset.current
+        LocalTimetableUnset.current.applies(date)
+    val secondTermUnsetDisplay = LocalTimetableUnset.current
     val strNoLesson = stringResource(
         when {
             examTimetableUnset -> R.string.label_exam_unset
@@ -6550,7 +6591,7 @@ private fun DayScheduleTable(
                                     onClick = {
                                         when {
                                             examTimetableUnset -> onConfigureExamTimetable()
-                                            lesson == null && secondTermUnset -> secondTermUnsetDisplay.onOpen()
+                                            lesson == null && secondTermUnset -> secondTermUnsetDisplay.onOpen(date)
                                             primaryTask != null -> onOpenTask(primaryTask)
                                             primaryPlan != null -> onOpenPlan(primaryPlan)
                                         }
@@ -7112,7 +7153,7 @@ private fun WeekScheduleTable(
     var lessonNoteEditor by remember(dates) { mutableStateOf<WeekLessonNoteEditorData?>(null) }
     val strCancelled = stringResource(R.string.label_cancelled)
     val strNoTest = stringResource(R.string.label_exam_no_test)
-    val secondTermUnsetDisplay = LocalSecondTermUnset.current
+    val secondTermUnsetDisplay = LocalTimetableUnset.current
     val strSecondTermUnset = stringResource(R.string.label_second_term_unset)
     val lessonNotesByDateSlot = remember(lessonNotes, dates, lessonNotesEnabled) {
         if (lessonNotesEnabled) {
@@ -7307,7 +7348,7 @@ private fun WeekScheduleTable(
                                     onClick = {
                                         when {
                                             examUnset -> onConfigureExamTimetable(date)
-                                            lesson == null && additionalLessons.isEmpty() && !isHoliday && !isExamDate && secondTermUnsetDisplay.applies(date) -> secondTermUnsetDisplay.onOpen()
+                                            lesson == null && additionalLessons.isEmpty() && !isHoliday && !isExamDate && secondTermUnsetDisplay.applies(date) -> secondTermUnsetDisplay.onOpen(date)
                                             else -> onDayClick(date)
                                         }
                                     },

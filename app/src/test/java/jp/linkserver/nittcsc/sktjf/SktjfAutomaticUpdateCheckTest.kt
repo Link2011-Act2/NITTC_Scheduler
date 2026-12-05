@@ -99,12 +99,12 @@ class SktjfAutomaticUpdateCheckTest {
         val result = checkSktjfUpdates(2026, "F", { base.copy(profiles = listOf(next)) }, { null },
             { year, term -> calls += year to term; SktjfDiscoveryResult.NotPublished }, { _, _ -> error("unexpected") })
         assertEquals(SktjfAutomaticCheckResult.NoUpdate, result)
-        assertEquals(listOf(2027 to "S", 2027 to "F"), calls)
+        assertEquals(listOf(2027 to "S"), calls)
     }
 
     @Test fun nextYearWithoutProfileRequiresVerifiedManifest() = runBlocking {
         val nextManifest = SktjfManifest(2027, "S", "2027.S.0", Instant.parse("2027-02-01T00:00:00Z"), emptyList())
-        suspend fun check(manifest: SktjfManifest?) = checkSktjfUpdates(2026, "S", { base }, { null },
+        suspend fun check(manifest: SktjfManifest?) = checkSktjfUpdates(2026, "F", { base }, { null },
             { year, _ -> if (year == 2027) SktjfDiscoveryResult.Found("2027.S.0") else SktjfDiscoveryResult.NotPublished },
             { _, _ -> error("class must not be guessed") }, { manifest })
         assertEquals(SktjfAutomaticCheckResult.NeedsAffiliation(2027, "2027.S.0"), check(nextManifest))
@@ -115,18 +115,72 @@ class SktjfAutomaticUpdateCheckTest {
     @Test fun graduationDoesNotRequestFutureYearDistribution() = runBlocking {
         val graduated = base.copy(yearTransitions = listOf(NittcYearTransitionEntity(2027, NittcYearOutcome.GRADUATED.name)))
         val years = mutableListOf<Int>()
-        val result = checkSktjfUpdates(2026, "S", { graduated }, { null },
+        val result = checkSktjfUpdates(2026, "F", { graduated }, { null },
             { year, _ -> years += year; SktjfDiscoveryResult.NotPublished }, { _, _ -> error("unexpected") })
         assertEquals(SktjfAutomaticCheckResult.NoUpdate, result)
-        assertEquals(listOf(2026, 2026), years)
+        assertEquals(listOf(2026), years)
     }
 
     @Test fun restoredDeferralDoesNotRepeatNewYearPrompt() = runBlocking {
         val deferred = base.copy(yearTransitions = listOf(NittcYearTransitionEntity(2027, NittcYearOutcome.DEFERRED.name)))
         val years = mutableListOf<Int>()
-        val result = checkSktjfUpdates(2026, "S", { deferred }, { null },
+        val result = checkSktjfUpdates(2026, "F", { deferred }, { null },
             { year, _ -> years += year; SktjfDiscoveryResult.NotPublished }, { _, _ -> error("unexpected") })
         assertEquals(SktjfAutomaticCheckResult.NoUpdate, result)
-        assertEquals(listOf(2026, 2026), years)
+        assertEquals(listOf(2026), years)
+    }
+
+    @Test fun firstTermChecksCurrentTermThenPreparesSecondTerm() = runBlocking {
+        val calls = mutableListOf<Pair<Int, String>>()
+        val result = checkSktjfUpdates(2026, "S", { base }, { null },
+            { year, term -> calls += year to term
+                if (term == "F") SktjfDiscoveryResult.Found("2026.F.0") else SktjfDiscoveryResult.NotPublished },
+            { _, _ -> success(document(term = "F", revision = "2026.F.0")) })
+        assertEquals(listOf(2026 to "S", 2026 to "F"), calls)
+        val offer = (result as SktjfAutomaticCheckResult.Available).offer
+        assertTrue(offer.preparation)
+        assertEquals(SktjfUpdateKind.INITIAL, offer.kind)
+    }
+
+    @Test fun secondTermNeverRevisitsEndedFirstTerm() = runBlocking {
+        val calls = mutableListOf<Pair<Int, String>>()
+        val firstApplied = SktjfSourceStateEntity(2026, "S", "1-1", "2026.S.0", "{}", false)
+        val result = checkSktjfUpdates(2026, "F", { base.copy(sourceStates = listOf(firstApplied)) }, { null },
+            { year, term -> calls += year to term
+                if (year == 2026 && term == "S") SktjfDiscoveryResult.Found("2026.S.4") else SktjfDiscoveryResult.NotPublished },
+            { _, _ -> error("ended term must not be downloaded") })
+        assertEquals(SktjfAutomaticCheckResult.NoUpdate, result)
+        assertFalse(2026 to "S" in calls)
+        assertEquals(2026 to "F", calls.first())
+    }
+
+    @Test fun currentTermOfferIsNotPreparation() = runBlocking {
+        val result = checkSktjfUpdates(2026, "F", { base }, { null },
+            { year, term -> if (year == 2026 && term == "F") SktjfDiscoveryResult.Found("2026.F.0") else SktjfDiscoveryResult.NotPublished },
+            { _, _ -> success(document(term = "F", revision = "2026.F.0")) })
+        assertFalse((result as SktjfAutomaticCheckResult.Available).offer.preparation)
+    }
+
+    @Test fun declinedInitialImportIsSkippedUntilATimetableIsApplied() = runBlocking {
+        val declined = SktjfUpdateKey(2026, "S", "1-1")
+        val discovered = mutableListOf<Pair<Int, String>>()
+        val skipped = checkSktjfUpdates(2026, "S", { base }, { null },
+            { year, term -> discovered += year to term; SktjfDiscoveryResult.Found("$year.$term.0") },
+            { _, _ -> SktjfFetchResult.ClassNotFound }, declined = { it == declined })
+        assertEquals(SktjfAutomaticCheckResult.NoUpdate, skipped)
+        assertEquals(listOf(2026 to "F"), discovered)
+        val applied = SktjfSourceStateEntity(2026, "S", "1-1", "2026.S.0", "{}", false)
+        val revision = checkSktjfUpdates(2026, "S", { base.copy(sourceStates = listOf(applied)) }, { null },
+            { year, term -> if (year == 2026 && term == "S") SktjfDiscoveryResult.Found("2026.S.1") else SktjfDiscoveryResult.NotPublished },
+            { _, _ -> success(document(revision = "2026.S.1")) }, declined = { it == declined })
+        assertEquals(SktjfUpdateKind.REVISION, (revision as SktjfAutomaticCheckResult.Available).offer.kind)
+    }
+
+    @Test fun withoutSemestersNextYearIsThePreparationTarget() = runBlocking {
+        val calls = mutableListOf<Pair<Int, String>>()
+        checkSktjfUpdates(2026, "S", { base }, { null },
+            { year, term -> calls += year to term; SktjfDiscoveryResult.NotPublished },
+            { _, _ -> error("unexpected") }, semestersEnabled = false)
+        assertEquals(listOf(2026 to "S", 2027 to "S"), calls)
     }
 }

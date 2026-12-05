@@ -24,9 +24,8 @@ import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
 import jp.linkserver.nittcsc.data.attributes
 import jp.linkserver.nittcsc.logic.nittcGraduatedForYear
-import jp.linkserver.nittcsc.logic.TimetableTerm
-import jp.linkserver.nittcsc.logic.academicYearForDate
-import jp.linkserver.nittcsc.logic.timetableTermForDate
+import jp.linkserver.nittcsc.logic.currentSchoolTerm
+import jp.linkserver.nittcsc.logic.sktjfCode
 import jp.linkserver.nittcsc.sktjf.*
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import kotlinx.coroutines.CancellationException
@@ -38,7 +37,7 @@ internal fun SktjfAutomaticUpdatePrompt(
     viewModel: SchedulerViewModel, mode: UsageModeEntity?, profiles: List<NittcProfileEntity>, transitions: List<NittcYearTransitionEntity>,
     settings: SettingsEntity?, resumeRequest: Long, onApplied: () -> Unit,
     noticePreferences: SharedPreferences? = null,
-    checkUpdates: suspend (Int, String, (SktjfUpdateKey) -> String?) -> SktjfAutomaticCheckResult = viewModel::checkSktjfUpdates,
+    checkUpdates: (suspend (Int, String, (SktjfUpdateKey) -> String?) -> SktjfAutomaticCheckResult)? = null,
     previewUpdate: suspend (SktjfDocument) -> SktjfPreviewResult = viewModel::previewSktjf,
     applyUpdate: suspend (SktjfApplyPreview, Map<String, SktjfConflictChoice>, Map<LocalDate, SktjfConflictChoice>) -> SktjfApplyResult = viewModel::applySktjf,
     previewTimedUpdate: suspend (SktjfV2Candidate) -> SktjfV2ApplyPreview? = viewModel::previewTimedSktjf
@@ -59,9 +58,21 @@ internal fun SktjfAutomaticUpdatePrompt(
     var applying by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    val currentYear = academicYearForDate(rememberCurrentDate())
+    val currentTerm = currentSchoolTerm(settings, rememberCurrentDate())
+    val currentYear = currentTerm.academicYear
+    // 学期が変わったら前学期の確認間隔を引き継がない。
     val scopeKey = profiles.filter { it.academicYear in currentYear..(currentYear + 1) }
-        .sortedBy { it.academicYear }.joinToString("|") { "${it.academicYear}:${it.classId}" }
+        .sortedBy { it.academicYear }.joinToString("|", prefix = "${currentTerm.sktjfCode}|") { "${it.academicYear}:${it.classId}" }
+    val semestersEnabled = settings?.enableSemesterTimetables != false
+    val runCheck = checkUpdates ?: { year, term, acknowledged ->
+        viewModel.checkSktjfUpdates(year, term, acknowledged, semestersEnabled) { key ->
+            prefs.getBoolean(sktjfInitialImportDeclinedKey(key.academicYear, key.term, key.classId), false)
+        }
+    }
+    /** 確認なしの適用は、断られていない現在学期の初回取得だけに限る。 */
+    fun mayApplySilently(candidate: SktjfAutomaticOffer): Boolean =
+        candidate.kind == SktjfUpdateKind.INITIAL && !candidate.preparation &&
+            !prefs.getBoolean(SKTJF_SILENT_INITIAL_APPLY_DISABLED, false)
     fun noticeKey(key: SktjfUpdateKey) = "notice:${key.academicYear}:${key.term}:${key.classId}"
     fun acknowledge(current: SktjfAutomaticOffer) {
         prefs.edit().putString(noticeKey(current.key), current.document.revision)
@@ -82,7 +93,7 @@ internal fun SktjfAutomaticUpdatePrompt(
         return slots.isNotEmpty() && slots.none { slot -> slot.lessons.any { it.weekRange != null } }
     }
 
-    LaunchedEffect(mode, profiles, transitions, settings, currentYear, resumeRequest, resumed, offer != null, review != null, selectionOffer != null, yearOffer) {
+    LaunchedEffect(mode, profiles, transitions, settings, currentTerm, resumeRequest, resumed, offer != null, review != null, selectionOffer != null, yearOffer) {
         if (!resumed || mode?.mode != SchedulerUsageMode.NITTC.name || offer != null || review != null ||
             selectionOffer != null || yearOffer != null || settings == null) return@LaunchedEffect
         val relevant = profiles.any { it.academicYear in currentYear..(currentYear + 1) }
@@ -90,16 +101,14 @@ internal fun SktjfAutomaticUpdatePrompt(
         val now = System.currentTimeMillis()
         val deadline = prefs.getLong("next:$scopeKey", 0L)
         if (deadline - now in 1..(6 * 60 * 60 * 1000L)) return@LaunchedEffect
-        val term = if (timetableTermForDate(LocalDate.now(), settings.enableSemesterTimetables,
-                settings.secondTermStartMonth, settings.secondTermStartDay) == TimetableTerm.FIRST) "S" else "F"
         val result = try {
-            checkUpdates(currentYear, term) { key -> prefs.getString(noticeKey(key), null) }
+            runCheck(currentYear, currentTerm.sktjfCode) { key -> prefs.getString(noticeKey(key), null) }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { SktjfAutomaticCheckResult.Failed }
         when (result) {
             is SktjfAutomaticCheckResult.Available -> {
                 val available = result.offer
-                if (available.selections != null) { offer = available; return@LaunchedEffect }
+                if (available.selections != null || !mayApplySilently(available)) { offer = available; return@LaunchedEffect }
                 if (available.timed != null) {
                     if (needsCourseChoice(available)) { offer = available; return@LaunchedEffect }
                     val prepared = try { previewTimedUpdate(available.timed)?.forReview() }

@@ -147,6 +147,7 @@ data class SchedulerUiState(
     val sktjfSelectionGroups: List<SktjfSelectionGroupEntity> = emptyList(),
     val sktjfExtraDataError: Boolean = false,
     val sktjfExtraLessons: List<SktjfExtraLessonEntity> = emptyList(),
+    val sktjfSourceStates: List<SktjfSourceStateEntity> = emptyList(),
     val usageMode: UsageModeEntity? = null,
     val nittcProfiles: List<NittcProfileEntity> = emptyList(),
     val nittcYearTransitions: List<NittcYearTransitionEntity> = emptyList(),
@@ -256,10 +257,13 @@ class SchedulerViewModel(
         period: jp.linkserver.nittcsc.data.SchoolVacationPeriod?
     ) = repository.editSchoolVacation(expected, period)
     internal suspend fun checkSktjfUpdates(year: Int, term: String,
-        acknowledged: (jp.linkserver.nittcsc.sktjf.SktjfUpdateKey) -> String?) =
+        acknowledged: (jp.linkserver.nittcsc.sktjf.SktjfUpdateKey) -> String?,
+        semestersEnabled: Boolean = true,
+        declined: (jp.linkserver.nittcsc.sktjf.SktjfUpdateKey) -> Boolean = { false }) =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val result = jp.linkserver.nittcsc.sktjf.checkSktjfUpdates(year, term, repository::sktjfUpdateSnapshot,
-                acknowledged, sktjfDistribution::discover, sktjfDistribution::fetch, sktjfDistribution::verifiedManifest)
+                acknowledged, sktjfDistribution::discover, sktjfDistribution::fetch, sktjfDistribution::verifiedManifest,
+                semestersEnabled, declined)
             val detectedYear = when (result) {
                 is SktjfAutomaticCheckResult.Available -> result.offer.key.academicYear
                 is SktjfAutomaticCheckResult.NeedsAffiliation -> result.year
@@ -458,6 +462,7 @@ class SchedulerViewModel(
     }.combine(extraLessonFlow) { state, extra ->
         state.copy(sktjfExtraResolver = extra.resolver, sktjfTimedSchedule = extra.timed, sktjfElectiveSchedule = extra.elective,
             sktjfSelectionGroups = extra.groups, sktjfExtraDataError = extra.invalid, sktjfExtraLessons = extra.lessons,
+            sktjfSourceStates = extra.sources,
             usageMode = extra.mode, nittcProfiles = extra.profiles, nittcYearTransitions = extra.transitions)
     }.combine(appUpdates?.state ?: MutableStateFlow(GoldyState())) { state, update ->
         state.copy(appUpdate = update)
@@ -1166,6 +1171,12 @@ class SchedulerViewModel(
     }
 
     suspend fun completeInitialSetup(draft: InitialSetupDraft) = repository.completeInitialSetup(draft)
+
+    internal suspend fun saveInitialNittcSetup(profile: NittcProfileEntity): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { repository.saveInitialNittcSetup(profile) }
+
+    internal suspend fun finishInitialSetup(): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { repository.finishInitialSetup() }
 
     suspend fun restoreInitialSetup(json: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         repository.importAllData(json, requireSettings = true)

@@ -2,6 +2,7 @@ package jp.linkserver.nittcsc.ui
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,8 +26,11 @@ class NittcConfigurationDialogTest {
         compose.onNodeWithText("選択").performClick()
         compose.onNodeWithText("鶴岡高専").performClick()
         compose.onNodeWithText("保存").assertIsNotEnabled()
-        compose.onNodeWithText("選択").performClick()
-        compose.onNodeWithText("1-2").performClick()
+        // 所属はホイールピッカーで選ぶ。組のホイールを開いて2組を選択する。
+        compose.onNode(hasContentDescription("組")).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("2")).performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("保存").performClick()
         compose.waitForIdle()
         assertEquals(SchedulerUsageMode.NITTC, savedMode)

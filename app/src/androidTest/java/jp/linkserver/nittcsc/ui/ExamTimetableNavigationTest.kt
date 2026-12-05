@@ -42,6 +42,8 @@ class ExamTimetableNavigationTest {
             runBlocking {
                 repo.initialize(today)
                 repo.setUsageMode(SchedulerUsageMode.GENERIC)
+                // 初期設定済みの利用者として時間割画面を直接開く。
+                db.schedulerDao().upsertSettings(db.schedulerDao().getSettings()!!.copy(initialSetupCompleted = true))
                 // 近接しない別期間も作り、常に最初の期間を開く誤りを検出する。
                 repo.updateHolidaySpecialLabel(today.minusWeeks(3), HolidaySpecialLabel.MIDTERM)
                 repo.updateHolidaySpecialLabel(today, HolidaySpecialLabel.FINAL)

@@ -1,0 +1,141 @@
+package jp.linkserver.nittcsc.ui
+
+import android.content.Context
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.lifecycle.ViewModelStore
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import jp.linkserver.nittcsc.R
+import jp.linkserver.nittcsc.data.AppDatabase
+import jp.linkserver.nittcsc.data.SchedulerRepository
+import jp.linkserver.nittcsc.data.SchedulerUsageMode
+import jp.linkserver.nittcsc.data.UiDesignPreferences
+import jp.linkserver.nittcsc.logic.currentSchoolTerm
+import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import java.util.UUID
+
+class InitialSetupFlowTest {
+    @get:Rule val compose = createComposeRule()
+
+    private class Fixture(val context: Context, val db: AppDatabase, val repository: SchedulerRepository,
+        val prefs: android.content.SharedPreferences)
+
+    private fun withFixture(test: (Fixture) -> Unit) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
+        val repository = SchedulerRepository(db, UiDesignPreferences(context))
+        runBlocking { repository.initialize() }
+        val prefsName = "setup-test-${UUID.randomUUID()}"
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val store = ViewModelStore()
+        lateinit var model: SchedulerViewModel
+        compose.runOnIdle { model = SchedulerViewModel(repository); store.put("model", model) }
+        compose.setContent {
+            MaterialTheme {
+                val state by model.uiState.collectAsState()
+                if (state.initialized && state.settings?.initialSetupCompleted == false) {
+                    InitialSetupScreen(model, state, onFinished = {}, noticePreferences = prefs)
+                } else if (state.initialized) Text("setup-finished")
+            }
+        }
+        try { test(Fixture(context, db, repository, prefs)) }
+        finally { compose.runOnIdle { store.clear() }; db.close(); context.deleteSharedPreferences(prefsName) }
+    }
+
+    private fun waitForText(text: String) =
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+
+    @Test fun newInstallStartsWithSchoolChoice() = withFixture { fixture ->
+        assertFalse(runBlocking { fixture.db.schedulerDao().getSettings() }!!.initialSetupCompleted)
+        waitForText(fixture.context.getString(R.string.setup_school_title))
+        compose.onNodeWithText(fixture.context.getString(R.string.setup_restore)).assertExists()
+    }
+
+    @Test fun declinedAutoFillCompletesSchoolSetupWithoutTimetable() = withFixture { fixture ->
+        val context = fixture.context
+        waitForText(context.getString(R.string.setup_school_nittc))
+        compose.onNodeWithText(context.getString(R.string.setup_school_nittc)).performClick()
+        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
+        waitForText(context.getString(R.string.setup_affiliation_title))
+        compose.onNode(hasContentDescription(context.getString(R.string.nittc_class_group))).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("3")).performClick()
+        compose.onNodeWithText(context.getString(R.string.nittc_dd)).performClick()
+        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
+        waitForText(context.getString(R.string.setup_auto_fill_title))
+        compose.onNodeWithText(context.getString(R.string.setup_auto_fill_no)).performClick()
+        compose.onNodeWithText(context.getString(R.string.setup_start)).performClick()
+        waitForText("setup-finished")
+        val dao = fixture.db.schedulerDao()
+        val settings = runBlocking { dao.getSettings() }!!
+        assertTrue(settings.initialSetupCompleted)
+        assertTrue(settings.enableSemesterTimetables && settings.enableAbTimetable && settings.enableExamTimetable)
+        assertEquals(SchedulerUsageMode.NITTC.name, runBlocking { dao.getUsageMode() }?.mode)
+        val term = currentSchoolTerm(settings)
+        val profile = runBlocking { dao.getNittcProfilesOnce() }.single()
+        assertEquals(term.academicYear, profile.academicYear)
+        assertEquals("1-3", profile.classId)
+        assertTrue(profile.isDd)
+        assertTrue(fixture.prefs.getBoolean(sktjfInitialImportDeclinedKey(term.academicYear, term.sktjfCode, "1-3"), false))
+        assertTrue(fixture.prefs.getBoolean(SKTJF_SILENT_INITIAL_APPLY_DISABLED, false))
+        assertTrue(runBlocking { dao.getLessonsOnce() }.all { it.weeklySubject.isBlank() })
+    }
+
+    @Test fun genericSetupKeepsDisabledSpecialTimetablesAfterRestart() = withFixture { fixture ->
+        val context = fixture.context
+        waitForText(context.getString(R.string.setup_school_other))
+        compose.onNodeWithText(context.getString(R.string.setup_school_other)).performClick()
+        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
+        waitForText(context.getString(R.string.setup_patterns_title))
+        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
+        waitForText(context.getString(R.string.setup_regular_title))
+        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
+        waitForText(context.getString(R.string.setup_exam_title))
+        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
+        waitForText(context.getString(R.string.setup_review_title))
+        compose.onNodeWithText(context.getString(R.string.setup_start)).performClick()
+        waitForText("setup-finished")
+        val dao = fixture.db.schedulerDao()
+        fun check() {
+            val settings = runBlocking { dao.getSettings() }!!
+            assertTrue(settings.initialSetupCompleted)
+            assertFalse(settings.enableSemesterTimetables)
+            assertFalse(settings.enableAbTimetable)
+            assertFalse(settings.enableExamTimetable)
+            assertEquals(SchedulerUsageMode.GENERIC.name, runBlocking { dao.getUsageMode() }?.mode)
+        }
+        check()
+        // 再起動時の初期化で特殊時間割が強制的に有効へ戻らない。
+        runBlocking { SchedulerRepository(fixture.db, UiDesignPreferences(context)).initialize() }
+        check()
+    }
+
+    @Test fun interruptedSchoolSetupIsNotCompletedAndResumesWithSavedAffiliation() = withFixture { fixture ->
+        val term = currentSchoolTerm(runBlocking { fixture.db.schedulerDao().getSettings() })
+        val profile = jp.linkserver.nittcsc.data.NittcProfileEntity(term.academicYear, "UNDERGRADUATE", 2, "2E", false, true)
+        assertTrue(runBlocking { fixture.repository.saveInitialNittcSetup(profile) })
+        // 所属を保存しただけでは完了扱いにならない。
+        runBlocking { SchedulerRepository(fixture.db, UiDesignPreferences(fixture.context)).initialize() }
+        assertFalse(runBlocking { fixture.db.schedulerDao().getSettings() }!!.initialSetupCompleted)
+        waitForText(fixture.context.getString(R.string.setup_school_title))
+        compose.onNodeWithText(fixture.context.getString(R.string.setup_next)).performClick()
+        waitForText(fixture.context.getString(R.string.setup_affiliation_title))
+        compose.onNodeWithText(fixture.context.getString(R.string.setup_next)).performClick()
+        waitForText(fixture.context.getString(R.string.setup_auto_fill_title))
+        compose.onNodeWithText(fixture.context.getString(R.string.setup_auto_fill_description, term.academicYear,
+            fixture.context.getString(if (term.sktjfCode == "S") R.string.sktjf_first_term else R.string.sktjf_second_term), "2E"))
+            .assertExists()
+    }
+}

@@ -5,12 +5,16 @@ import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.SktjfSourceStateEntity
 import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
 import jp.linkserver.nittcsc.data.NittcYearOutcome
+import jp.linkserver.nittcsc.logic.SchoolTermRef
+import jp.linkserver.nittcsc.logic.automaticSchoolTermTargets
 import jp.linkserver.nittcsc.logic.nittcGraduatedForYear
+import jp.linkserver.nittcsc.logic.timetableTermFromSktjfCode
 
 internal data class SktjfUpdateSnapshot(val mode: SchedulerUsageMode?, val profiles: List<NittcProfileEntity>,
     val sourceStates: List<SktjfSourceStateEntity>, val yearTransitions: List<NittcYearTransitionEntity> = emptyList())
+/** [preparation] は現在の学期ではなく、次学期の準備として案内する配信。 */
 internal data class SktjfAutomaticOffer(val key: SktjfUpdateKey, val kind: SktjfUpdateKind, val document: SktjfDocument,
-    val timed: SktjfV2Candidate? = null, val selections: SktjfV3Candidate? = null)
+    val timed: SktjfV2Candidate? = null, val selections: SktjfV3Candidate? = null, val preparation: Boolean = false)
 internal fun SktjfSourceStateEntity.isLocalSktjfSource(): Boolean =
     runCatching { SktjfBaselineCodec.decode(baselineJson).localFile }.getOrDefault(false)
 internal fun SktjfSourceStateEntity?.officialSktjfRevision(): String? =
@@ -23,19 +27,28 @@ internal sealed interface SktjfAutomaticCheckResult {
     data object Stale : SktjfAutomaticCheckResult
 }
 
-/** Never write a timetable or acknowledge an offer while checking the network. */
+/**
+ * Never write a timetable or acknowledge an offer while checking the network.
+ * 確認対象は現在の学期と次学期の準備だけで、終了済みの学期は扱わない（手動取り込みは別経路）。
+ * [declined] は初期設定で自動入力を断った年度・学期・所属で、未適用のままなら案内しない。
+ */
 internal suspend fun checkSktjfUpdates(
     year: Int, preferredTerm: String,
     snapshot: suspend () -> SktjfUpdateSnapshot,
     acknowledged: (SktjfUpdateKey) -> String?,
     discover: suspend (Int, String) -> SktjfDiscoveryResult,
     fetch: suspend (String, String) -> SktjfFetchResult,
-    manifest: suspend (String) -> SktjfManifest? = { null }
+    manifest: suspend (String) -> SktjfManifest? = { null },
+    semestersEnabled: Boolean = true,
+    declined: (SktjfUpdateKey) -> Boolean = { false }
 ): SktjfAutomaticCheckResult {
     require(year in 1900..9997 && preferredTerm in setOf("S", "F"))
     val before = snapshot()
     if (before.mode != SchedulerUsageMode.NITTC) return SktjfAutomaticCheckResult.NoUpdate
-    for (targetYear in listOf(year, year + 1)) {
+    val current = SchoolTermRef(year, requireNotNull(timetableTermFromSktjfCode(preferredTerm)))
+    for (target in automaticSchoolTermTargets(current, semestersEnabled)) {
+        val targetYear = target.ref.academicYear
+        val term = target.ref.sktjfCode
         if (nittcGraduatedForYear(targetYear, before.profiles, before.yearTransitions)) continue
         val profile = before.profiles.singleOrNull { it.academicYear == targetYear }
         if (profile == null) {
@@ -56,25 +69,24 @@ internal suspend fun checkSktjfUpdates(
             continue
         }
         if (!isSktjfUndergraduateClass(profile.classId)) continue
-        val terms = if (targetYear > year || preferredTerm == "S") listOf("S", "F") else listOf("F", "S")
-        for (term in terms) {
-            val key = SktjfUpdateKey(targetYear, term, profile.classId)
-            val source = before.sourceStates.singleOrNull { it.academicYear == targetYear && it.term == term && it.classId == profile.classId }
-            val discovery = discover(targetYear, term)
-            if (discovery == SktjfDiscoveryResult.NotPublished) continue
-            val revision = (discovery as? SktjfDiscoveryResult.Found)?.revision ?: return SktjfAutomaticCheckResult.Failed
-            val decision = sktjfNoticeDecision(key, revision, source.officialSktjfRevision(), acknowledged(key))
-            if (decision == SktjfNoticeDecision.Invalid) return SktjfAutomaticCheckResult.Failed
-            if (decision !is SktjfNoticeDecision.Offer) continue
-            val result = fetch(revision, profile.classId)
-            if (result == SktjfFetchResult.ClassNotFound) continue
-            val success = result as? SktjfFetchResult.Success ?: return SktjfAutomaticCheckResult.Failed
-            val doc = success.document
-            if (doc.academicYear != key.academicYear || doc.term != key.term || doc.classId != key.classId || doc.revision != revision)
-                return SktjfAutomaticCheckResult.Failed
-            if (snapshot() != before) return SktjfAutomaticCheckResult.Stale
-            return SktjfAutomaticCheckResult.Available(SktjfAutomaticOffer(key, decision.kind, doc, success.timed, success.selections))
-        }
+        val key = SktjfUpdateKey(targetYear, term, profile.classId)
+        val source = before.sourceStates.singleOrNull { it.academicYear == targetYear && it.term == term && it.classId == profile.classId }
+        if (source == null && declined(key)) continue
+        val discovery = discover(targetYear, term)
+        if (discovery == SktjfDiscoveryResult.NotPublished) continue
+        val revision = (discovery as? SktjfDiscoveryResult.Found)?.revision ?: return SktjfAutomaticCheckResult.Failed
+        val decision = sktjfNoticeDecision(key, revision, source.officialSktjfRevision(), acknowledged(key))
+        if (decision == SktjfNoticeDecision.Invalid) return SktjfAutomaticCheckResult.Failed
+        if (decision !is SktjfNoticeDecision.Offer) continue
+        val result = fetch(revision, profile.classId)
+        if (result == SktjfFetchResult.ClassNotFound) continue
+        val success = result as? SktjfFetchResult.Success ?: return SktjfAutomaticCheckResult.Failed
+        val doc = success.document
+        if (doc.academicYear != key.academicYear || doc.term != key.term || doc.classId != key.classId || doc.revision != revision)
+            return SktjfAutomaticCheckResult.Failed
+        if (snapshot() != before) return SktjfAutomaticCheckResult.Stale
+        return SktjfAutomaticCheckResult.Available(
+            SktjfAutomaticOffer(key, decision.kind, doc, success.timed, success.selections, target.preparation))
     }
     return if (snapshot() == before) SktjfAutomaticCheckResult.NoUpdate else SktjfAutomaticCheckResult.Stale
 }

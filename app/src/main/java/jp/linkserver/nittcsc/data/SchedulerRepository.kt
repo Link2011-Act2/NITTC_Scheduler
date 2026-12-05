@@ -276,6 +276,7 @@ class SchedulerRepository(
             if (!InternalFeatureFlags.INITIAL_SETUP && !settings.initialSetupCompleted) {
                 settings = settings.copy(initialSetupCompleted = true)
             }
+            // 切り替えを隠している版では有効に戻す。入力済みのB授業・試験時間割は消さない。
             if (!InternalFeatureFlags.SPECIAL_TIMETABLE_TOGGLES &&
                 (!settings.enableAbTimetable || !settings.enableExamTimetable)
             ) {
@@ -457,15 +458,47 @@ class SchedulerRepository(
         }
     }
 
+    /** 汎用モードの初期設定。利用モードと時間設定を同じトランザクションで確定する。 */
     suspend fun completeInitialSetup(draft: InitialSetupDraft) {
         db.withTransaction {
             val current = requireNotNull(dao.getSettings())
             check(!current.initialSetupCompleted)
             dao.upsertSettings(draft.applyTo(current))
+            dao.upsertUsageMode(UsageModeEntity(mode = SchedulerUsageMode.GENERIC.name,
+                migratedFromLegacy = dao.getUsageMode()?.migratedFromLegacy ?: false))
             ensureLessonRows()
             syncDayTypes()
             touchSyncDatasetMeta(DATASET_LESSONS, DATASET_DAY_TYPES)
         }
+    }
+
+    /**
+     * 鶴岡高専モードの初期設定で、所属と学校標準設定を保存する。
+     * 配信の適用前に必要なため、初期設定自体は未完了のまま残す。
+     */
+    internal suspend fun saveInitialNittcSetup(profile: NittcProfileEntity): Boolean = db.withTransaction {
+        profile.validateProfile()
+        val current = dao.getSettings() ?: return@withTransaction false
+        if (current.initialSetupCompleted) return@withTransaction false
+        dao.upsertSettings(InitialSetupDraft.tsuruoka().applyTo(current, complete = false))
+        dao.upsertNittcProfiles(listOf(profile))
+        if (dao.getNittcYearTransition(profile.academicYear)?.outcome == NittcYearOutcome.DEFERRED.name)
+            dao.deleteNittcYearTransition(profile.academicYear)
+        dao.upsertUsageMode(UsageModeEntity(mode = SchedulerUsageMode.NITTC.name,
+            migratedFromLegacy = dao.getUsageMode()?.migratedFromLegacy ?: false))
+        ensureLessonRows()
+        syncDayTypes()
+        touchSyncDatasetMeta(DATASET_LESSONS, DATASET_DAY_TYPES)
+        true
+    }
+
+    /** 利用モードが確定している場合だけ初期設定を完了にする。 */
+    internal suspend fun finishInitialSetup(): Boolean = db.withTransaction {
+        val current = dao.getSettings() ?: return@withTransaction false
+        if (current.initialSetupCompleted) return@withTransaction true
+        if (dao.getUsageMode()?.mode == null) return@withTransaction false
+        dao.upsertSettings(current.copy(initialSetupCompleted = true))
+        true
     }
 
     suspend fun toggleAbTimetable(enabled: Boolean) {

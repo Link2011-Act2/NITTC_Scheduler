@@ -33,6 +33,8 @@ class NittcModeGateTest {
         try {
             runBlocking {
                 repository.initialize(today)
+                // 初期設定済みで利用モードだけが未選択の既存利用者（旧版からの更新）を再現する。
+                db.schedulerDao().upsertSettings(db.schedulerDao().getSettings()!!.copy(initialSetupCompleted = true))
                 db.schedulerDao().upsertTask(TaskEntity(id = 42, subject = "数学", title = "課題", dueDate = today, createdDate = today))
             }
             lateinit var model: SchedulerViewModel

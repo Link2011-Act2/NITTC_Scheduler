@@ -55,11 +55,12 @@ data class InitialSetupDraft(
     val labelStyle: PeriodLabelStyle = PeriodLabelStyle.KOMA,
     val tsuruokaPreset: Boolean = false
 ) {
-    fun applyTo(settings: SettingsEntity): SettingsEntity {
+    /** [complete] がfalseなら、配信の適用などが終わるまで初期設定を未完了のまま保つ。 */
+    fun applyTo(settings: SettingsEntity, complete: Boolean = true): SettingsEntity {
         val time = requireNotNull(regular.values())
         val testTime = if (examChoice == SetupExamChoice.SEPARATE) requireNotNull(exam.values()) else time
         return settings.copy(
-            initialSetupCompleted = true,
+            initialSetupCompleted = complete,
             enableSemesterTimetables = semester, enableAbTimetable = ab,
             enableExamTimetable = examChoice == SetupExamChoice.SEPARATE,
             periodsPerDay = time.count, firstPeriodStartHour = time.hour,

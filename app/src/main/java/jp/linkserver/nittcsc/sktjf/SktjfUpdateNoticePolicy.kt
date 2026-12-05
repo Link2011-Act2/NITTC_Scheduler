@@ -1,7 +1,5 @@
 package jp.linkserver.nittcsc.sktjf
 
-import java.math.BigInteger
-
 internal data class SktjfUpdateKey(val academicYear: Int, val term: String, val classId: String)
 internal enum class SktjfUpdateKind { INITIAL, REVISION }
 internal sealed interface SktjfNoticeDecision {
@@ -25,5 +23,6 @@ internal fun sktjfNoticeDecision(key: SktjfUpdateKey, incoming: String, applied:
     val dismissedNumber = dismissedTag?.takeIf { it.beta == incomingTag.beta }?.number
     if ((appliedNumber != null && revision <= appliedNumber) || (dismissedNumber != null && revision <= dismissedNumber))
         return SktjfNoticeDecision.AlreadyHandled
-    return SktjfNoticeDecision.Offer(if (revision == BigInteger.ZERO) SktjfUpdateKind.INITIAL else SktjfUpdateKind.REVISION)
+    // 初回取得か適用済み配信の改訂かは、同じ配信系統（正式版・Beta）を適用済みかで区別する。
+    return SktjfNoticeDecision.Offer(if (appliedNumber == null) SktjfUpdateKind.INITIAL else SktjfUpdateKind.REVISION)
 }

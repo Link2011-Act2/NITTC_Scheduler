@@ -213,4 +213,45 @@ class SktjfAutomaticUpdatePromptTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
         assertFalse(fixture.prefs.getBoolean("affiliation-prompted:$nextYear", false))
     }
+
+    private fun emptyOfferFixture(fixture: Fixture, preparation: Boolean, prepare: (android.content.SharedPreferences) -> Unit = {})
+        : androidx.compose.runtime.MutableState<Boolean> {
+        val today = LocalDate.now(); val year = academicYearForDate(today)
+        val profile = NittcProfileEntity(year, "UNDERGRADUATE", 1, "1-1", false, false)
+        val key = SktjfUpdateKey(year, "F", "1-1")
+        val document = SktjfDocument(year, "F", today, today, "1-1", "$year.F.0", emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+        val preview = SktjfApplyPreview(document, SktjfApplySnapshot(null, null, emptyList(), emptyList(), emptyList(), emptyList(), emptyList()), emptyList(), emptyList())
+        val applied = mutableStateOf(false)
+        prepare(fixture.prefs)
+        compose.setContent { MaterialTheme {
+            SktjfAutomaticUpdatePrompt(fixture.model, UsageModeEntity(mode = "NITTC"), listOf(profile), emptyList(),
+                SettingsEntity(termStart = today, termEnd = today), 0, {}, fixture.prefs,
+                { _, _, _ -> SktjfAutomaticCheckResult.Available(SktjfAutomaticOffer(key, SktjfUpdateKind.INITIAL, document,
+                    preparation = preparation)) },
+                { SktjfPreviewResult.Ready(preview) }, { _, _, _ -> applied.value = true; SktjfApplyResult.Applied })
+        } }
+        return applied
+    }
+
+    @Test fun nextTermPreparationIsOfferedInsteadOfAppliedSilently() = withFixture { fixture ->
+        val applied = emptyOfferFixture(fixture, preparation = true)
+        val title = fixture.context.getString(R.string.sktjf_notice_title)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+        assertFalse(applied.value)
+        compose.onNodeWithText(fixture.context.getString(R.string.sktjf_notice_apply)).performClick()
+        compose.waitUntil(10_000) { applied.value }
+    }
+
+    @Test fun declinedInitialSetupDisablesSilentApplication() = withFixture { fixture ->
+        val applied = emptyOfferFixture(fixture, preparation = false) {
+            it.edit().putBoolean(SKTJF_SILENT_INITIAL_APPLY_DISABLED, true).commit()
+        }
+        val title = fixture.context.getString(R.string.sktjf_notice_title)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertFalse(applied.value)
+        compose.onNodeWithText(fixture.context.getString(R.string.nittc_cancel)).performClick()
+        compose.waitForIdle()
+        assertFalse(applied.value)
+    }
 }
