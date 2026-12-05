@@ -211,6 +211,13 @@ internal fun InitialSetupScreen(
         }
     }
 
+    /** 学校を選んだ時点で次の手順へ進む。遷移中の連続タップや処理中は受け付けない。 */
+    fun chooseSchool(mode: SchedulerUsageMode) {
+        if (working || step != SetupStep.SCHOOL) return
+        school = mode
+        step = if (mode == SchedulerUsageMode.NITTC) SetupStep.AFFILIATION else SetupStep.PATTERNS
+    }
+
     fun back() {
         when {
             editingReview -> { step = SetupStep.REVIEW; editingReview = false }
@@ -251,7 +258,6 @@ internal fun InitialSetupScreen(
         }
     }
     val canContinue = when (step) {
-        SetupStep.SCHOOL -> school != null
         SetupStep.AFFILIATION -> affiliation.classId != null
         SetupStep.REGULAR -> draft.regular.values() != null
         SetupStep.EXAM -> draft.examChoice != SetupExamChoice.SEPARATE || draft.exam.values() != null
@@ -291,8 +297,10 @@ internal fun InitialSetupScreen(
                 }
                 return@Column
             }
+            // 学校選択はカードを押すと直接進むため、確定用のボタンを置かない。
+            if (step == SetupStep.SCHOOL) return@Column
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (step != SetupStep.SCHOOL) OutlinedButton(onClick = ::back, enabled = !working, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = ::back, enabled = !working, modifier = Modifier.weight(1f)) {
                     Text(stringResource(R.string.setup_back))
                 }
                 val last = step == SetupStep.REVIEW
@@ -307,7 +315,6 @@ internal fun InitialSetupScreen(
                             finally { busy = false }
                         }
                         editingReview -> { step = SetupStep.REVIEW; editingReview = false }
-                        step == SetupStep.SCHOOL -> step = if (school == SchedulerUsageMode.NITTC) SetupStep.AFFILIATION else SetupStep.PATTERNS
                         else -> step = SetupStep.entries[step.ordinal + 1]
                     }
                 }) {
@@ -334,11 +341,7 @@ internal fun InitialSetupScreen(
             }), style = MaterialTheme.typography.headlineSmall)
             when (current) {
                 SetupStep.SCHOOL -> {
-                    SetupRadioGroup(
-                        listOf(SchedulerUsageMode.NITTC to R.string.setup_school_nittc,
-                            SchedulerUsageMode.GENERIC to R.string.setup_school_other),
-                        school, enabled = !working
-                    ) { school = it }
+                    SetupSchoolChoices(enabled = !working, onSelect = ::chooseSchool)
                     Text(stringResource(R.string.setup_school_description), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(enabled = !working, onClick = {

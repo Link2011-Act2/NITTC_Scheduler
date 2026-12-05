@@ -71,13 +71,34 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         assertFalse(runBlocking { fixture.db.schedulerDao().getSettings() }!!.initialSetupCompleted)
         waitForText(fixture.context.getString(R.string.setup_school_title))
         compose.onNodeWithText(fixture.context.getString(R.string.setup_restore)).assertExists()
+        // 学校はカードを押して直接選ぶため、確定用の「次へ」は表示しない。
+        assertTrue(compose.onAllNodesWithText(fixture.context.getString(R.string.setup_next)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test fun schoolCardsAdvanceOnceAndCanBeChosenAgainAfterBack() = withFixture { fixture ->
+        fun text(id: Int) = fixture.context.getString(id)
+        waitForText(text(R.string.setup_school_nittc))
+        // 画面が切り替わる前に連続で押しても、所属の画面へ一度だけ進む。
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText(text(R.string.setup_school_nittc)).performClick()
+        compose.onNodeWithText(text(R.string.setup_school_nittc)).performClick()
+        compose.mainClock.autoAdvance = true
+        waitForText(text(R.string.setup_affiliation_title))
+        compose.onNodeWithText(text(R.string.setup_progress).format(2, 3)).assertExists()
+        assertTrue(compose.onAllNodesWithText(text(R.string.setup_auto_fill_title)).fetchSemanticsNodes().isEmpty())
+        // 戻って別の学校を選び直せる。学校を選んだだけでは完了にならない。
+        compose.onNodeWithText(text(R.string.setup_back)).performClick()
+        waitForText(text(R.string.setup_school_title))
+        compose.onNodeWithText(text(R.string.setup_school_other)).performClick()
+        waitForText(text(R.string.setup_patterns_title))
+        compose.onNodeWithText(text(R.string.setup_progress).format(2, 5)).assertExists()
+        assertFalse(runBlocking { fixture.db.schedulerDao().getSettings() }!!.initialSetupCompleted)
     }
 
     @Test fun declinedAutoFillCompletesSchoolSetupWithoutTimetable() = withFixture { fixture ->
         val context = fixture.context
         waitForText(context.getString(R.string.setup_school_nittc))
         compose.onNodeWithText(context.getString(R.string.setup_school_nittc)).performClick()
-        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
         waitForText(context.getString(R.string.setup_affiliation_title))
         compose.onNode(hasContentDescription(context.getString(R.string.nittc_class_group))).performClick()
         compose.waitForIdle()
@@ -107,7 +128,6 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         val context = fixture.context
         waitForText(context.getString(R.string.setup_school_other))
         compose.onNodeWithText(context.getString(R.string.setup_school_other)).performClick()
-        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
         waitForText(context.getString(R.string.setup_patterns_title))
         compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
         waitForText(context.getString(R.string.setup_regular_title))
@@ -143,7 +163,7 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         // 所属を保存しただけでは完了扱いにならない。
         assertFalse(runBlocking { fixture.db.schedulerDao().getSettings() }!!.initialSetupCompleted)
         waitForText(fixture.context.getString(R.string.setup_school_title))
-        compose.onNodeWithText(fixture.context.getString(R.string.setup_next)).performClick()
+        compose.onNodeWithText(fixture.context.getString(R.string.setup_school_nittc)).performClick()
         waitForText(fixture.context.getString(R.string.setup_affiliation_title))
         compose.onNodeWithText(fixture.context.getString(R.string.setup_next)).performClick()
         waitForText(fixture.context.getString(R.string.setup_auto_fill_title))

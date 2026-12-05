@@ -639,7 +639,7 @@
     <string name="setup_ab_next">授業を入力したら、A/B表で日付ごとのA/Bを設定してください。A/Bは自動では交互になりません。</string>
     <string name="setup_notifications_later">授業前の通知やカレンダー連携は、設定画面から使い始められます。</string>
     <string name="setup_school_title">利用する学校を選んでください</string>
-    <string name="setup_school_nittc">鶴岡工業高等専門学校</string>
+    <string name="setup_school_nittc">鶴岡高専</string>
     <string name="setup_school_other">それ以外</string>
     <string name="setup_school_description">鶴岡高専では、授業時間・前後期・A/B・試験時間割に学校の標準設定を使います。設定はあとから変更できます。</string>
     <string name="setup_affiliation_title">所属を選んでください</string>
