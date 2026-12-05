@@ -6616,19 +6616,6 @@ private fun DayScheduleTable(
                             ),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            val compactTeacherLabel = lesson?.teacher?.let { teacher ->
-                                val names = teacher
-                                    .replace('，', '、')
-                                    .replace(',', '、')
-                                    .split('、')
-                                    .map { it.trim() }
-                                    .filter { it.isNotBlank() }
-                                when {
-                                    names.isEmpty() -> teacher
-                                    !hasLessonDetails || names.size <= 2 -> names.joinToString("、")
-                                    else -> "${names[0]}、${names[1]} 他${names.size - 2}名"
-                                }
-                            }.orEmpty()
                             val teacherInfoMaxWidth = if (hasLessonDetails) 136.dp else 176.dp
                             val teacherInfoMaxLines = if (hasLessonDetails) 1 else 2
 
@@ -6706,12 +6693,12 @@ private fun DayScheduleTable(
                                                 .padding(start = 12.dp)
                                                 .widthIn(max = teacherInfoMaxWidth)
                                         ) {
-                                            Text(
-                                                text = compactTeacherLabel,
+                                            // 収まらないときだけ「他N名」にまとめる。
+                                            TeacherSummaryText(
+                                                teacher = lesson.teacher,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = teacherInfoMaxLines,
-                                                overflow = TextOverflow.Ellipsis,
                                                 textAlign = androidx.compose.ui.text.style.TextAlign.End,
                                                 modifier = Modifier.fillMaxWidth()
                                             )

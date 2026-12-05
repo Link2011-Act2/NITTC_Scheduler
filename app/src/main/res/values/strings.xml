@@ -573,6 +573,7 @@
     <!-- Timetable Input Placeholders/Labels -->
     <string name="placeholder_not_set">（未設定）</string>
     <string name="placeholder_teacher">担当</string>
+    <string name="teacher_summary_others">%1$s 他%2$d名</string>
     <string name="placeholder_location">場所</string>
     <string name="label_alternating">隔週</string>
 
