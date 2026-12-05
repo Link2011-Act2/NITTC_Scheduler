@@ -512,7 +512,7 @@ internal fun InitialSetupScreen(
         SktjfImportDialog(
             mode = state.usageMode, profiles = state.nittcProfiles,
             defaultYear = target.academicYear, defaultTerm = target.sktjfCode,
-            discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf,
+            discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf, listTerms = viewModel::listSktjfTerms,
             preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
             onApplied = { applied = true },
             onDismiss = {

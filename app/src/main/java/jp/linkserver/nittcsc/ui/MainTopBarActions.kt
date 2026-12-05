@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -172,4 +173,16 @@ internal fun TimetableTargetLabel(label: String, modifier: Modifier = Modifier) 
         overflow = TextOverflow.Ellipsis
     )
     Icon(imageVector = Icons.Filled.ArrowDropDown, contentDescription = null)
+}
+
+/** 編集タブの上部に置く、配信時間割の手動取り込み。 */
+@Composable
+internal fun SktjfImportAction(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    AppIconButton(onClick = onClick, modifier = modifier) {
+        Icon(
+            painter = painterResource(R.drawable.ic_symbol_cloud_download),
+            contentDescription = stringResource(R.string.cd_open_sktjf_import),
+            tint = MaterialTheme.colorScheme.primary
+        )
+    }
 }

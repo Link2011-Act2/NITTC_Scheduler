@@ -132,7 +132,6 @@ internal fun LegacySettingsScreen(
     onAbout: () -> Unit,
     onOpenLocalSync: () -> Unit = {},
     onOpenNittcSettings: () -> Unit = {},
-    onOpenSktjfImport: () -> Unit = {},
     onToggleLocalAi: (Boolean) -> Unit,
     onToggleNaturalLanguageTaskAdd: (Boolean) -> Unit = {},
     onToggleDrawerNavigation: (Boolean) -> Unit,
@@ -321,6 +320,8 @@ internal fun LegacySettingsScreen(
         }.getOrDefault("unknown")
     }
     val isIntDev = remember(currentVersionName) { isIntDevBuild(currentVersionName) }
+    var showSktjfSimulation by remember { mutableStateOf(false) }
+    if (showSktjfSimulation && isIntDev) SktjfTimelineSimulationDialog(onDismiss = { showSktjfSimulation = false })
     var showLatestReleaseForTesting by remember {
         mutableStateOf(isShowLatestReleaseForTestingEnabled(context, currentVersionName))
     }
@@ -924,10 +925,6 @@ internal fun LegacySettingsScreen(
                     item("nittc-configuration") {
                         SettingsNavigationCard(title = stringResource(R.string.nittc_settings_title),
                             description = stringResource(R.string.nittc_settings_description), onClick = onOpenNittcSettings)
-                    }
-                    if (state.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) item("sktjf-import") {
-                        SettingsNavigationCard(title = stringResource(R.string.sktjf_import_title),
-                            description = stringResource(R.string.sktjf_import_description), onClick = onOpenSktjfImport)
                     }
                     item("special_timetable_settings_title") {
                         SettingsNavigationCard(
@@ -1552,6 +1549,10 @@ internal fun LegacySettingsScreen(
                 }
 
                 if (isIntDev) {
+                    item("sktjf_timeline_simulation") {
+                        SettingsNavigationCard(title = stringResource(R.string.sktjf_simulation_title),
+                            description = stringResource(R.string.sktjf_simulation_description), onClick = { showSktjfSimulation = true })
+                    }
                     item("label_disable_tutorial_first_time_check_for_testing") {
                         LegacySettingsSwitchRow(
                             title = stringResource(R.string.label_disable_tutorial_first_time_check_for_testing),

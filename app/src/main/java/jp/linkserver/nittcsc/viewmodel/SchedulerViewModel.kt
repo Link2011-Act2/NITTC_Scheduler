@@ -197,6 +197,7 @@ class SchedulerViewModel(
         beta = jp.linkserver.nittcsc.BuildConfig.VERSION_NAME.contains('-')) }
     internal suspend fun discoverSktjf(year: Int, term: String) = sktjfDistribution.discover(year, term)
     internal suspend fun fetchSktjf(revision: String, classId: String) = sktjfDistribution.fetch(revision, classId)
+    internal suspend fun listSktjfTerms() = sktjfDistribution.availableTerms()
     internal val schoolVacations = repository.schoolVacationsFlow
     private val _pendingSchoolVacationUpdate = MutableStateFlow<SchoolVacationPreview?>(null)
     internal val pendingSchoolVacationUpdate = _pendingSchoolVacationUpdate.asStateFlow()

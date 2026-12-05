@@ -1,5 +1,7 @@
 package jp.linkserver.nittcsc.sktjf
 
+import jp.linkserver.nittcsc.logic.SchoolTermRef
+import jp.linkserver.nittcsc.logic.timetableTermFromSktjfCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -47,6 +49,15 @@ internal sealed interface SktjfDiscoveryResult {
     data class HttpFailure(val status: Int) : SktjfDiscoveryResult
 }
 
+/** 配信されている年度・学期の一覧（古い順）。 */
+internal sealed interface SktjfTermListResult {
+    data class Success(val terms: List<SchoolTermRef>) : SktjfTermListResult
+    data object RateLimited : SktjfTermListResult
+    data object NetworkFailure : SktjfTermListResult
+    data object InvalidData : SktjfTermListResult
+    data class HttpFailure(val status: Int) : SktjfTermListResult
+}
+
 internal sealed interface SktjfVacationFetchResult {
     data class Success(val revision: String, val periods: List<SktjfVacation>) : SktjfVacationFetchResult
     data object NotPublished : SktjfVacationFetchResult
@@ -86,6 +97,44 @@ internal class SktjfDistributionClient(
     suspend fun discover(year: Int, term: String): SktjfDiscoveryResult = discoverRevision(year, term)
 
     suspend fun discoverVacations(year: Int): SktjfDiscoveryResult = discoverRevision(year, null)
+
+    /**
+     * 配信されている年度・学期の一覧。[discover] と同じ条件（下書きを除き、ベータ版の区別を一致させる）で数える。
+     * 個々の取り込みでは引き続き [discover] で最新のリビジョンを選ぶ。
+     */
+    suspend fun availableTerms(): SktjfTermListResult = withContext(Dispatchers.IO) {
+        try {
+            val found = sortedSetOf<SchoolTermRef>()
+            for (page in 1..20) {
+                val bytes = download("https://api.github.com/repos/$repository/releases?per_page=30&page=$page", 4 * 1024 * 1024)
+                val wrapped = "{\"releases\":".toByteArray() + bytes + "}".toByteArray()
+                val releases = strictSktjfObject(wrapped, 4 * 1024 * 1024 + 32).getJSONArray("releases")
+                require(releases.length() <= 30)
+                for (index in 0 until releases.length()) {
+                    val item = releases.getJSONObject(index)
+                    val draft = item.get("draft") as? Boolean ?: error("Invalid draft flag")
+                    val prerelease = item.get("prerelease") as? Boolean ?: error("Invalid prerelease flag")
+                    val tag = item.get("tag_name") as? String ?: error("Invalid release tag")
+                    if (draft || prerelease != beta) continue
+                    val parsed = parseSktjfRevision(tag) ?: continue
+                    if (parsed.beta != beta) continue
+                    val published = item.get("published_at") as? String ?: error("Invalid publication date")
+                    Instant.parse(published)
+                    found += SchoolTermRef(parsed.year, timetableTermFromSktjfCode(parsed.term) ?: continue)
+                }
+                if (releases.length() < 30) return@withContext SktjfTermListResult.Success(found.toList())
+            }
+            SktjfTermListResult.InvalidData
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FetchHttpException) {
+            if (e.rateLimited) SktjfTermListResult.RateLimited else SktjfTermListResult.HttpFailure(e.status)
+        } catch (_: IOException) {
+            SktjfTermListResult.NetworkFailure
+        } catch (_: Exception) {
+            SktjfTermListResult.InvalidData
+        }
+    }
 
     private suspend fun discoverRevision(year: Int, term: String?): SktjfDiscoveryResult = withContext(Dispatchers.IO) {
         try {

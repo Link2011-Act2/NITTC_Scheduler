@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import jp.linkserver.nittcsc.data.*
 import jp.linkserver.nittcsc.logic.TimetableTerm
+import jp.linkserver.nittcsc.logic.SchoolTermRef
 import jp.linkserver.nittcsc.logic.LessonWeekRange
 import jp.linkserver.nittcsc.sktjf.*
 import kotlinx.coroutines.CompletableDeferred
@@ -30,6 +31,11 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 class SktjfImportDialogTest {
+    // 配信一覧は2026年度の前期・後期。学期の選択はタイムラインで行い、初期選択は推奨学期になる。
+    private val listTerms: suspend () -> SktjfTermListResult = {
+        SktjfTermListResult.Success(listOf(SchoolTermRef(2026, TimetableTerm.FIRST), SchoolTermRef(2026, TimetableTerm.SECOND)))
+    }
+
     @get:Rule val compose = createComposeRule()
     private fun existingRow() = LessonEntity(id = 1, academicYear = 2026, timetableTerm = TimetableTerm.FIRST,
         dayOfWeek = 1, slotIndex = 0, mode = LessonMode.WEEKLY, weeklySubject = "物理", weeklyTeacher = "",
@@ -106,7 +112,7 @@ class SktjfImportDialogTest {
         compose.setContent { MaterialTheme {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
-                { _, _ -> discovery.await() }, { _, _ -> SktjfFetchResult.ReleaseNotFound },
+                { _, _ -> discovery.await() }, { _, _ -> SktjfFetchResult.ReleaseNotFound }, listTerms,
                 { SktjfPreviewResult.Blocked }, { _, _, _ -> SktjfApplyResult.Blocked }, {}, {})
         } }
         compose.onNodeWithText("配信を確認").performClick()
@@ -123,7 +129,7 @@ class SktjfImportDialogTest {
         compose.setContent { MaterialTheme {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
-                { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") }, { _, _ -> result },
+                { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") }, { _, _ -> result }, listTerms,
                 { previewCount++; SktjfPreviewResult.Blocked },
                 { _, _, _ -> applyCount++; SktjfApplyResult.Blocked }, {}, {})
         } }
@@ -158,7 +164,7 @@ class SktjfImportDialogTest {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
                 { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") },
-                { _, _ -> SktjfFetchResult.Success(manifest, doc) }, { SktjfPreviewResult.Ready(prepared) },
+                { _, _ -> SktjfFetchResult.Success(manifest, doc) }, listTerms, { SktjfPreviewResult.Ready(prepared) },
                 { _, _, days -> dayChoices = days; SktjfApplyResult.Applied }, { applied = true }, {})
         } }
         compose.onNodeWithText("配信を確認").performClick()
@@ -179,7 +185,7 @@ class SktjfImportDialogTest {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
                 { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") },
-                { _, _ -> SktjfFetchResult.Success(manifest, doc, candidate) },
+                { _, _ -> SktjfFetchResult.Success(manifest, doc, candidate) }, listTerms,
                 { ordinaryPreviews++; SktjfPreviewResult.Blocked },
                 { _, _, _ -> applies++; SktjfApplyResult.Blocked }, {}, {},
                 previewTimed = { timedPreviews++; null })
@@ -209,7 +215,7 @@ class SktjfImportDialogTest {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
                 { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") },
-                { _, _ -> SktjfFetchResult.Success(manifest, doc, candidate) },
+                { _, _ -> SktjfFetchResult.Success(manifest, doc, candidate) }, listTerms,
                 { SktjfPreviewResult.Blocked }, { _, _, _ -> SktjfApplyResult.Blocked }, {}, {},
                 previewTimed = { previewed = it; null })
         } }
@@ -257,7 +263,7 @@ class SktjfImportDialogTest {
             compose.setContent { MaterialTheme {
                 SktjfImportDialog(UsageModeEntity(mode = "NITTC"), listOf(profile), 2026,
                     { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") },
-                    { _, _ -> SktjfFetchResult.Success(manifest, doc, candidate) },
+                    { _, _ -> SktjfFetchResult.Success(manifest, doc, candidate) }, listTerms,
                     repo::previewSktjf, repo::applySktjf, { applied = true }, {}, previewTimed = repo::previewTimedSktjf)
             } }
             compose.onNodeWithText("配信を確認").performClick()
@@ -286,7 +292,7 @@ class SktjfImportDialogTest {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
                 { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") },
-                { _, _ -> SktjfFetchResult.Success(manifest, doc) },
+                { _, _ -> SktjfFetchResult.Success(manifest, doc) }, listTerms,
                 { previewed = it; SktjfPreviewResult.Blocked }, { _, _, _ -> SktjfApplyResult.Blocked }, {}, {})
         } }
         compose.onNodeWithText("配信を確認").performClick()
@@ -307,7 +313,7 @@ class SktjfImportDialogTest {
         compose.setContent { MaterialTheme {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
-                { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") }, { _, _ -> SktjfFetchResult.Success(manifest, doc) },
+                { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") }, { _, _ -> SktjfFetchResult.Success(manifest, doc) }, listTerms,
                 { previews++; SktjfPreviewResult.Blocked }, { _, _, _ -> applies++; SktjfApplyResult.Blocked }, {}, {})
         } }
         compose.onNodeWithText("配信を確認").performClick()
@@ -331,7 +337,7 @@ class SktjfImportDialogTest {
         compose.setContent { MaterialTheme {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
-                { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") }, { _, _ -> SktjfFetchResult.Success(manifest, doc) },
+                { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") }, { _, _ -> SktjfFetchResult.Success(manifest, doc) }, listTerms,
                 { previews++; SktjfPreviewResult.Blocked }, { _, _, _ -> SktjfApplyResult.Blocked }, {}, {})
         } }
         compose.onNodeWithText("配信を確認").performClick()
@@ -353,7 +359,7 @@ class SktjfImportDialogTest {
         compose.setContent { MaterialTheme {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
-                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound },
+                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound }, listTerms,
                 { SktjfPreviewResult.Blocked },
                 { _, lessons, _ -> choices = lessons; SktjfApplyResult.Applied }, {}, {}, initialPreview = prepared)
         } }
@@ -381,7 +387,7 @@ class SktjfImportDialogTest {
         compose.setContent { MaterialTheme {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
-                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound },
+                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound }, listTerms,
                 { SktjfPreviewResult.Blocked }, { _, selected, _ -> choices = selected; SktjfApplyResult.Applied }, {}, {},
                 initialPreview = prepared, automaticUpdate = true)
         } }
@@ -408,7 +414,7 @@ class SktjfImportDialogTest {
         compose.setContent { MaterialTheme {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
-                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound },
+                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound }, listTerms,
                 { SktjfPreviewResult.Blocked }, { _, selected, _ -> choices = selected; SktjfApplyResult.Applied }, {}, {},
                 initialPreview = prepared)
         } }
@@ -434,7 +440,7 @@ class SktjfImportDialogTest {
         compose.setContent { MaterialTheme {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
-                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound },
+                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound }, listTerms,
                 { SktjfPreviewResult.Blocked }, { _, _, _ -> SktjfApplyResult.Blocked }, {}, {},
                 initialPreview = prepared, automaticUpdate = true)
         } }
@@ -460,7 +466,7 @@ class SktjfImportDialogTest {
         compose.setContent { MaterialTheme {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
-                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound },
+                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound }, listTerms,
                 { SktjfPreviewResult.Blocked },
                 { _, lessons, _ -> choices = lessons; SktjfApplyResult.Applied }, {}, {}, initialPreview = prepared, automaticUpdate = true)
         } }
@@ -491,7 +497,7 @@ class SktjfImportDialogTest {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
                 { _, _ -> SktjfDiscoveryResult.Found("2026.S.0") },
-                { _, _ -> SktjfFetchResult.Success(manifest, doc) }, { SktjfPreviewResult.Ready(prepared) },
+                { _, _ -> SktjfFetchResult.Success(manifest, doc) }, listTerms, { SktjfPreviewResult.Ready(prepared) },
                 { _, lessons, _ -> choices = lessons; SktjfApplyResult.Applied }, { applied = true }, {}, automaticUpdate = true)
         } }
         compose.onNodeWithText("配信を確認").performClick()
@@ -512,11 +518,13 @@ class SktjfImportDialogTest {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2M", false, false)), 2026,
                 { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound },
+                { SktjfTermListResult.Success(listOf(SchoolTermRef(2026, TimetableTerm.SECOND), SchoolTermRef(2027, TimetableTerm.SECOND))) },
                 { SktjfPreviewResult.Blocked }, { _, _, _ -> SktjfApplyResult.Stale }, {}, {}, initialPreview = prepared)
         } }
         compose.onNodeWithText("選択した内容を適用").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("2027").assertExists()
+        // 推奨学期（実際の現在の学期）ではなく、確認していた2027年度後期を選択したまま戻る。
+        compose.onNodeWithText("2027年度 後期 を選択中").assertExists()
         compose.onNodeWithText("時間割が変更されました。もう一度確認してください").assertExists()
     }
 }

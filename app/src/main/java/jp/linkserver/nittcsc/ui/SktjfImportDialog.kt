@@ -5,22 +5,28 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.data.attributes
+import jp.linkserver.nittcsc.logic.SchoolTermRef
+import jp.linkserver.nittcsc.logic.SktjfTermTimeline
+import jp.linkserver.nittcsc.logic.SktjfTimelineSimulation
 import jp.linkserver.nittcsc.logic.academicYearForDate
+import jp.linkserver.nittcsc.logic.resolveSktjfTimelineInput
+import jp.linkserver.nittcsc.logic.timetableTermFromSktjfCode
 import jp.linkserver.nittcsc.logic.schoolTermForDate
 import jp.linkserver.nittcsc.logic.sktjfCode
 import jp.linkserver.nittcsc.sktjf.*
@@ -29,6 +35,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+
+/** 配信されている学期の一覧の読み込み状態。表示用で、配信・取り込みの状態とは別。 */
+private sealed interface SktjfTermListState {
+    data object Loading : SktjfTermListState
+    data class Loaded(val terms: List<SchoolTermRef>) : SktjfTermListState
+    data class Failed(val message: Int) : SktjfTermListState
+}
 
 internal fun initialSktjfLessonChoices(value: SktjfApplyPreview, automaticUpdate: Boolean): Map<String, SktjfConflictChoice> {
     val previousState = value.snapshot.sourceStates.singleOrNull {
@@ -64,6 +77,8 @@ internal fun SktjfImportDialog(
     mode: UsageModeEntity?, profiles: List<NittcProfileEntity>, defaultYear: Int,
     discover: suspend (Int, String) -> SktjfDiscoveryResult,
     fetch: suspend (String, String) -> SktjfFetchResult,
+    /** 配信されている年度・学期の一覧。手動取り込みの学期選択で使う。 */
+    listTerms: suspend () -> SktjfTermListResult,
     preview: suspend (SktjfDocument) -> SktjfPreviewResult,
     apply: suspend (SktjfApplyPreview, Map<String, SktjfConflictChoice>, Map<LocalDate, SktjfConflictChoice>) -> SktjfApplyResult,
     onApplied: () -> Unit, onDismiss: () -> Unit,
@@ -74,20 +89,30 @@ internal fun SktjfImportDialog(
     initialTimed: SktjfV2Candidate? = null,
     previewSelections: suspend (SktjfV3Candidate, Map<String, String?>) -> SktjfV2ApplyPreview? = { _, _ -> null },
     initialSelections: SktjfV3Candidate? = null,
-    /** 対象が決まっていない手動取り込みの初期学期。省略時は現在の学期。 */
+    /** 実際の現在の学期。省略時は日付から求める。推奨学期の判定に使い、初期選択そのものではない。 */
     defaultTerm: String? = null,
+    /** 前後期を分けるか。推奨学期の判定（次学期）に使う。 */
+    semestersEnabled: Boolean = true,
     /**
      * 対象を指定して開いた場合に、手動取り込みフォームを表示せず呼び出し元へ戻す。
      * 引数はエラー文言のリソースIDで、取り消し時は0。
      */
     onInitialFailure: ((Int) -> Unit)? = null,
 ) {
-    // 通知や既存プレビューから開いた場合はその対象を保ち、それ以外は現在の年度・学期を初期選択にする。
+    // 通知や既存プレビューから開いた場合はその対象を保ち、それ以外は配信一覧の推奨学期を初期選択にする。
     val initialTarget = initialPreview?.document ?: initialSelections?.timetable?.document ?: initialTimed?.document ?: initialDocument
-    var yearText by remember { mutableStateOf((initialTarget?.academicYear ?: defaultYear.takeIf { it in 1900..9998 }
-        ?: academicYearForDate(LocalDate.now())).toString()) }
-    var term by remember { mutableStateOf(initialTarget?.term ?: defaultTerm?.takeIf { it in setOf("S", "F") }
-        ?: schoolTermForDate(LocalDate.now(), true).sktjfCode) }
+    // 実際の現在の年度・学期。推奨学期と初期表示の省略範囲の判定に使い、選択中の学期とは別に扱う。
+    val actualCurrent = remember(defaultYear, defaultTerm) {
+        val today = schoolTermForDate(LocalDate.now(), true)
+        SchoolTermRef(defaultYear.takeIf { it in 1900..9998 } ?: academicYearForDate(LocalDate.now()),
+            defaultTerm?.let(::timetableTermFromSktjfCode) ?: today.term)
+    }
+    // 画面の再生成後も選択を保つため "2026F" の形式で保存する。
+    var selectedTerm by rememberSaveable(stateSaver = SchoolTermRefSaver) { mutableStateOf(initialTarget?.let { target ->
+        timetableTermFromSktjfCode(target.term)?.let { SchoolTermRef(target.academicYear, it) }
+    }) }
+    var termList by remember { mutableStateOf<SktjfTermListState>(SktjfTermListState.Loading) }
+    var termListAttempt by remember { mutableIntStateOf(0) }
     var pending by remember { mutableStateOf(false) }
     var applying by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
@@ -226,9 +251,15 @@ internal fun SktjfImportDialog(
             }
         }
     }
-    val year = yearText.toIntOrNull()?.takeIf { it in 1900..9998 }
+    // シミュレーションは開発者向けビルドで有効にした場合だけ使い、そのときは配信一覧も取得しない。
+    val simulation = rememberSktjfTimelineSimulation()
+    val timelineInput = resolveSktjfTimelineInput(simulation, simulation != null, actualCurrent,
+        (termList as? SktjfTermListState.Loaded)?.terms)
+    val year = selectedTerm?.academicYear
+    val term = selectedTerm?.sktjfCode
     val profile = profiles.singleOrNull { it.academicYear == year && jp.linkserver.nittcsc.sktjf.isSktjfUndergraduateClass(it.classId) }
-    val canFetch = !pending && year != null && mode?.mode == SchedulerUsageMode.NITTC.name && profile != null
+    val canFetch = !pending && !timelineInput.simulated && year != null && term != null &&
+        mode?.mode == SchedulerUsageMode.NITTC.name && profile != null
     val choosing = courseSelection
     electiveCandidate?.let { candidate ->
         val target = profiles.single { it.academicYear == candidate.timetable.document.academicYear && it.classId == candidate.timetable.document.classId }
@@ -298,19 +329,63 @@ internal fun SktjfImportDialog(
         LaunchedEffect(failure) { onInitialFailure(failure) }
         return
     }
+    // 手動取り込みのフォームを表示したときだけ、配信されている学期の一覧を確認する。
+    LaunchedEffect(termListAttempt, timelineInput.simulated) {
+        if (timelineInput.simulated) return@LaunchedEffect
+        termList = SktjfTermListState.Loading
+        termList = try {
+            when (val result = listTerms()) {
+                is SktjfTermListResult.Success -> SktjfTermListState.Loaded(result.terms)
+                SktjfTermListResult.RateLimited -> SktjfTermListState.Failed(R.string.sktjf_rate_limited)
+                SktjfTermListResult.NetworkFailure -> SktjfTermListState.Failed(R.string.sktjf_network_error)
+                is SktjfTermListResult.HttpFailure -> SktjfTermListState.Failed(R.string.sktjf_fetch_failed)
+                SktjfTermListResult.InvalidData -> SktjfTermListState.Failed(R.string.sktjf_invalid_data)
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { SktjfTermListState.Failed(R.string.sktjf_invalid_data) }
+    }
+    val published = timelineInput.published
+    val recommendedTerm = remember(published, timelineInput.actualCurrent, semestersEnabled) {
+        published?.let { SktjfTermTimeline.recommended(it, timelineInput.actualCurrent, semestersEnabled) }
+    }
+    // 初めて一覧を表示したときは推奨学期を選ぶ。選択中の学期が一覧にない場合も推奨学期に戻す。
+    LaunchedEffect(published, recommendedTerm) {
+        if (published != null && selectedTerm !in published) selectedTerm = recommendedTerm
+    }
     AlertDialog(
         onDismissRequest = { if (!applying) onDismiss() },
         title = { Text(stringResource(R.string.sktjf_import_title)) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(yearText, { yearText = it.filter(Char::isDigit).take(4); error = 0 },
-                    label = { Text(stringResource(R.string.nittc_academic_year)) }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), enabled = !pending,
-                    modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("S" to R.string.sktjf_first_term, "F" to R.string.sktjf_second_term).forEach { (value, label) ->
-                        FilterChip(selected = term == value, onClick = { term = value; error = 0 }, enabled = !pending,
-                            label = { Text(stringResource(label)) })
+                if (timelineInput.simulated) Surface(color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer, shape = MaterialTheme.shapes.medium) {
+                    Text(stringResource(R.string.sktjf_simulation_banner), Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+                Text(stringResource(R.string.sktjf_timeline_title), style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                when {
+                    published == null && termList is SktjfTermListState.Failed -> {
+                        Text(stringResource((termList as SktjfTermListState.Failed).message), color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { termListAttempt++ }, enabled = !pending) {
+                            Text(stringResource(R.string.sktjf_timeline_retry))
+                        }
+                    }
+                    published == null -> {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(stringResource(R.string.sktjf_timeline_loading), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    published.isEmpty() -> Text(stringResource(R.string.sktjf_timeline_empty))
+                    else -> {
+                        SktjfTermTimeline(published, recommendedTerm, timelineInput.actualCurrent.academicYear, selectedTerm,
+                            onSelect = { selectedTerm = it; error = 0 }, enabled = !pending,
+                            modifier = Modifier.testTag("sktjf-term-timeline"))
+                        selectedTerm?.let { chosen ->
+                            Text(stringResource(R.string.sktjf_timeline_selected, stringResource(
+                                if (chosen.term == jp.linkserver.nittcsc.logic.TimetableTerm.FIRST) R.string.sktjf_timeline_description_first
+                                else R.string.sktjf_timeline_description_second, chosen.academicYear)),
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
                 if (mode?.mode != SchedulerUsageMode.NITTC.name || profile == null)
@@ -332,7 +407,7 @@ internal fun SktjfImportDialog(
                 pending = true; error = 0; progress = R.string.sktjf_progress_search
                 scope.launch {
                     try {
-                        when (val found = discover(year!!, term)) {
+                        when (val found = discover(year!!, term!!)) {
                             is SktjfDiscoveryResult.Found -> {
                                 progress = R.string.sktjf_progress_download
                                 when (val result = fetch(found.revision, profile!!.classId)) {
@@ -401,3 +476,8 @@ internal fun calendarDetails(resources: android.content.res.Resources, value: Sk
         resources.getString(R.string.sktjf_override_day, weekdays.getOrElse(day - 1) { "?" })
     }, type(it.overrideDayType), it.event?.name).joinToString(" / ").ifEmpty { resources.getString(R.string.sktjf_none) }
 } ?: resources.getString(R.string.sktjf_none)
+
+private val SchoolTermRefSaver = Saver<SchoolTermRef?, String>(
+    save = { term -> term?.let { SktjfTimelineSimulation.encodePublished(setOf(it)) } },
+    restore = { SktjfTimelineSimulation.decodePublished(it).firstOrNull() }
+)

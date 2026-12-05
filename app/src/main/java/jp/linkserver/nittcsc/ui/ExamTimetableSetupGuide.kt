@@ -14,6 +14,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -23,7 +24,9 @@ import jp.linkserver.nittcsc.ui.theme.Typography as StandardTypography
 internal data class ExamTimetableEntryAppearance(
     val title: String,
     val targetLabel: String? = null,
-    val showNavigationIcon: Boolean = false
+    val showNavigationIcon: Boolean = false,
+    /** 学期選択と試験時間割の間に、配信時間割の取り込みボタンがあるか。 */
+    val showSktjfImport: Boolean = false
 )
 
 /** 実際の編集タブと案内で同じQuizの描画を使う。操作は呼び出し側で提供する。 */
@@ -68,6 +71,10 @@ internal fun ExamTimetableEntryPreview(appearance: ExamTimetableEntryAppearance,
                         ) { TimetableTargetLabel(label, Modifier.weight(1f, fill = false)) }
                     }
                 }
+            }
+            if (appearance.showSktjfImport) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_symbol_cloud_download), null, Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.primary)
             }
             // 48dpの実際のアクション位置を保ち、押す場所だけを控えめに示す。
             Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {

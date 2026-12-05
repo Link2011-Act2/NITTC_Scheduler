@@ -248,7 +248,7 @@ internal fun SktjfAutomaticUpdatePrompt(
         )
     }
     selectionOffer?.let { selectedOffer ->
-        SktjfImportDialog(mode, profiles, currentYear, viewModel::discoverSktjf, viewModel::fetchSktjf,
+        SktjfImportDialog(mode, profiles, currentYear, viewModel::discoverSktjf, viewModel::fetchSktjf, viewModel::listSktjfTerms,
             previewUpdate, applyUpdate,
             { acknowledge(selectedOffer); onApplied(); Toast.makeText(context, R.string.sktjf_applied, Toast.LENGTH_SHORT).show() },
             { if (prefs.getString(noticeKey(selectedOffer.key), null) != selectedOffer.document.revision) retryLater(); selectionOffer = null },
@@ -257,7 +257,7 @@ internal fun SktjfAutomaticUpdatePrompt(
             initialSelections = selectedOffer.selections, previewSelections = viewModel::previewSelectionSktjf)
     }
     review?.let { preview ->
-        SktjfImportDialog(mode, profiles, currentYear, viewModel::discoverSktjf, viewModel::fetchSktjf,
+        SktjfImportDialog(mode, profiles, currentYear, viewModel::discoverSktjf, viewModel::fetchSktjf, viewModel::listSktjfTerms,
             previewUpdate, applyUpdate,
             {
                 acknowledge(SktjfAutomaticOffer(SktjfUpdateKey(preview.document.academicYear, preview.document.term,

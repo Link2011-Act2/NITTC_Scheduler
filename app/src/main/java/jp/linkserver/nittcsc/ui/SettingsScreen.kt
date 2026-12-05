@@ -119,7 +119,6 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onAbout: () -> Unit,
     onOpenLocalSync: () -> Unit = {},
-    onOpenSktjfImport: () -> Unit = {},
     onToggleLocalAi: (Boolean) -> Unit,
     onToggleNaturalLanguageTaskAdd: (Boolean) -> Unit = {},
     onToggleDrawerNavigation: (Boolean) -> Unit,
@@ -169,7 +168,6 @@ fun SettingsScreen(
             onAbout = onAbout,
             onOpenLocalSync = onOpenLocalSync,
             onOpenNittcSettings = { showNittcConfiguration = true },
-            onOpenSktjfImport = onOpenSktjfImport,
             onToggleLocalAi = onToggleLocalAi,
             onToggleNaturalLanguageTaskAdd = onToggleNaturalLanguageTaskAdd,
             onToggleDrawerNavigation = onToggleDrawerNavigation,
@@ -300,6 +298,8 @@ fun SettingsScreen(
         }.getOrDefault("unknown")
     }
     val isIntDev = remember(currentVersionName) { isIntDevBuild(currentVersionName) }
+    var showSktjfSimulation by remember { mutableStateOf(false) }
+    if (showSktjfSimulation && isIntDev) SktjfTimelineSimulationDialog(onDismiss = { showSktjfSimulation = false })
     var showLatestReleaseForTesting by remember {
         mutableStateOf(isShowLatestReleaseForTestingEnabled(context, currentVersionName))
     }
@@ -628,10 +628,6 @@ fun SettingsScreen(
                     SettingsNavigationCard(title = stringResource(R.string.nittc_settings_title),
                         description = stringResource(R.string.nittc_settings_description), onClick = { showNittcConfiguration = true })
                 }
-                if (state.usageMode?.mode == SchedulerUsageMode.NITTC.name) item("sktjf-import") {
-                    SettingsNavigationCard(title = stringResource(R.string.sktjf_import_title),
-                        description = stringResource(R.string.sktjf_import_description), onClick = onOpenSktjfImport)
-                }
                 item("lesson-timetable-settings") {
                     SettingsNavigationCard(
                         title = stringResource(R.string.settings_timetable_time_editor_title),
@@ -841,6 +837,10 @@ fun SettingsScreen(
                 }
 
                 if (isIntDev) {
+                    item("sktjf_timeline_simulation") {
+                        SettingsNavigationCard(title = stringResource(R.string.sktjf_simulation_title),
+                            description = stringResource(R.string.sktjf_simulation_description), onClick = { showSktjfSimulation = true })
+                    }
                     item("label_disable_tutorial_first_time_check_for_testing") {
                         SettingsSwitchRow(
                             title = stringResource(R.string.label_disable_tutorial_first_time_check_for_testing),

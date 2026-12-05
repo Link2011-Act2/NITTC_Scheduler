@@ -471,7 +471,8 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
             mode = state.usageMode, profiles = state.nittcProfiles,
             defaultYear = currentSchoolTerm(state.settings).academicYear,
             defaultTerm = currentSchoolTerm(state.settings).sktjfCode,
-            discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf,
+            semestersEnabled = state.settings?.enableSemesterTimetables ?: true,
+            discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf, listTerms = viewModel::listSktjfTerms,
             preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
             previewTimed = viewModel::previewTimedSktjf,
             previewSelections = viewModel::previewSelectionSktjf,
@@ -605,6 +606,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     var requestedOutputSlotIndex by rememberSaveable { mutableStateOf<Int?>(null) }
     var showTaskPlanCalendar by rememberSaveable { mutableStateOf(false) }
     var showExamTimetablePeriods by rememberSaveable { mutableStateOf(false) }
+    var showSktjfImport by rememberSaveable { mutableStateOf(false) }
     var selectedExamPeriodStartEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
     // 時間割からの直接遷移では、表示中の日付の年度を使い、戻る先も時間割にする。
     var examTimetableSourceDateEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -2041,7 +2043,6 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                 )
             }
             "settings" -> {
-                var showSktjfImport by remember { mutableStateOf(false) }
                 val settingsSubjectSuggestions = lessonAutocompleteOptions.subjectSuggestions
                 val settingsTeacherCandidates = lessonAutocompleteOptions.subjectTeacherCandidates
                 SettingsScreen(
@@ -2050,7 +2051,6 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                         timetableSettingsPage = null
                         showSettings = false
                     },
-                    onOpenSktjfImport = { showSktjfImport = true },
                     onAbout = {
                         showSettings = true
                         showAbout = true
@@ -2137,28 +2137,6 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     onImportAllFromJson = viewModel::importAllData,
                     onSaveNittcConfiguration = viewModel::saveNittcConfiguration
                 )
-                if (showSktjfImport) SktjfImportDialog(
-                    mode = uiState.usageMode, profiles = uiState.nittcProfiles,
-                    defaultYear = currentSchoolTerm(uiState.settings, currentDate).academicYear,
-                    defaultTerm = currentSchoolTerm(uiState.settings, currentDate).sktjfCode,
-                    discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf,
-                    preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
-                    previewTimed = viewModel::previewTimedSktjf,
-                    previewSelections = viewModel::previewSelectionSktjf,
-                    onApplied = {
-                        appScope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.sktjf_applied)) }
-                        appScope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(context)
-                                    jp.linkserver.nittcsc.widget.WidgetUpdater.updateAll(context)
-                                }
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                            catch (_: Exception) { }
-                        }
-                    },
-                    onDismiss = { showSktjfImport = false }
-                )
             }
             "sync" -> {
                 SyncScreen(
@@ -2213,6 +2191,30 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                 )
             }
             "main" -> {
+                // 編集タブから開く配信時間割の手動取り込み。表示中の学期とは別に、取り込む学期をダイアログで選ぶ。
+                if (showSktjfImport && uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
+                    mode = uiState.usageMode, profiles = uiState.nittcProfiles,
+                    defaultYear = currentSchoolTerm(uiState.settings, currentDate).academicYear,
+                    defaultTerm = currentSchoolTerm(uiState.settings, currentDate).sktjfCode,
+                    semestersEnabled = uiState.settings?.enableSemesterTimetables ?: true,
+                    discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf, listTerms = viewModel::listSktjfTerms,
+                    preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
+                    previewTimed = viewModel::previewTimedSktjf,
+                    previewSelections = viewModel::previewSelectionSktjf,
+                    onApplied = {
+                        appScope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.sktjf_applied)) }
+                        appScope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(context)
+                                    jp.linkserver.nittcsc.widget.WidgetUpdater.updateAll(context)
+                                }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (_: Exception) { }
+                        }
+                    },
+                    onDismiss = { showSktjfImport = false }
+                )
                 val useDrawerNavigation = uiState.settings?.useDrawerNavigation ?: false
                 val useLargeScreenLayout =
                     InternalFeatureFlags.ADAPTIVE_LARGE_SCREEN_LAYOUT &&
@@ -2600,7 +2602,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                         examEntryAppearance = ExamTimetableEntryAppearance(
                                             title = stringResource(if (useDrawerNavigation || useNavigationRail) AppTab.Timetable.labelRes else R.string.app_name),
                                             targetLabel = selectedTimetableTarget.label.takeIf { timetableTargets.size > 1 },
-                                            showNavigationIcon = useDrawerNavigation
+                                            showNavigationIcon = useDrawerNavigation,
+                                            showSktjfImport = uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name
                                         ),
                                         onOpenExamTimetable = { date ->
                                             val year = academicYearForDate(date)
@@ -2821,6 +2824,10 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                                             selectedTimetableTerm = target.timetableTerm
                                                         }
                                                     )
+                                                }
+                                                // 学期選択と試験時間割の間に、配信時間割の手動取り込みを置く。鶴岡高専モードだけで表示する。
+                                                if (uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) {
+                                                    SktjfImportAction(onClick = { showSktjfImport = true })
                                                 }
                                                 if (uiState.settings?.enableExamTimetable == true) AppIconButton(onClick = { showExamTimetablePeriods = true }) {
                                                     ExamTimetableEntryIcon()
