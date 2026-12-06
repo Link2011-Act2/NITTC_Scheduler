@@ -23,7 +23,7 @@ import jp.linkserver.nittcsc.data.SettingsEntity
 import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
 import jp.linkserver.nittcsc.data.attributes
-import jp.linkserver.nittcsc.logic.nittcGraduatedForYear
+import jp.linkserver.nittcsc.logic.nittcYearOfferStillNeeded
 import jp.linkserver.nittcsc.logic.currentSchoolTerm
 import jp.linkserver.nittcsc.logic.sktjfCode
 import jp.linkserver.nittcsc.sktjf.*
@@ -96,8 +96,7 @@ internal fun SktjfAutomaticUpdatePrompt(
     LaunchedEffect(mode, profiles, transitions, settings, currentTerm, resumeRequest, resumed, offer != null, review != null, selectionOffer != null, yearOffer) {
         if (!resumed || mode?.mode != SchedulerUsageMode.NITTC.name || offer != null || review != null ||
             selectionOffer != null || yearOffer != null || settings == null) return@LaunchedEffect
-        val relevant = profiles.any { it.academicYear in currentYear..(currentYear + 1) }
-        if (!relevant) return@LaunchedEffect
+        if (!sktjfAutomaticCheckRelevant(profiles, currentYear)) return@LaunchedEffect
         val now = System.currentTimeMillis()
         val deadline = prefs.getLong("next:$scopeKey", 0L)
         if (deadline - now in 1..(6 * 60 * 60 * 1000L)) return@LaunchedEffect
@@ -157,10 +156,7 @@ internal fun SktjfAutomaticUpdatePrompt(
                 else prefs.edit().putLong("next:$scopeKey", now + 10 * 60 * 1000L).apply()
             }
             is SktjfAutomaticCheckResult.NeedsAffiliation -> {
-                val promptedKey = "affiliation-prompted:${result.year}"
-                val shouldPrompt = !prefs.getBoolean(promptedKey, false)
-                prefs.edit().putBoolean(affiliationReminderKey(result.year), true).apply()
-                if (shouldPrompt) yearOffer = result.year
+                if (noteSktjfNeedsAffiliation(prefs, result.year)) yearOffer = result.year
                 else prefs.edit().putLong("next:$scopeKey", now + 6 * 60 * 60 * 1000L).apply()
             }
             SktjfAutomaticCheckResult.NoUpdate -> prefs.edit().putLong("next:$scopeKey", now + 6 * 60 * 60 * 1000L).apply()
@@ -173,8 +169,7 @@ internal fun SktjfAutomaticUpdatePrompt(
         if (mode?.mode != SchedulerUsageMode.NITTC.name || (key != null && profiles.none { it.academicYear == key.academicYear && it.classId == key.classId })) {
             offer = null; review = null; selectionOffer = null
         }
-        if (mode?.mode != SchedulerUsageMode.NITTC.name || profiles.any { it.academicYear == yearOffer } ||
-            yearOffer?.let { nittcGraduatedForYear(it, profiles, transitions) } == true) yearOffer = null
+        if (yearOffer?.let { nittcYearOfferStillNeeded(it, mode?.mode, profiles, transitions) } == false) yearOffer = null
     }
     val current = offer
     if (current != null && mode?.mode == SchedulerUsageMode.NITTC.name && profiles.any {
@@ -270,11 +265,10 @@ internal fun SktjfAutomaticUpdatePrompt(
                 review = null
             }, initialPreview = preview, automaticUpdate = true)
     }
-    yearOffer?.takeIf { mode?.mode == SchedulerUsageMode.NITTC.name && profiles.none { profile -> profile.academicYear == it } &&
-        !nittcGraduatedForYear(it, profiles, transitions) }?.let { year ->
+    yearOffer?.takeIf { nittcYearOfferStillNeeded(it, mode?.mode, profiles, transitions) }?.let { year ->
         NittcYearTransitionDialog(year, mode, profiles, transitions, viewModel::recordNittcYearOutcome,
             viewModel::completeNittcYearOutcome, {
-                prefs.edit().putBoolean("affiliation-prompted:$year", true)
+                prefs.edit().putBoolean(affiliationPromptedKey(year), true)
                     .putLong("next:$scopeKey", System.currentTimeMillis() + 6 * 60 * 60 * 1000L).apply()
                 yearOffer = null
             }, announced = true)

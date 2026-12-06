@@ -27,6 +27,10 @@ internal sealed interface SktjfAutomaticCheckResult {
     data object Stale : SktjfAutomaticCheckResult
 }
 
+/** 自動確認を行うのは、現在の年度か次年度の所属があるときだけ。 */
+internal fun sktjfAutomaticCheckRelevant(profiles: List<NittcProfileEntity>, currentYear: Int): Boolean =
+    profiles.any { it.academicYear in currentYear..(currentYear + 1) }
+
 /**
  * Never write a timetable or acknowledge an offer while checking the network.
  * 確認対象は現在の学期と次学期の準備だけで、終了済みの学期は扱わない（手動取り込みは別経路）。

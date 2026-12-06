@@ -185,6 +185,10 @@ class SchedulerViewModel(
         mode: SchedulerUsageMode, profile: NittcProfileEntity?): Boolean =
         kotlinx.coroutines.withContext(Dispatchers.IO) { repository.saveNittcConfiguration(expectedMode, expectedProfile, mode, profile) }
 
+    internal suspend fun saveNittcAffiliations(expectedMode: UsageModeEntity?, expectedProfiles: Map<Int, NittcProfileEntity?>,
+        mode: SchedulerUsageMode, profiles: List<NittcProfileEntity>): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { repository.saveNittcAffiliations(expectedMode, expectedProfiles, mode, profiles) }
+
     internal suspend fun recordNittcYearOutcome(year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
         expectedTransition: NittcYearTransitionEntity?, outcome: NittcYearOutcome): Boolean =
         kotlinx.coroutines.withContext(Dispatchers.IO) { repository.recordNittcYearOutcome(year, expectedMode, expectedProfile, expectedTransition, outcome) }

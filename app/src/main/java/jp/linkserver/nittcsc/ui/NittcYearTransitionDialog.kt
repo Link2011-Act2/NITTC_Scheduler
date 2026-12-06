@@ -15,7 +15,6 @@ import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.NittcYearOutcome
 import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
-import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UsageModeEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -37,10 +36,10 @@ internal fun NittcYearTransitionDialog(
     val scope = rememberCoroutineScope()
     val selected = choice
     if (selected != null) {
-        NittcConfigurationDialog(mode, profiles, year, onSave = { _, _, newMode, profile ->
-            if (newMode != SchedulerUsageMode.NITTC || profile == null || profile.academicYear != year) false
-            else complete(year, expectedMode, expectedProfile, expectedTransition, selected, profile)
-        }, onDismiss = { choice = null }, lockYear = true, lockMode = true)
+        // 新しい学校と所属の画面と同じ入力を、進路を選んだ年度だけに絞って使う。年度は表示のみで選ばせない。
+        NittcYearAffiliationDialog(year, profiles, onSave = { profile ->
+            profile.academicYear == year && complete(year, expectedMode, expectedProfile, expectedTransition, selected, profile)
+        }, onDismiss = { choice = null })
         return
     }
     AlertDialog(

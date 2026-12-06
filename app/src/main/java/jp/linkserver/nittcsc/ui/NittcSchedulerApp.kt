@@ -425,11 +425,11 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
     }
     // 初期設定済みの既存利用者や、利用モードを含まないバックアップから復元した場合だけ所属を尋ねる。
     if (state.usageMode?.mode == null) {
-        NittcConfigurationDialog(state.usageMode, state.nittcProfiles, state.settings?.activeAcademicYear ?: 0,
-            onSave = { expectedMode, expectedProfile, mode, profile ->
+        NittcConfigurationDialog(state.usageMode, state.nittcProfiles, rememberCurrentDate(),
+            onSave = { expectedMode, expectedProfiles, mode, profiles ->
                 // Set before committing: the mode flow can remove this dialog as soon as Room commits.
                 showInitialSktjfImport = mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC
-                val saved = viewModel.saveNittcConfiguration(expectedMode, expectedProfile, mode, profile)
+                val saved = viewModel.saveNittcAffiliations(expectedMode, expectedProfiles, mode, profiles)
                 if (!saved) showInitialSktjfImport = false
                 saved
             }, onDismiss = {}, required = true)
@@ -2135,7 +2135,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     onUpdateExamTimetableSettings = viewModel::updateExamTimetableSettings,
                     onExportAllAsJson = { viewModel.exportAllData() },
                     onImportAllFromJson = viewModel::importAllData,
-                    onSaveNittcConfiguration = viewModel::saveNittcConfiguration
+                    onSaveNittcConfiguration = viewModel::saveNittcAffiliations
                 )
             }
             "sync" -> {

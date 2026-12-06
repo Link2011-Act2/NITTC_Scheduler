@@ -60,4 +60,26 @@ class NittcConfigurationRepositoryTest {
             assertEquals("GRADUATED", dao.getNittcYearTransition(2028)?.outcome)
         } finally { db.close() }
     }
+
+    @Test fun savesCurrentPastAndNextYearsTogetherWithoutTouchingOthers() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val repository = SchedulerRepository(db, UiDesignPreferences(context)); val dao = db.schedulerDao()
+            val mode = UsageModeEntity(mode = "NITTC")
+            val current = NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false, "[\"extra\"]")
+            dao.upsertUsageMode(mode); dao.upsertNittcProfiles(listOf(current))
+            dao.upsertNittcYearTransitions(listOf(NittcYearTransitionEntity(2027, "DEFERRED")))
+            val past = NittcProfileEntity(2025, "UNDERGRADUATE", 1, "1-4", true, false)
+            val next = NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2M", false, false)
+            assertTrue(repository.saveNittcAffiliations(mode, mapOf(2025 to null, 2027 to null), SchedulerUsageMode.NITTC, listOf(past, next)))
+            assertEquals(listOf(past, current, next), dao.getNittcProfilesOnce())
+            assertNull(dao.getNittcYearTransition(2027))
+            // 一部の年度が競合したら、どの年度も保存しない。
+            val stale = past.copy(classId = "1-3")
+            assertFalse(repository.saveNittcAffiliations(mode, mapOf(2025 to null, 2026 to current), SchedulerUsageMode.NITTC,
+                listOf(stale, current.copy(isDd = true))))
+            assertEquals(listOf(past, current, next), dao.getNittcProfilesOnce())
+        } finally { db.close() }
+    }
 }

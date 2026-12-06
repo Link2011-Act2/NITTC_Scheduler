@@ -1,54 +1,150 @@
 package jp.linkserver.nittcsc.ui
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.test.platform.app.InstrumentationRegistry
+import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
+import jp.linkserver.nittcsc.data.UsageModeEntity
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import java.time.LocalDate
 
 class NittcConfigurationDialogTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val nittc = UsageModeEntity(mode = SchedulerUsageMode.NITTC.name)
+    private val first = NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-3", false, false)
 
-    @Test fun classMustBeSelectedBeforeSavingSchoolMode() {
-        var savedMode: SchedulerUsageMode? = null
-        var savedProfile: NittcProfileEntity? = null
+    private data class Saved(val expected: Map<Int, NittcProfileEntity?>, val mode: SchedulerUsageMode, val profiles: List<NittcProfileEntity>)
+
+    private fun show(mode: UsageModeEntity?, profiles: List<NittcProfileEntity>, today: LocalDate, required: Boolean = false,
+        announced: Boolean = false): () -> Saved? {
+        var saved: Saved? = null
         compose.setContent { MaterialTheme {
-            NittcConfigurationDialog(null, emptyList(), 2026, { _, _, mode, profile ->
-                savedMode = mode; savedProfile = profile; true
-            }, {})
+            NittcConfigurationDialog(mode, profiles, today, { _, expected, selected, changed ->
+                saved = Saved(expected, selected, changed); true
+            }, {}, required = required, nextYearAnnounced = announced)
         } }
-        compose.onNodeWithText("選択").performClick()
-        compose.onNodeWithText("鶴岡高専").performClick()
-        compose.onNodeWithText("保存").assertIsNotEnabled()
-        // 所属はホイールピッカーで選ぶ。組のホイールを開いて2組を選択する。
+        return { saved }
+    }
+
+    private fun pickClass(number: String) {
+        // 所属はホイールピッカーで選ぶ。組のホイールを開いて選択する（未選択時に見えているのは3組まで）。
         compose.onNode(hasContentDescription("組")).performClick()
         compose.waitForIdle()
-        compose.onNode(hasContentDescription("2")).performClick()
+        compose.onNode(hasContentDescription(number)).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("保存").performClick()
-        compose.waitForIdle()
-        assertEquals(SchedulerUsageMode.NITTC, savedMode)
-        assertEquals("1-2", savedProfile?.classId)
-        assertEquals(2026, savedProfile?.academicYear)
+    }
+
+    private fun click(text: String) { compose.onNodeWithText(text).performClick(); compose.waitForIdle() }
+
+    @Test fun classMustBeSelectedBeforeSavingSchoolMode() {
+        val saved = show(null, emptyList(), LocalDate.of(2026, 6, 1))
+        click("選択")
+        click("鶴岡高専")
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        // 現在の所属は年度を選ばずに設定する。
+        compose.onNodeWithText("学年度").assertDoesNotExist()
+        compose.onNodeWithText("現在の所属").assertExists()
+        pickClass("2")
+        click("保存")
+        val result = requireNotNull(saved())
+        assertEquals(SchedulerUsageMode.NITTC, result.mode)
+        assertEquals(listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-2", false, false)), result.profiles)
+        assertEquals(mapOf(2026 to null), result.expected)
     }
 
     @Test fun requiredChoiceCannotBeSkippedOrImplicitlyDefaulted() {
-        var chosen: SchedulerUsageMode? = null
-        compose.setContent { MaterialTheme {
-            NittcConfigurationDialog(null, emptyList(), 2026, { _, _, mode, _ -> chosen = mode; true }, {}, required = true)
-        } }
+        val saved = show(null, emptyList(), LocalDate.of(2026, 6, 1), required = true)
         compose.onNodeWithText("保存").assertIsNotEnabled()
         compose.onNodeWithText("キャンセル").assertDoesNotExist()
-        compose.onNodeWithText("選択").performClick()
-        compose.onNodeWithText("汎用").performClick()
-        compose.onNodeWithText("保存").performClick()
-        compose.waitForIdle()
-        assertEquals(SchedulerUsageMode.GENERIC, chosen)
+        click("選択")
+        click(context.getString(R.string.nittc_mode_generic))
+        click("保存")
+        assertEquals(SchedulerUsageMode.GENERIC, saved()?.mode)
+        assertEquals(emptyList<NittcProfileEntity>(), saved()?.profiles)
+    }
+
+    @Test fun pastClassesCanBeEditedAndAddedWithoutTouchingCurrent() {
+        // 4月1日を過ぎ、旧年度の所属が自動的に過去のクラスへ移った状態。
+        val saved = show(nittc, listOf(first), LocalDate.of(2027, 4, 1))
+        compose.onNodeWithText("2027年度の所属が未設定です").assertExists()
+        click("過去のクラス")
+        compose.onNodeWithText("2026年度").assertExists()
+        compose.onNodeWithText("1-3").assertExists()
+        click("2026年度")
+        compose.onNodeWithText("過去のクラスを編集").assertExists()
+        pickClass("2")
+        click("完了")
+        compose.onNodeWithText("1-2").assertExists()
+        click("過去のクラスを追加")
+        compose.onNodeWithText("完了").assertIsNotEnabled()
+        click("選択")
+        // 現在の年度と登録済みの年度は選べない。
+        compose.onNodeWithText("2027年度").assertDoesNotExist()
+        compose.onNodeWithText("2026年度").assertDoesNotExist()
+        click("2025年度")
+        pickClass("3")
+        click("完了")
+        compose.onNodeWithText("2025年度").assertExists()
+        click("戻る")
+        // 現在の所属が未設定でも、利用中なら過去のクラスだけを保存できる。
+        compose.onNodeWithText("保存").assertIsEnabled()
+        click("保存")
+        val result = requireNotNull(saved())
+        assertEquals(listOf(
+            NittcProfileEntity(2025, "UNDERGRADUATE", 1, "1-3", false, false),
+            NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-2", false, false)
+        ), result.profiles)
+        assertEquals(mapOf(2025 to null, 2026 to first), result.expected)
+    }
+
+    @Test fun nextYearIsGreyedOutBeforeJanuaryFirst() {
+        val saved = show(nittc, listOf(first), LocalDate.of(2026, 12, 31))
+        click("来年度")
+        compose.onNodeWithText(context.getString(R.string.nittc_next_year_unavailable)).assertExists()
+        compose.onNodeWithText("来年度の所属").assertDoesNotExist()
+        click("キャンセル")
+        assertNull(saved())
+    }
+
+    @Test fun advanceReleaseOpensNextYearBeforeJanuary() {
+        show(nittc, listOf(first), LocalDate.of(2026, 12, 31), announced = true)
+        click("来年度")
+        compose.onNodeWithText("来年度の所属").assertExists()
+        compose.onNodeWithText("対象：2027年度").assertExists()
+    }
+
+    @Test fun nextYearIsSavedIndependentlyOfCurrent() {
+        val saved = show(nittc, listOf(first), LocalDate.of(2027, 1, 1))
+        click("来年度")
+        compose.onNodeWithText("対象：2027年度").assertExists()
+        // 対象年度は表示するだけで選ばせない。
+        compose.onNodeWithText("学年度").assertDoesNotExist()
+        compose.onNodeWithText("完了").assertIsNotEnabled()
+        pickClass("3")
+        click("完了")
+        click("保存")
+        val result = requireNotNull(saved())
+        assertEquals(listOf(NittcProfileEntity(2027, "UNDERGRADUATE", 1, "1-3", false, false)), result.profiles)
+        assertEquals(mapOf(2027 to null), result.expected)
+    }
+
+    @Test fun backFromSubPageDiscardsUnfinishedEdit() {
+        val saved = show(nittc, listOf(first), LocalDate.of(2027, 2, 1))
+        click("来年度")
+        pickClass("1")
+        click("戻る")
+        compose.onNodeWithText("現在の所属").assertExists()
+        click("保存")
+        assertEquals(emptyList<NittcProfileEntity>(), saved()?.profiles)
     }
 }

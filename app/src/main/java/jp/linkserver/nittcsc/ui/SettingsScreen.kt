@@ -87,6 +87,7 @@ import jp.linkserver.nittcsc.logic.PeriodLabelStyle
 import jp.linkserver.nittcsc.update.clearDismissedUpdateNotification
 import jp.linkserver.nittcsc.update.getUpdateCurrentVersionOverrideForTesting
 import jp.linkserver.nittcsc.update.isIntDevBuild
+import jp.linkserver.nittcsc.logic.nittcYearSimulationAvailable
 import jp.linkserver.nittcsc.update.isShowLatestReleaseForTestingEnabled
 import jp.linkserver.nittcsc.update.setShowLatestReleaseForTestingEnabled
 import jp.linkserver.nittcsc.update.setUpdateCurrentVersionOverrideForTesting
@@ -156,11 +157,12 @@ fun SettingsScreen(
     onUpdateExamTimetableSettings: (periodsPerDay: Int, periodDurationMin: Int, breakBetweenPeriodsMin: Int, lunchBreakMin: Int, lunchAfterPeriod: Int, startHour: Int, startMinute: Int, arrivalHour: Int, arrivalMinute: Int) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     onExportAllAsJson: suspend () -> String = { "{}" },
     onImportAllFromJson: (String) -> Unit = {},
-    onSaveNittcConfiguration: suspend (UsageModeEntity?, NittcProfileEntity?, SchedulerUsageMode, NittcProfileEntity?) -> Boolean = { _, _, _, _ -> false }
+    onSaveNittcConfiguration: suspend (UsageModeEntity?, Map<Int, NittcProfileEntity?>, SchedulerUsageMode, List<NittcProfileEntity>) -> Boolean = { _, _, _, _ -> false }
 ) {
     var showNittcConfiguration by remember { mutableStateOf(false) }
-    if (showNittcConfiguration) NittcConfigurationDialog(state.usageMode, state.nittcProfiles,
-        state.settings?.activeAcademicYear ?: 0, onSaveNittcConfiguration, { showNittcConfiguration = false })
+    val today = rememberCurrentDate()
+    if (showNittcConfiguration) NittcConfigurationDialog(state.usageMode, state.nittcProfiles, today, onSaveNittcConfiguration,
+        { showNittcConfiguration = false }, nextYearAnnounced = rememberUpcomingAffiliationAnnounced(today))
     if (LocalUiDesignMode.current == UiDesignMode.MATERIAL_3) {
         LegacySettingsScreen(
             state = state,
@@ -300,6 +302,9 @@ fun SettingsScreen(
     val isIntDev = remember(currentVersionName) { isIntDevBuild(currentVersionName) }
     var showSktjfSimulation by remember { mutableStateOf(false) }
     if (showSktjfSimulation && isIntDev) SktjfTimelineSimulationDialog(onDismiss = { showSktjfSimulation = false })
+    var showYearSimulation by remember { mutableStateOf(false) }
+    if (showYearSimulation && nittcYearSimulationAvailable(currentVersionName))
+        NittcYearTransitionSimulationScreen(state.settings, onExit = { showYearSimulation = false })
     var showLatestReleaseForTesting by remember {
         mutableStateOf(isShowLatestReleaseForTestingEnabled(context, currentVersionName))
     }
@@ -840,6 +845,10 @@ fun SettingsScreen(
                     item("sktjf_timeline_simulation") {
                         SettingsNavigationCard(title = stringResource(R.string.sktjf_simulation_title),
                             description = stringResource(R.string.sktjf_simulation_description), onClick = { showSktjfSimulation = true })
+                    }
+                    item("nittc_year_transition_simulation") {
+                        SettingsNavigationCard(title = stringResource(R.string.year_simulation_title),
+                            description = stringResource(R.string.year_simulation_description), onClick = { showYearSimulation = true })
                     }
                     item("label_disable_tutorial_first_time_check_for_testing") {
                         SettingsSwitchRow(

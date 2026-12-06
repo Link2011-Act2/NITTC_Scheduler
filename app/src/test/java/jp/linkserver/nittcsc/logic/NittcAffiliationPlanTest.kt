@@ -1,0 +1,109 @@
+package jp.linkserver.nittcsc.logic
+
+import jp.linkserver.nittcsc.data.NittcProfileEntity
+import jp.linkserver.nittcsc.data.NittcYearOutcome
+import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
+import jp.linkserver.nittcsc.data.SchedulerUsageMode
+import jp.linkserver.nittcsc.data.UsageModeEntity
+import org.junit.Assert.*
+import org.junit.Test
+
+/** 所属の保存と進路の記録の判定。データベースとシミュレーションの両方がこの判定を使う。 */
+class NittcAffiliationPlanTest {
+    private val mode = UsageModeEntity(mode = SchedulerUsageMode.NITTC.name)
+    private val current = NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-3", false, false, "[\"extra\"]")
+    private val state = NittcAffiliationState(mode, listOf(current), emptyList())
+
+    private fun NittcAffiliationState.save(vararg profiles: NittcProfileEntity) =
+        NittcAffiliationPlanner.configuration(this, mode, profiles.associate { p -> p.academicYear to this.profiles.singleOrNull { it.academicYear == p.academicYear } },
+            SchedulerUsageMode.NITTC, profiles.toList())
+
+    @Test fun nextYearProfileIsSavedWithoutTouchingCurrent() {
+        val next = NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2M", false, false)
+        val saved = state.applying(requireNotNull(state.save(next)))
+        assertEquals(listOf(current, next), saved.profiles)
+        // 来年度を編集し直しても現在の所属は同じまま。
+        val edited = next.copy(classId = "2E", isDd = true)
+        val again = saved.applying(requireNotNull(saved.save(edited)))
+        assertEquals(listOf(current, edited), again.profiles)
+    }
+
+    @Test fun pastProfilesCanBeAddedAndEditedOncePerYear() {
+        val past = NittcProfileEntity(2025, "UNDERGRADUATE", 1, "1-1", false, false)
+        val added = state.applying(requireNotNull(state.save(past)))
+        assertEquals(listOf(past, current), added.profiles)
+        val edited = past.copy(classId = "1-2", isInternational = true)
+        val updated = added.applying(requireNotNull(added.save(edited)))
+        assertEquals(listOf(edited, current), updated.profiles)
+        // 同じ年度を二重に登録しない。
+        assertThrows(IllegalArgumentException::class.java) {
+            NittcAffiliationPlanner.configuration(updated, mode, mapOf(2025 to edited), SchedulerUsageMode.NITTC, listOf(edited, edited))
+        }
+        // 開いた後にほかで変わった年度は上書きしない。
+        assertNull(NittcAffiliationPlanner.configuration(updated, mode, mapOf(2025 to past), SchedulerUsageMode.NITTC, listOf(past.copy(classId = "1-4"))))
+    }
+
+    @Test fun changedProfilesKeepsUnchangedYearsAndExtraAttributes() {
+        val drafts = mapOf(
+            2026 to NittcAffiliationDraft.of(current),
+            2027 to NittcAffiliationDraft(NittcAffiliationSelection.fromProfile(2, "2I")),
+            2025 to NittcAffiliationDraft() // 未完成は保存しない
+        )
+        val changed = changedNittcProfiles(drafts, listOf(current))
+        assertEquals(listOf(NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2I", false, false)), changed)
+        val edited = changedNittcProfiles(mapOf(2026 to NittcAffiliationDraft.of(current).copy(dd = true)), listOf(current))
+        assertEquals(listOf(current.copy(isDd = true)), edited)
+    }
+
+    @Test fun savingProfileClearsDeferralForThatYearOnly() {
+        val deferred = NittcAffiliationState(mode, listOf(current),
+            listOf(NittcYearTransitionEntity(2027, "DEFERRED"), NittcYearTransitionEntity(2025, "PROMOTED")))
+        val next = NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2M", false, false)
+        val saved = deferred.applying(requireNotNull(deferred.save(next)))
+        assertEquals(listOf(NittcYearTransitionEntity(2025, "PROMOTED")), saved.transitions)
+    }
+
+    @Test fun promotionRepeatAndTransferRecordProfileAndOutcome() {
+        listOf(
+            NittcYearOutcome.PROMOTED to NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2M", false, false),
+            NittcYearOutcome.REPEATED to NittcProfileEntity(2027, "UNDERGRADUATE", 1, "1-2", false, false),
+            NittcYearOutcome.TRANSFERRED to NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2E", false, false)
+        ).forEach { (outcome, profile) ->
+            val change = requireNotNull(NittcAffiliationPlanner.complete(state, 2027, mode, null, null, outcome, profile))
+            val next = state.applying(change)
+            assertEquals(listOf(current, profile), next.profiles)
+            assertEquals(listOf(NittcYearTransitionEntity(2027, outcome.name)), next.transitions)
+            assertEquals(mode, next.mode)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            NittcAffiliationPlanner.complete(state, 2027, mode, null, null, NittcYearOutcome.ADVANCED,
+                NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2M", false, false))
+        }
+    }
+
+    @Test fun graduationAndDeferralRecordOnlyOutcome() {
+        val graduated = state.applying(requireNotNull(NittcAffiliationPlanner.record(state, 2027, mode, null, null, NittcYearOutcome.GRADUATED)))
+        assertEquals(listOf(current), graduated.profiles)
+        assertTrue(nittcGraduatedForYear(2027, graduated.profiles, graduated.transitions))
+        val deferred = state.applying(requireNotNull(NittcAffiliationPlanner.record(state, 2027, mode, null, null, NittcYearOutcome.DEFERRED)))
+        assertEquals(listOf(NittcYearTransitionEntity(2027, "DEFERRED")), deferred.transitions)
+        // 保留の後に進級を選ぶときは、保留の記録を前提に保存する。
+        val profile = NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2M", false, false)
+        assertNull(NittcAffiliationPlanner.complete(deferred, 2027, mode, null, null, NittcYearOutcome.PROMOTED, profile))
+        val resumed = NittcAffiliationPlanner.complete(deferred, 2027, mode, null, deferred.transitions.single(), NittcYearOutcome.PROMOTED, profile)
+        assertEquals("PROMOTED", deferred.applying(requireNotNull(resumed)).transitions.single().outcome)
+        // 所属が設定済みの年度には卒業・保留を記録しない。
+        assertNull(NittcAffiliationPlanner.record(state, 2026, mode, null, null, NittcYearOutcome.GRADUATED))
+        assertNull(NittcAffiliationPlanner.record(state, 2027, UsageModeEntity(mode = "GENERIC"), null, null, NittcYearOutcome.DEFERRED))
+    }
+
+    @Test fun genericModeSavesNoProfilesAndKeepsExistingOnes() {
+        val change = requireNotNull(NittcAffiliationPlanner.configuration(state, mode, emptyMap(), SchedulerUsageMode.GENERIC, emptyList()))
+        val generic = state.applying(change)
+        assertEquals("GENERIC", generic.mode?.mode)
+        assertEquals(listOf(current), generic.profiles)
+        assertThrows(IllegalArgumentException::class.java) {
+            NittcAffiliationPlanner.configuration(state, mode, mapOf(2026 to current), SchedulerUsageMode.GENERIC, listOf(current))
+        }
+    }
+}

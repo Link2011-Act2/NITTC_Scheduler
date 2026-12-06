@@ -101,6 +101,7 @@ import jp.linkserver.nittcsc.logic.validateAdvancedTimeEditor
 import jp.linkserver.nittcsc.update.clearDismissedUpdateNotification
 import jp.linkserver.nittcsc.update.getUpdateCurrentVersionOverrideForTesting
 import jp.linkserver.nittcsc.update.isIntDevBuild
+import jp.linkserver.nittcsc.logic.nittcYearSimulationAvailable
 import jp.linkserver.nittcsc.update.isShowLatestReleaseForTestingEnabled
 import jp.linkserver.nittcsc.update.setShowLatestReleaseForTestingEnabled
 import jp.linkserver.nittcsc.update.setUpdateCurrentVersionOverrideForTesting
@@ -322,6 +323,9 @@ internal fun LegacySettingsScreen(
     val isIntDev = remember(currentVersionName) { isIntDevBuild(currentVersionName) }
     var showSktjfSimulation by remember { mutableStateOf(false) }
     if (showSktjfSimulation && isIntDev) SktjfTimelineSimulationDialog(onDismiss = { showSktjfSimulation = false })
+    var showYearSimulation by remember { mutableStateOf(false) }
+    if (showYearSimulation && nittcYearSimulationAvailable(currentVersionName))
+        NittcYearTransitionSimulationScreen(state.settings, onExit = { showYearSimulation = false })
     var showLatestReleaseForTesting by remember {
         mutableStateOf(isShowLatestReleaseForTestingEnabled(context, currentVersionName))
     }
@@ -1552,6 +1556,10 @@ internal fun LegacySettingsScreen(
                     item("sktjf_timeline_simulation") {
                         SettingsNavigationCard(title = stringResource(R.string.sktjf_simulation_title),
                             description = stringResource(R.string.sktjf_simulation_description), onClick = { showSktjfSimulation = true })
+                    }
+                    item("nittc_year_transition_simulation") {
+                        SettingsNavigationCard(title = stringResource(R.string.year_simulation_title),
+                            description = stringResource(R.string.year_simulation_description), onClick = { showYearSimulation = true })
                     }
                     item("label_disable_tutorial_first_time_check_for_testing") {
                         LegacySettingsSwitchRow(

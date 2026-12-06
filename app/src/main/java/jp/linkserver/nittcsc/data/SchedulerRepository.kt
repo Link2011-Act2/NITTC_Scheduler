@@ -1,5 +1,8 @@
 package jp.linkserver.nittcsc.data
 
+import jp.linkserver.nittcsc.logic.NittcAffiliationChange
+import jp.linkserver.nittcsc.logic.NittcAffiliationPlanner
+import jp.linkserver.nittcsc.logic.NittcAffiliationState
 import jp.linkserver.nittcsc.logic.sameSubject
 import jp.linkserver.nittcsc.logic.linkedLessonSubjectRename
 import jp.linkserver.nittcsc.logic.isClearlyRelatedSubjectRename
@@ -119,43 +122,41 @@ class SchedulerRepository(
     }
 
     internal suspend fun saveNittcConfiguration(expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
-        mode: SchedulerUsageMode, profile: NittcProfileEntity?): Boolean = db.withTransaction {
+        mode: SchedulerUsageMode, profile: NittcProfileEntity?): Boolean {
         require((mode == SchedulerUsageMode.NITTC) == (profile != null))
-        profile?.validateProfile()
-        val currentMode = dao.getUsageMode()
-        if (currentMode != expectedMode) return@withTransaction false
-        if (profile != null && dao.getNittcProfilesOnce().singleOrNull { it.academicYear == profile.academicYear } != expectedProfile)
-            return@withTransaction false
-        if (profile != null) {
-            dao.upsertNittcProfiles(listOf(profile))
-            if (dao.getNittcYearTransition(profile.academicYear)?.outcome == NittcYearOutcome.DEFERRED.name)
-                dao.deleteNittcYearTransition(profile.academicYear)
-        }
-        dao.upsertUsageMode(UsageModeEntity(mode = mode.name, migratedFromLegacy = currentMode?.migratedFromLegacy ?: false))
-        true
+        return saveNittcAffiliations(expectedMode, profile?.let { mapOf(it.academicYear to expectedProfile) } ?: emptyMap(),
+            mode, listOfNotNull(profile))
+    }
+
+    /** 利用モードと複数年度の所属（現在・過去・来年度）をまとめて保存する。判定は [NittcAffiliationPlanner] に任せる。 */
+    internal suspend fun saveNittcAffiliations(expectedMode: UsageModeEntity?, expectedProfiles: Map<Int, NittcProfileEntity?>,
+        mode: SchedulerUsageMode, profiles: List<NittcProfileEntity>): Boolean = db.withTransaction {
+        applyNittcAffiliationChange(NittcAffiliationPlanner.configuration(readNittcAffiliationState(), expectedMode, expectedProfiles, mode, profiles))
     }
 
     internal suspend fun recordNittcYearOutcome(year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
         expectedTransition: NittcYearTransitionEntity?, outcome: NittcYearOutcome): Boolean = db.withTransaction {
-        require(year in 1900..9998 && outcome in setOf(NittcYearOutcome.GRADUATED, NittcYearOutcome.DEFERRED))
-        if (expectedMode?.mode != SchedulerUsageMode.NITTC.name || dao.getUsageMode() != expectedMode ||
-            dao.getNittcProfilesOnce().singleOrNull { it.academicYear == year } != expectedProfile ||
-            dao.getNittcYearTransition(year) != expectedTransition || expectedProfile != null) return@withTransaction false
-        dao.upsertNittcYearTransitions(listOf(NittcYearTransitionEntity(year, outcome.name)))
-        true
+        applyNittcAffiliationChange(NittcAffiliationPlanner.record(readNittcAffiliationState(), year, expectedMode, expectedProfile,
+            expectedTransition, outcome))
     }
 
     internal suspend fun completeNittcYearOutcome(year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
         expectedTransition: NittcYearTransitionEntity?, outcome: NittcYearOutcome, profile: NittcProfileEntity): Boolean = db.withTransaction {
-        require(outcome in setOf(NittcYearOutcome.PROMOTED, NittcYearOutcome.REPEATED, NittcYearOutcome.TRANSFERRED, NittcYearOutcome.ADVANCED))
-        require(profile.academicYear == year && (outcome != NittcYearOutcome.ADVANCED || profile.program == NittcProgram.ADVANCED.name))
-        profile.validateProfile()
-        if (expectedMode?.mode != SchedulerUsageMode.NITTC.name || dao.getUsageMode() != expectedMode ||
-            dao.getNittcProfilesOnce().singleOrNull { it.academicYear == year } != expectedProfile ||
-            dao.getNittcYearTransition(year) != expectedTransition) return@withTransaction false
-        dao.upsertNittcProfiles(listOf(profile))
-        dao.upsertNittcYearTransitions(listOf(NittcYearTransitionEntity(year, outcome.name)))
-        true
+        applyNittcAffiliationChange(NittcAffiliationPlanner.complete(readNittcAffiliationState(), year, expectedMode, expectedProfile,
+            expectedTransition, outcome, profile))
+    }
+
+    private suspend fun readNittcAffiliationState() =
+        NittcAffiliationState(dao.getUsageMode(), dao.getNittcProfilesOnce(), dao.getNittcYearTransitions())
+
+    /** トランザクション内で呼ぶ。競合して保存しない場合（null）は false。 */
+    private suspend fun applyNittcAffiliationChange(change: NittcAffiliationChange?): Boolean {
+        if (change == null) return false
+        if (change.profiles.isNotEmpty()) dao.upsertNittcProfiles(change.profiles)
+        change.deletedTransitionYears.forEach { dao.deleteNittcYearTransition(it) }
+        if (change.transitions.isNotEmpty()) dao.upsertNittcYearTransitions(change.transitions)
+        change.mode?.let { dao.upsertUsageMode(it) }
+        return true
     }
 
     internal suspend fun previewSktjf(document: jp.linkserver.nittcsc.sktjf.SktjfDocument): jp.linkserver.nittcsc.sktjf.SktjfPreviewResult =
