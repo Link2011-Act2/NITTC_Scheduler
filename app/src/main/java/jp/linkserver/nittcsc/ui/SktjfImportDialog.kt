@@ -362,7 +362,10 @@ internal fun SktjfImportDialog(
                     Text(stringResource(R.string.sktjf_simulation_banner), Modifier.padding(12.dp),
                         style = MaterialTheme.typography.bodyMedium)
                 }
-                Text(stringResource(R.string.sktjf_timeline_title), style = MaterialTheme.typography.labelLarge,
+                // 見出しには選択中の学期の年度に対応する所属を入れる。所属がなければ通常の見出しと所属設定の案内を出す。
+                val nittcMode = mode?.mode == SchedulerUsageMode.NITTC.name
+                Text(if (nittcMode && profile != null) stringResource(R.string.sktjf_timeline_title_class, profile.classId)
+                    else stringResource(R.string.sktjf_timeline_title), style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 when {
                     published == null && termList is SktjfTermListState.Failed -> {
@@ -380,18 +383,12 @@ internal fun SktjfImportDialog(
                         SktjfTermTimeline(published, recommendedTerm, timelineInput.actualCurrent.academicYear, selectedTerm,
                             onSelect = { selectedTerm = it; error = 0 }, enabled = !pending,
                             modifier = Modifier.testTag("sktjf-term-timeline"))
-                        selectedTerm?.let { chosen ->
-                            Text(stringResource(R.string.sktjf_timeline_selected, stringResource(
-                                if (chosen.term == jp.linkserver.nittcsc.logic.TimetableTerm.FIRST) R.string.sktjf_timeline_description_first
-                                else R.string.sktjf_timeline_description_second, chosen.academicYear)),
-                                style = MaterialTheme.typography.bodyMedium)
-                        }
                     }
                 }
-                if (mode?.mode != SchedulerUsageMode.NITTC.name || profile == null)
+                if (!nittcMode || (selectedTerm != null && profile == null))
                     Text(stringResource(R.string.sktjf_profile_required))
-                else Text(stringResource(R.string.sktjf_profile_value, profile.classId))
-                TextButton(enabled = !pending && mode?.mode == SchedulerUsageMode.NITTC.name && profiles.isNotEmpty(),
+                // ローカルファイルの読み込みは処理を残したまま、画面上の入口だけを一旦隠す。
+                if (SHOW_LOCAL_FILE_ENTRY) TextButton(enabled = !pending && mode?.mode == SchedulerUsageMode.NITTC.name && profiles.isNotEmpty(),
                     onClick = { fileLauncher.launch(arrayOf("application/json", "application/octet-stream")) }) {
                     Text(stringResource(R.string.sktjf_open_file))
                 }
@@ -476,6 +473,9 @@ internal fun calendarDetails(resources: android.content.res.Resources, value: Sk
         resources.getString(R.string.sktjf_override_day, weekdays.getOrElse(day - 1) { "?" })
     }, type(it.overrideDayType), it.event?.name).joinToString(" / ").ifEmpty { resources.getString(R.string.sktjf_none) }
 } ?: resources.getString(R.string.sktjf_none)
+
+/** 手動取り込みの「ファイルを選択」を表示するか。読み込み・解析・適用の処理は残している。 */
+private const val SHOW_LOCAL_FILE_ENTRY = false
 
 private val SchoolTermRefSaver = Saver<SchoolTermRef?, String>(
     save = { term -> term?.let { SktjfTimelineSimulation.encodePublished(setOf(it)) } },

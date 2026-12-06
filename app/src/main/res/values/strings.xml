@@ -62,16 +62,15 @@
     <string name="sktjf_first_term">前期</string>
     <string name="sktjf_second_term">後期</string>
     <string name="sktjf_profile_required">「学校と所属」でこの年度の所属を設定してください</string>
-    <string name="sktjf_profile_value">対象: %1$s</string>
     <string name="sktjf_check_distribution">配信を確認</string>
     <string name="sktjf_open_file">ファイルを選択</string>
     <string name="cd_open_sktjf_import">配信時間割を取り込む</string>
     <string name="sktjf_timeline_title">取り込む学期</string>
+    <string name="sktjf_timeline_title_class">%1$sの学期を選択</string>
     <string name="sktjf_timeline_label_first">%1$02d年前期</string>
     <string name="sktjf_timeline_label_second">%1$02d年後期</string>
     <string name="sktjf_timeline_description_first">%1$d年度 前期</string>
     <string name="sktjf_timeline_description_second">%1$d年度 後期</string>
-    <string name="sktjf_timeline_selected">%1$s を選択中</string>
     <string name="sktjf_timeline_recommended">おすすめ</string>
     <string name="sktjf_timeline_loading">配信されている学期を確認しています</string>
     <string name="sktjf_timeline_empty">配信されている時間割はありません</string>

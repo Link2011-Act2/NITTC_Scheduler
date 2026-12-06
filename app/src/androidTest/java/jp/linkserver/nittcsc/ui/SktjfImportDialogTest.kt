@@ -9,6 +9,8 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.runtime.mutableStateMapOf
@@ -524,7 +526,51 @@ class SktjfImportDialogTest {
         compose.onNodeWithText("選択した内容を適用").performClick()
         compose.waitForIdle()
         // 推奨学期（実際の現在の学期）ではなく、確認していた2027年度後期を選択したまま戻る。
-        compose.onNodeWithText("2027年度 後期 を選択中").assertExists()
+        compose.onNodeWithContentDescription("2027年度 後期").assertIsSelected()
+        compose.onNodeWithText("2Mの学期を選択").assertExists()
         compose.onNodeWithText("時間割が変更されました。もう一度確認してください").assertExists()
+    }
+
+    @Test fun headingFollowsAffiliationOfSelectedYear() {
+        compose.setContent { MaterialTheme {
+            SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
+                listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-4", false, false),
+                    NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2M", false, false)), 2026,
+                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound },
+                { SktjfTermListResult.Success(listOf(SchoolTermRef(2026, TimetableTerm.SECOND), SchoolTermRef(2027, TimetableTerm.FIRST))) },
+                { SktjfPreviewResult.Blocked }, { _, _, _ -> SktjfApplyResult.Blocked }, {}, {}, defaultTerm = "S")
+        } }
+        compose.waitForIdle()
+        // 現在が2026年度前期なので、次学期の2026年度後期が推奨・初期選択になる。
+        compose.onNodeWithContentDescription("2026年度 後期").assertIsSelected()
+        compose.onNodeWithText("1-4の学期を選択").assertExists()
+        compose.onNodeWithContentDescription("2027年度 前期").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("2Mの学期を選択").assertExists()
+        compose.onAllNodesWithText("1-4の学期を選択").assertCountEquals(0)
+        // 選択中の学期と所属の文言、ファイル選択の入口は表示しない。
+        compose.onAllNodesWithText("を選択中", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("対象:", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("ファイルを選択").assertCountEquals(0)
+        compose.onAllNodesWithText("「学校と所属」でこの年度の所属を設定してください").assertCountEquals(0)
+    }
+
+    @Test fun missingAffiliationShowsPlainHeadingAndGuidance() {
+        compose.setContent { MaterialTheme {
+            SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
+                listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-4", false, false)), 2026,
+                { _, _ -> SktjfDiscoveryResult.NotPublished }, { _, _ -> SktjfFetchResult.ReleaseNotFound },
+                { SktjfTermListResult.Success(listOf(SchoolTermRef(2026, TimetableTerm.SECOND), SchoolTermRef(2027, TimetableTerm.FIRST))) },
+                { SktjfPreviewResult.Blocked }, { _, _, _ -> SktjfApplyResult.Blocked }, {}, {}, defaultTerm = "F")
+        } }
+        compose.waitForIdle()
+        // 現在が2026年度後期なので、次学期の2027年度前期が推奨。2027年度の所属は未設定。
+        compose.onNodeWithContentDescription("2027年度 前期").assertIsSelected()
+        compose.onNodeWithText("取り込む学期").assertExists()
+        compose.onNodeWithText("「学校と所属」でこの年度の所属を設定してください").assertExists()
+        compose.onNodeWithContentDescription("2026年度 後期").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("1-4の学期を選択").assertExists()
+        compose.onAllNodesWithText("「学校と所属」でこの年度の所属を設定してください").assertCountEquals(0)
     }
 }

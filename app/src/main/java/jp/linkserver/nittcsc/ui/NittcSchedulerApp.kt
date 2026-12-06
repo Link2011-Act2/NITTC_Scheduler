@@ -2600,7 +2600,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                             lessonDayTutorialEligible = hasLesson
                                         },
                                         examEntryAppearance = ExamTimetableEntryAppearance(
-                                            title = stringResource(if (useDrawerNavigation || useNavigationRail) AppTab.Timetable.labelRes else R.string.app_name),
+                                            // ガイドは編集タブの上部バーを示すため、どのナビゲーションでも編集タブの名称にそろえる。
+                                            title = stringResource(AppTab.Timetable.labelRes),
                                             targetLabel = selectedTimetableTarget.label.takeIf { timetableTargets.size > 1 },
                                             showNavigationIcon = useDrawerNavigation,
                                             showSktjfImport = uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name
@@ -2776,7 +2777,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
 
                         val appScaffold: @Composable () -> Unit = {
                             val unifyTaskPlanView = uiState.settings?.unifyTaskPlanView ?: false
-                            val topBarTitle = if (useDrawerNavigation || useNavigationRail) {
+                            // 下部ナビゲーションでは時間割タブだけアプリ名を出し、ほかのタブはハンバーガーメニューと同じくタブ名にする。
+                            val topBarTitle = if (useDrawerNavigation || useNavigationRail || selectedTab != AppTab.Output) {
                                 if (unifyTaskPlanView && selectedTab == AppTab.Tasks) {
                                     "ToDo"
                                 } else {
