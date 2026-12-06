@@ -40,11 +40,11 @@ class NittcModeGateTest {
             lateinit var model: SchedulerViewModel
             compose.runOnIdle { model = SchedulerViewModel(repository); store.put("mode-gate", model) }
             compose.setContent { MaterialTheme { if (visible.value) NittcSchedulerApp(model) } }
-            compose.waitUntil(15_000) { compose.onAllNodesWithText("学校と所属").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(15_000) { compose.onAllNodesWithText(context.getString(jp.linkserver.nittcsc.R.string.nittc_settings_title)).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("保存").assertIsNotEnabled()
             compose.onNodeWithText("キャンセル").assertDoesNotExist()
             compose.onNodeWithText("選択").performClick()
-            compose.onNodeWithText("汎用").performClick()
+            compose.onNodeWithText(context.getString(jp.linkserver.nittcsc.R.string.nittc_mode_generic)).performClick()
             compose.onNodeWithText("保存").performClick()
             compose.waitUntil(15_000) { runBlocking { db.schedulerDao().getUsageMode()?.mode == "GENERIC" } }
             runBlocking { assertEquals("課題", db.schedulerDao().getTaskById(42)?.title) }

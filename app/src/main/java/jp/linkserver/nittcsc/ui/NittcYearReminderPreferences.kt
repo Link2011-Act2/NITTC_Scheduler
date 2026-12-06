@@ -1,9 +1,7 @@
 package jp.linkserver.nittcsc.ui
 
-import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
 import jp.linkserver.nittcsc.logic.academicYearForDate
 import java.time.LocalDate
 
@@ -34,10 +32,8 @@ internal fun recordSktjfInitialImportDeclined(prefs: SharedPreferences, year: In
 
 @Composable
 internal fun rememberUpcomingAffiliationAnnounced(today: LocalDate, preferences: SharedPreferences? = null): Boolean {
-    val context = LocalContext.current
-    val prefs = remember(context, preferences) {
-        preferences ?: context.getSharedPreferences(SKTJF_UPDATE_NOTICE_PREFERENCES, Context.MODE_PRIVATE)
-    }
+    // 指定がなければ通常の記録先（シミュレーション中はその記録）を読む。
+    val prefs = preferences ?: rememberSktjfNoticePreferences()
     val key = affiliationReminderKey(academicYearForDate(today) + 1)
     var announced by remember(prefs, key) { mutableStateOf(prefs.getBoolean(key, false)) }
     DisposableEffect(prefs, key) {

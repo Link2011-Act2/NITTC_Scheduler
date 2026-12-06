@@ -67,7 +67,6 @@
     <string name="nittc_next_year_affiliation">来年度の所属</string>
     <string name="nittc_next_year_target">対象：%1$d年度</string>
     <string name="nittc_next_year_description">新年度から使う所属を先に設定します。現在の所属や今の時間割は変わりません。</string>
-    <string name="nittc_next_year_unavailable">来年度の所属は1月1日から設定できます。次年度の時間割が先に配信された場合は、それより前でも設定できます。</string>
     <string name="nittc_year_value">%1$d年度</string>
     <string name="nittc_year_affiliation_title">%1$d年度の所属</string>
     <string name="nittc_attribute_separator">・</string>
@@ -112,12 +111,16 @@
     <string name="sktjf_simulation_done">閉じる</string>
     <string name="year_simulation_title">年度切り替えシミュレーション</string>
     <string name="year_simulation_description">仮想的な日付・所属・配信状況で、進路確認と所属設定の流れを確認します</string>
-    <string name="year_simulation_banner">シミュレーション中です。保存や進路の選択はこの画面の中だけに反映され、実際の所属・時間割・履歴・卒業状態は変更されません。配信の取得・時間割の適用・通知も行いません。</string>
+    <string name="year_simulation_banner">シミュレーション中は、通常のアプリ画面が仮想的な日付・所属・配信状況で動きます。所属の設定や進路の選択はシミュレーション内だけに保存され、実際の所属・時間割・課題・履歴・卒業状態は変更されません。配信の取得・時間割の取り込み・通知・ウィジェット・カレンダーにも反映しません。仮想的な日付は所属と年度の切り替えの判定だけに使い、時間割や課題の日付は実際の日付のままです。</string>
     <string name="year_simulation_scenarios">シナリオ</string>
-    <string name="year_simulation_choose">シナリオを選ぶと開始します。もう一度選ぶと最初からやり直します。</string>
+    <string name="year_simulation_choose">シナリオを選ぶと開始し、通常のアプリ画面に戻ります。シミュレーション中は画面上端の表示から、いつでもこの画面を開いたり終了したりできます。</string>
     <string name="year_simulation_restart">最初からやり直す</string>
-    <string name="year_simulation_reset">初期状態に戻す</string>
     <string name="year_simulation_exit">シミュレーションを終了</string>
+    <string name="year_simulation_back_to_app">アプリに戻る</string>
+    <string name="year_simulation_bar">年度切り替えシミュレーション中</string>
+    <string name="year_simulation_operate">操作</string>
+    <string name="year_simulation_end">終了</string>
+    <string name="year_simulation_reminder_shown">時間割画面に%1$d年度の所属の案内を表示します</string>
     <string name="year_simulation_scenario_advance">年度切り替え前の先行配信</string>
     <string name="year_simulation_scenario_unset">4月1日・新年度の所属が未設定</string>
     <string name="year_simulation_scenario_set">4月1日・新年度の所属が設定済み</string>

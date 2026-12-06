@@ -387,7 +387,10 @@ private val LegacyTaskBadgeOnContainer = Color(0xFFFFDAD6)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long = 0L, resumeRequest: Long = 0L) {
-    val state by viewModel.uiState.collectAsState()
+    val realState by viewModel.uiState.collectAsState()
+    // 年度切り替えシミュレーション中は、所属・進路の記録だけを仮想的な値に置き換えて通常の画面へ渡す。
+    val state = rememberDisplayedUiState(realState)
+    val simulation = NittcYearSimulationSession.activeState
     var startOnTimetable by rememberSaveable { mutableStateOf(false) }
     var showInitialSktjfImport by rememberSaveable { mutableStateOf(false) }
     var skipAutomaticUntilResume by remember { mutableStateOf(false) }
@@ -424,8 +427,8 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
         return
     }
     // 初期設定済みの既存利用者や、利用モードを含まないバックアップから復元した場合だけ所属を尋ねる。
-    if (state.usageMode?.mode == null) {
-        NittcConfigurationDialog(state.usageMode, state.nittcProfiles, rememberCurrentDate(),
+    if (realState.usageMode?.mode == null) {
+        NittcConfigurationDialog(realState.usageMode, realState.nittcProfiles, rememberCurrentDate(),
             onSave = { expectedMode, expectedProfiles, mode, profiles ->
                 // Set before committing: the mode flow can remove this dialog as soon as Room commits.
                 showInitialSktjfImport = mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC
@@ -435,11 +438,12 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
             }, onDismiss = {}, required = true)
         return
     }
-    LaunchedEffect(state.usageMode?.mode) {
-        if (state.usageMode?.mode != jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name)
+    LaunchedEffect(realState.usageMode?.mode) {
+        if (realState.usageMode?.mode != jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name)
             showInitialSktjfImport = false
     }
-    if (state.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) {
+    // 休業期間の更新確認は実際の所属で行い、シミュレーションの状態を通信に使わない。
+    if (realState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) {
         SchoolVacationUpdateNotice(viewModel, resumeRequest)
     }
     androidx.compose.runtime.CompositionLocalProvider(
@@ -466,9 +470,11 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
             onOpenTerm = { term -> unsetDialogTerm = term }
         )
     ) {
-        NittcSchedulerContent(viewModel, startOnTimetable, openTransferRequest)
-        if (showInitialSktjfImport && state.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
-            mode = state.usageMode, profiles = state.nittcProfiles,
+        NittcYearSimulationFrame(simulation) {
+            NittcSchedulerContent(viewModel, startOnTimetable, openTransferRequest)
+        }
+        if (simulation == null && showInitialSktjfImport && realState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
+            mode = realState.usageMode, profiles = realState.nittcProfiles,
             defaultYear = currentSchoolTerm(state.settings).academicYear,
             defaultTerm = currentSchoolTerm(state.settings).sktjfCode,
             semestersEnabled = state.settings?.enableSemesterTimetables ?: true,
@@ -489,7 +495,23 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
             },
             onDismiss = { showInitialSktjfImport = false; skipAutomaticUntilResume = true }
         )
-        if (!showInitialSktjfImport && !skipAutomaticUntilResume) SktjfAutomaticUpdatePrompt(
+        // 操作パネルを開いている間は、パネルの上に進路確認などを重ねない（閉じると確認し直す）。
+        if (simulation != null) { if (!NittcYearSimulationSession.panelOpen) key(NittcYearSimulationSession.runId) {
+            // 通常と同じ自動確認を、仮想的な配信状況・案内の記録・保存先で動かす。時間割の取得や適用は行わない。
+            val session = NittcYearSimulationSession
+            val semestersEnabled = state.settings?.enableSemesterTimetables != false
+            SktjfAutomaticUpdatePrompt(
+                viewModel = viewModel, mode = state.usageMode, profiles = state.nittcProfiles,
+                transitions = state.nittcYearTransitions, settings = state.settings, resumeRequest = resumeRequest,
+                onApplied = {}, noticePreferences = session.preferences,
+                checkUpdates = { year, term, _ -> session.check(year, term, semestersEnabled) },
+                previewUpdate = { jp.linkserver.nittcsc.sktjf.SktjfPreviewResult.Blocked },
+                applyUpdate = { _, _, _ -> jp.linkserver.nittcsc.sktjf.SktjfApplyResult.Blocked },
+                previewTimedUpdate = { null },
+                recordOutcome = session::record, completeOutcome = session::complete,
+                refreshKey = session.checkRequest
+            )
+        } } else if (!NittcYearSimulationSession.panelOpen && !showInitialSktjfImport && !skipAutomaticUntilResume) SktjfAutomaticUpdatePrompt(
             viewModel = viewModel, mode = state.usageMode, profiles = state.nittcProfiles,
             transitions = state.nittcYearTransitions, settings = state.settings, resumeRequest = resumeRequest,
             onApplied = {
@@ -555,7 +577,10 @@ private val LocalTimetableUnset = staticCompositionLocalOf { TimetableUnsetDispl
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetable: Boolean, openTransferRequest: Long) {
-    val uiState by viewModel.uiState.collectAsState()
+    val rawUiState by viewModel.uiState.collectAsState()
+    val uiState = rememberDisplayedUiState(rawUiState)
+    val simulatingYear = NittcYearSimulationSession.activeState != null
+    val affiliationActions = rememberNittcAffiliationActions(viewModel)
     val context = LocalContext.current
     val resources = LocalResources.current
     val currentDate = rememberCurrentDate()
@@ -2135,7 +2160,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     onUpdateExamTimetableSettings = viewModel::updateExamTimetableSettings,
                     onExportAllAsJson = { viewModel.exportAllData() },
                     onImportAllFromJson = viewModel::importAllData,
-                    onSaveNittcConfiguration = viewModel::saveNittcAffiliations
+                    onSaveNittcConfiguration = affiliationActions.save
                 )
             }
             "sync" -> {
@@ -2192,7 +2217,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
             }
             "main" -> {
                 // 編集タブから開く配信時間割の手動取り込み。表示中の学期とは別に、取り込む学期をダイアログで選ぶ。
-                if (showSktjfImport && uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
+                if (showSktjfImport && !simulatingYear && uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
                     mode = uiState.usageMode, profiles = uiState.nittcProfiles,
                     defaultYear = currentSchoolTerm(uiState.settings, currentDate).academicYear,
                     defaultTerm = currentSchoolTerm(uiState.settings, currentDate).sktjfCode,
@@ -2514,8 +2539,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                         resolveLesson = ::resolveDisplayedLesson,
                                         resolveOriginalLesson = ::resolveOriginalLesson,
                                         onSaveSktjfExtra = viewModel::editSktjfExtraLesson,
-                                        onRecordNittcYearOutcome = viewModel::recordNittcYearOutcome,
-                                        onCompleteNittcYearOutcome = viewModel::completeNittcYearOutcome,
+                                        onRecordNittcYearOutcome = affiliationActions.record,
+                                        onCompleteNittcYearOutcome = affiliationActions.complete,
                                         changedLessonForDate = { date, slot -> uiState.changedLessons[date to slot] },
                                         lessonNotes = uiState.lessonNotes,
                                         onShiftDate = viewModel::shiftResultDate,
@@ -2829,7 +2854,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                                 }
                                                 // 学期選択と試験時間割の間に、配信時間割の手動取り込みを置く。鶴岡高専モードだけで表示する。
                                                 if (uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) {
-                                                    SktjfImportAction(onClick = { showSktjfImport = true })
+                                                    // シミュレーション中は実際の時間割を変更する取り込みを使えないようにする。
+                                                    SktjfImportAction(onClick = { showSktjfImport = true }, enabled = !simulatingYear)
                                                 }
                                                 if (uiState.settings?.enableExamTimetable == true) AppIconButton(onClick = { showExamTimetablePeriods = true }) {
                                                     ExamTimetableEntryIcon()
@@ -3664,9 +3690,11 @@ internal fun OutputScreen(
             (result.resolution is jp.linkserver.nittcsc.sktjf.SktjfElectiveResolution.Undecided ||
                 result.resolution is jp.linkserver.nittcsc.sktjf.SktjfElectiveResolution.NeedsReview)) result.options else emptyList()
     }
+    // 所属の案内は年度の切り替えを判定する日付（シミュレーション中は仮想的な日付）で決める。
+    val affiliationDate = rememberAffiliationDate()
     val missingAffiliation = jp.linkserver.nittcsc.logic.missingNittcAffiliation(
         state.usageMode?.mode?.let { name -> jp.linkserver.nittcsc.data.SchedulerUsageMode.entries.firstOrNull { it.name == name } },
-        state.nittcProfiles, today, rememberUpcomingAffiliationAnnounced(today), state.nittcYearTransitions)
+        state.nittcProfiles, affiliationDate, rememberUpcomingAffiliationAnnounced(affiliationDate), state.nittcYearTransitions)
     var showAffiliationSettings by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(missingAffiliation) { if (missingAffiliation == null) showAffiliationSettings = false }
     if (showAffiliationSettings && missingAffiliation != null && onRecordNittcYearOutcome != null && onCompleteNittcYearOutcome != null) {

@@ -177,12 +177,12 @@ internal fun TimetableTargetLabel(label: String, modifier: Modifier = Modifier) 
 
 /** 編集タブの上部に置く、配信時間割の手動取り込み。 */
 @Composable
-internal fun SktjfImportAction(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    AppIconButton(onClick = onClick, modifier = modifier) {
+internal fun SktjfImportAction(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    AppIconButton(onClick = onClick, modifier = modifier, enabled = enabled) {
         Icon(
             painter = painterResource(R.drawable.ic_symbol_cloud_download),
             contentDescription = stringResource(R.string.cd_open_sktjf_import),
-            tint = MaterialTheme.colorScheme.primary
+            tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
         )
     }
 }

@@ -1,6 +1,5 @@
 package jp.linkserver.nittcsc.ui
 
-import android.content.Context
 import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
@@ -22,6 +21,7 @@ import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.SettingsEntity
 import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
+import jp.linkserver.nittcsc.data.NittcYearOutcome
 import jp.linkserver.nittcsc.data.attributes
 import jp.linkserver.nittcsc.logic.nittcYearOfferStillNeeded
 import jp.linkserver.nittcsc.logic.currentSchoolTerm
@@ -40,10 +40,16 @@ internal fun SktjfAutomaticUpdatePrompt(
     checkUpdates: (suspend (Int, String, (SktjfUpdateKey) -> String?) -> SktjfAutomaticCheckResult)? = null,
     previewUpdate: suspend (SktjfDocument) -> SktjfPreviewResult = viewModel::previewSktjf,
     applyUpdate: suspend (SktjfApplyPreview, Map<String, SktjfConflictChoice>, Map<LocalDate, SktjfConflictChoice>) -> SktjfApplyResult = viewModel::applySktjf,
-    previewTimedUpdate: suspend (SktjfV2Candidate) -> SktjfV2ApplyPreview? = viewModel::previewTimedSktjf
+    previewTimedUpdate: suspend (SktjfV2Candidate) -> SktjfV2ApplyPreview? = viewModel::previewTimedSktjf,
+    recordOutcome: suspend (Int, UsageModeEntity?, NittcProfileEntity?, NittcYearTransitionEntity?, NittcYearOutcome) -> Boolean =
+        viewModel::recordNittcYearOutcome,
+    completeOutcome: suspend (Int, UsageModeEntity?, NittcProfileEntity?, NittcYearTransitionEntity?, NittcYearOutcome, NittcProfileEntity) -> Boolean =
+        viewModel::completeNittcYearOutcome,
+    /** 変わると、確認間隔の記録に従ったうえで自動確認をやり直す。 */
+    refreshKey: Int = 0
 ) {
     val context = LocalContext.current
-    val prefs = remember(context, noticePreferences) { noticePreferences ?: context.getSharedPreferences(SKTJF_UPDATE_NOTICE_PREFERENCES, Context.MODE_PRIVATE) }
+    val prefs = noticePreferences ?: rememberSktjfNoticePreferences()
     val owner = LocalLifecycleOwner.current
     var resumed by remember(owner) { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     DisposableEffect(owner) {
@@ -58,7 +64,8 @@ internal fun SktjfAutomaticUpdatePrompt(
     var applying by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    val currentTerm = currentSchoolTerm(settings, rememberCurrentDate())
+    // 年度の切り替えを判定する日付（シミュレーション中は仮想的な日付）。
+    val currentTerm = currentSchoolTerm(settings, rememberAffiliationDate())
     val currentYear = currentTerm.academicYear
     // 学期が変わったら前学期の確認間隔を引き継がない。
     val scopeKey = profiles.filter { it.academicYear in currentYear..(currentYear + 1) }
@@ -93,7 +100,7 @@ internal fun SktjfAutomaticUpdatePrompt(
         return slots.isNotEmpty() && slots.none { slot -> slot.lessons.any { it.weekRange != null } }
     }
 
-    LaunchedEffect(mode, profiles, transitions, settings, currentTerm, resumeRequest, resumed, offer != null, review != null, selectionOffer != null, yearOffer) {
+    LaunchedEffect(mode, profiles, transitions, settings, currentTerm, resumeRequest, refreshKey, resumed, offer != null, review != null, selectionOffer != null, yearOffer) {
         if (!resumed || mode?.mode != SchedulerUsageMode.NITTC.name || offer != null || review != null ||
             selectionOffer != null || yearOffer != null || settings == null) return@LaunchedEffect
         if (!sktjfAutomaticCheckRelevant(profiles, currentYear)) return@LaunchedEffect
@@ -266,8 +273,7 @@ internal fun SktjfAutomaticUpdatePrompt(
             }, initialPreview = preview, automaticUpdate = true)
     }
     yearOffer?.takeIf { nittcYearOfferStillNeeded(it, mode?.mode, profiles, transitions) }?.let { year ->
-        NittcYearTransitionDialog(year, mode, profiles, transitions, viewModel::recordNittcYearOutcome,
-            viewModel::completeNittcYearOutcome, {
+        NittcYearTransitionDialog(year, mode, profiles, transitions, recordOutcome, completeOutcome, {
                 prefs.edit().putBoolean(affiliationPromptedKey(year), true)
                     .putLong("next:$scopeKey", System.currentTimeMillis() + 6 * 60 * 60 * 1000L).apply()
                 yearOffer = null

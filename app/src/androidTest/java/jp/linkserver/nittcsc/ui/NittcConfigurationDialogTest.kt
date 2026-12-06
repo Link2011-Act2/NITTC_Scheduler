@@ -7,6 +7,9 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import android.view.KeyEvent
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.NittcProfileEntity
@@ -38,9 +41,21 @@ class NittcConfigurationDialogTest {
 
     private fun pickClass(number: String) {
         // 所属はホイールピッカーで選ぶ。組のホイールを開いて選択する（未選択時に見えているのは3組まで）。
-        compose.onNode(hasContentDescription("組")).performClick()
+        val wheel = compose.onNode(hasContentDescription("組"))
+        wheel.performClick()
         compose.waitForIdle()
+        if (number.toInt() > 3) {
+            // 4組以降はホイールをゆっくり上へ送って見える位置まで動かしてから選ぶ。
+            wheel.performTouchInput { swipe(center, center.copy(y = center.y - height * 0.4f), durationMillis = 800) }
+            compose.waitForIdle()
+        }
         compose.onNode(hasContentDescription(number)).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun systemBack() {
+        // 実機の戻るキーと同じく、前面のウィンドウ（ダイアログ）へ送る。
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.waitForIdle()
     }
 
@@ -107,13 +122,65 @@ class NittcConfigurationDialogTest {
         assertEquals(mapOf(2025 to null, 2026 to first), result.expected)
     }
 
-    @Test fun nextYearIsGreyedOutBeforeJanuaryFirst() {
+    @Test fun nextYearIsHiddenBeforeJanuaryFirst() {
         val saved = show(nittc, listOf(first), LocalDate.of(2026, 12, 31))
-        click("来年度")
-        compose.onNodeWithText(context.getString(R.string.nittc_next_year_unavailable)).assertExists()
-        compose.onNodeWithText("来年度の所属").assertDoesNotExist()
+        // 1月1日より前で先行配信もなければ、来年度の導線そのものを出さない。
+        compose.onNodeWithText("過去のクラス").assertExists()
+        compose.onNodeWithText("来年度").assertDoesNotExist()
         click("キャンセル")
         assertNull(saved())
+    }
+
+    @Test fun pagesRoundTripWithSystemBackAndBackButton() {
+        val past = NittcProfileEntity(2025, "UNDERGRADUATE", 1, "1-1", false, false)
+        show(nittc, listOf(past, first), LocalDate.of(2027, 2, 1))
+        // 過去のクラス一覧 ↔ メイン（システムの戻る・画面内の戻る）
+        click("過去のクラス")
+        compose.onNodeWithText("2025年度").assertExists()
+        systemBack()
+        compose.onNodeWithText("現在の所属").assertExists()
+        click("過去のクラス")
+        click("戻る")
+        compose.onNodeWithText("現在の所属").assertExists()
+        // 過去のクラスの追加・編集 ↔ 一覧
+        click("過去のクラス")
+        click("2025年度")
+        compose.onNodeWithText("過去のクラスを編集").assertExists()
+        systemBack()
+        compose.onNodeWithText("過去のクラスを追加").assertExists()
+        click("過去のクラスを追加")
+        compose.onNodeWithText("完了").assertIsNotEnabled()
+        click("戻る")
+        compose.onNodeWithText("2025年度").assertExists()
+        click("戻る")
+        // 来年度 ↔ メイン
+        click("来年度")
+        compose.onNodeWithText("来年度の所属").assertExists()
+        systemBack()
+        compose.onNodeWithText("現在の所属").assertExists()
+        click("来年度")
+        click("戻る")
+        compose.onNodeWithText("現在の所属").assertExists()
+        // タイトルとボタンも本文と一緒に戻る。
+        compose.onNodeWithText("学校とクラス").assertExists()
+        compose.onNodeWithText("保存").assertExists()
+        compose.onNodeWithText("戻る").assertDoesNotExist()
+    }
+
+    @Test fun systemBackOnMainClosesDialog() {
+        var dismissed = false
+        compose.setContent { MaterialTheme {
+            NittcConfigurationDialog(nittc, listOf(first), LocalDate.of(2026, 6, 1), { _, _, _, _ -> true }, { dismissed = true })
+        } }
+        systemBack()
+        assertTrue(dismissed)
+    }
+
+    @Test fun scrollingWheelSelectsFourthClass() {
+        val saved = show(nittc, emptyList(), LocalDate.of(2026, 6, 1))
+        pickClass("4")
+        click("保存")
+        assertEquals(listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-4", false, false)), saved()?.profiles)
     }
 
     @Test fun advanceReleaseOpensNextYearBeforeJanuary() {

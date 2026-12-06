@@ -87,7 +87,6 @@ import jp.linkserver.nittcsc.logic.PeriodLabelStyle
 import jp.linkserver.nittcsc.update.clearDismissedUpdateNotification
 import jp.linkserver.nittcsc.update.getUpdateCurrentVersionOverrideForTesting
 import jp.linkserver.nittcsc.update.isIntDevBuild
-import jp.linkserver.nittcsc.logic.nittcYearSimulationAvailable
 import jp.linkserver.nittcsc.update.isShowLatestReleaseForTestingEnabled
 import jp.linkserver.nittcsc.update.setShowLatestReleaseForTestingEnabled
 import jp.linkserver.nittcsc.update.setUpdateCurrentVersionOverrideForTesting
@@ -160,7 +159,8 @@ fun SettingsScreen(
     onSaveNittcConfiguration: suspend (UsageModeEntity?, Map<Int, NittcProfileEntity?>, SchedulerUsageMode, List<NittcProfileEntity>) -> Boolean = { _, _, _, _ -> false }
 ) {
     var showNittcConfiguration by remember { mutableStateOf(false) }
-    val today = rememberCurrentDate()
+    // 年度の切り替えを判定する日付（年度切り替えシミュレーション中は仮想的な日付）。
+    val today = rememberAffiliationDate()
     if (showNittcConfiguration) NittcConfigurationDialog(state.usageMode, state.nittcProfiles, today, onSaveNittcConfiguration,
         { showNittcConfiguration = false }, nextYearAnnounced = rememberUpcomingAffiliationAnnounced(today))
     if (LocalUiDesignMode.current == UiDesignMode.MATERIAL_3) {
@@ -302,9 +302,6 @@ fun SettingsScreen(
     val isIntDev = remember(currentVersionName) { isIntDevBuild(currentVersionName) }
     var showSktjfSimulation by remember { mutableStateOf(false) }
     if (showSktjfSimulation && isIntDev) SktjfTimelineSimulationDialog(onDismiss = { showSktjfSimulation = false })
-    var showYearSimulation by remember { mutableStateOf(false) }
-    if (showYearSimulation && nittcYearSimulationAvailable(currentVersionName))
-        NittcYearTransitionSimulationScreen(state.settings, onExit = { showYearSimulation = false })
     var showLatestReleaseForTesting by remember {
         mutableStateOf(isShowLatestReleaseForTestingEnabled(context, currentVersionName))
     }
@@ -848,7 +845,7 @@ fun SettingsScreen(
                     }
                     item("nittc_year_transition_simulation") {
                         SettingsNavigationCard(title = stringResource(R.string.year_simulation_title),
-                            description = stringResource(R.string.year_simulation_description), onClick = { showYearSimulation = true })
+                            description = stringResource(R.string.year_simulation_description), onClick = NittcYearSimulationSession::openPanel)
                     }
                     item("label_disable_tutorial_first_time_check_for_testing") {
                         SettingsSwitchRow(
