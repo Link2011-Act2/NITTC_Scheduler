@@ -119,8 +119,6 @@ internal fun SktjfImportDialog(
     var error by remember { mutableIntStateOf(0) }
     var prepared by remember { mutableStateOf(initialPreview) }
     var initialDone by remember { mutableStateOf(initialPreview != null) }
-    var courseSelection by remember { mutableStateOf<SktjfCourseSelection?>(null) }
-    var timedCourseSelection by remember { mutableStateOf<SktjfV2Candidate?>(null) }
     var electiveCandidate by remember { mutableStateOf<SktjfV3Candidate?>(null) }
     var electiveLocalFile by remember { mutableStateOf(false) }
     var electiveGroupIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -260,7 +258,6 @@ internal fun SktjfImportDialog(
     val profile = profiles.singleOrNull { it.academicYear == year && jp.linkserver.nittcsc.sktjf.isSktjfUndergraduateClass(it.classId) }
     val canFetch = !pending && !timelineInput.simulated && year != null && term != null &&
         mode?.mode == SchedulerUsageMode.NITTC.name && profile != null
-    val choosing = courseSelection
     electiveCandidate?.let { candidate ->
         val target = profiles.single { it.academicYear == candidate.timetable.document.academicYear && it.classId == candidate.timetable.document.classId }
         SktjfElectiveImportDialog(candidate, target.attributes(), electiveGroupIds, removedElectiveGroups, onConfirm = { selected ->
@@ -273,35 +270,6 @@ internal fun SktjfImportDialog(
                 finally { pending = false; progress = 0 }
             }
         }, onCancel = { electiveCandidate = null })
-        return
-    }
-    if (choosing != null) {
-        SktjfCourseSelectionDialog(choosing, onConfirm = { selected ->
-            courseSelection = null
-            val timedCandidate = timedCourseSelection
-            timedCourseSelection = null
-            pending = true; error = 0; progress = R.string.sktjf_progress_compare
-            scope.launch {
-                try {
-                    if (timedCandidate == null) prepareDocument(selected, choosing.localFile)
-                    else {
-                        val removedSlots = timedCandidate.document.lessons.map { it.dayOfWeek to it.period }.toSet() -
-                            choosing.document.lessons.map { it.dayOfWeek to it.period }.toSet()
-                        val lessons = selected.lessons + timedCandidate.document.lessons.filter { (it.dayOfWeek to it.period) in removedSlots }
-                        val ids = lessons.map { it.id }.toSet()
-                        prepareTimed(timedCandidate.copy(document = timedCandidate.document.copy(lessons = lessons),
-                            ranges = timedCandidate.ranges.filterKeys { it in ids },
-                            series = timedCandidate.series.mapNotNull { group ->
-                                val members = group.lessonIds.intersect(ids)
-                                if (members.isEmpty()) null else group.copy(lessonIds = members)
-                            }), choosing.localFile)
-                    }
-                }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { error = R.string.sktjf_cannot_apply }
-                finally { pending = false; progress = 0 }
-            }
-        }, onCancel = { courseSelection = null; timedCourseSelection = null })
         return
     }
     val current = prepared

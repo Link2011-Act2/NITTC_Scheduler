@@ -43,7 +43,6 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
-import kotlin.math.ceil
 
 class LessonStartNotificationWorker(
     appContext: Context,
@@ -117,16 +116,13 @@ class LessonStartNotificationWorker(
                     manager.cancelUniqueWork(uniqueWorkName(date, slotIndex, true) + "_delivery")
                 },
                 post = {
-                    notifySafely(notificationId, buildStandardNotification(
-                        displayMinutesBefore(minutesBefore, Duration.between(LocalDateTime.now(), actualLessonStart).toMillis()),
-                        lesson, slot, pendingIntent))
+                    notifySafely(notificationId, buildStandardNotification(lesson, slot, pendingIntent))
                 })
         }
         return Result.success()
     }
 
     private fun buildStandardNotification(
-        minutesBefore: Int,
         lesson: ResolvedLesson,
         slot: ClassSlot,
         pendingIntent: PendingIntent
@@ -135,11 +131,11 @@ class LessonStartNotificationWorker(
             .setSmallIcon(R.drawable.ic_notification_person_raised_hand)
             .setContentTitle(applicationContext.getString(R.string.lesson_start_notification_title))
             .setContentText(
-                buildLessonStartText(minutesBefore, lesson.subject)
+                buildLessonStartText(lesson.subject)
             )
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    buildNotificationBody(minutesBefore, lesson, slot)
+                    buildNotificationBody(lesson, slot)
                 )
             )
             .setPriority(NotificationCompat.PRIORITY_MAX)
@@ -328,40 +324,12 @@ class LessonStartNotificationWorker(
         }
     }
 
-    private fun displayMinutesBefore(
-        configuredMinutesBefore: Int,
-        remainingMillis: Long
-    ): Int {
-        if (remainingMillis <= 0L) return 0
-        if (configuredMinutesBefore <= 0) return 0
-        return ceil(remainingMillis / ONE_MINUTE_MS.toDouble())
-            .toInt()
-            .coerceIn(1, configuredMinutesBefore)
-    }
-
-    private fun buildLiveLessonStartText(remainingSeconds: Int, subject: String): String {
-        return if (remainingSeconds < 60) {
-            applicationContext.getString(
-                R.string.lesson_start_notification_body_seconds,
-                remainingSeconds,
-                subject
-            )
-        } else {
-            applicationContext.getString(
-                R.string.lesson_start_notification_body,
-                ceil(remainingSeconds / 60.0).toInt().coerceAtLeast(1),
-                subject
-            )
-        }
-    }
-
     private fun buildNotificationBody(
-        minutesBefore: Int,
         lesson: ResolvedLesson,
         slot: ClassSlot
     ): String {
         return buildString {
-            append(buildLessonStartText(minutesBefore, lesson.subject))
+            append(buildLessonStartText(lesson.subject))
             append("\n")
             append(
                 applicationContext.getString(
@@ -381,17 +349,8 @@ class LessonStartNotificationWorker(
         }
     }
 
-    private fun buildLessonStartText(minutesBefore: Int, subject: String): String {
-        return if (minutesBefore <= 0) {
-            applicationContext.getString(R.string.lesson_start_notification_body_now, subject)
-        } else {
-            applicationContext.getString(
-                R.string.lesson_start_notification_body,
-                minutesBefore,
-                subject
-            )
-        }
-    }
+    private fun buildLessonStartText(subject: String): String =
+        applicationContext.getString(R.string.lesson_start_notification_body, subject)
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

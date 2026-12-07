@@ -71,7 +71,6 @@ import jp.linkserver.nittcsc.sync.NearbyState
 import jp.linkserver.nittcsc.sync.SyncChoice
 import jp.linkserver.nittcsc.sync.SyncConflict
 import jp.linkserver.nittcsc.sync.readNearbyRadioState
-import androidx.compose.foundation.selection.toggleable
 
 private fun nearbyPermissions(): Array<String> {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -486,7 +485,7 @@ fun NearbySyncScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     val localIsNewer = conflict.localUpdatedAt >= conflict.remoteUpdatedAt
-                                    NearbyConflictChip(
+                                    SyncConflictChip(
                                         label = conflict.localDeviceName,
                                         timestamp = formatTimestamp(conflict.localUpdatedAt),
                                         isNewer = localIsNewer,
@@ -494,7 +493,7 @@ fun NearbySyncScreen(
                                         onClick = { conflictChoices[conflict.datasetKey] = SyncChoice.LOCAL },
                                         modifier = Modifier.weight(1f)
                                     )
-                                    NearbyConflictChip(
+                                    SyncConflictChip(
                                         label = conflict.remoteDeviceName,
                                         timestamp = formatTimestamp(conflict.remoteUpdatedAt),
                                         isNewer = !localIsNewer,
@@ -781,43 +780,6 @@ private fun ErrorContent(message: String, onRetry: () -> Unit) {
         Spacer(modifier = Modifier.height(24.dp))
         Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.nearby_btn_retry))
-        }
-    }
-}
-
-@Composable
-private fun NearbyConflictChip(
-    label: String,
-    timestamp: String,
-    isNewer: Boolean,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier.toggleable(value = selected, onValueChange = { onClick() }),
-        shape = MaterialTheme.shapes.small,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else appDialogSectionColor(standardColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-            if (isNewer) {
-                Surface(
-                    shape = MaterialTheme.shapes.extraSmall,
-                    color = MaterialTheme.colorScheme.tertiaryContainer
-                ) {
-                    Text(
-                        stringResource(R.string.sync_label_newer),
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                }
-            }
-            Text(timestamp, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -32,9 +32,6 @@
     <string name="nittc_mode_generic">その他</string>
     <string name="nittc_mode_school">鶴岡高専</string>
     <string name="nittc_academic_year">学年度</string>
-    <string name="nittc_program">課程</string>
-    <string name="nittc_undergraduate">本科</string>
-    <string name="nittc_advanced">専攻科</string>
     <string name="nittc_grade">学年</string>
     <string name="nittc_grade_value">%1$d年</string>
     <string name="nittc_class_group">組</string>
@@ -159,8 +156,6 @@
     <string name="sktjf_applied">時間割を適用しました</string>
     <string name="sktjf_already_applied">この時間割は適用済みです</string>
     <string name="sktjf_cannot_apply">この時間割を適用できません。所属と時間割設定を確認してください</string>
-    <string name="sktjf_choose_courses">受講する授業を選択</string>
-    <string name="sktjf_confirm_courses">授業を決定</string>
     <string name="sktjf_stale">時間割が変更されました。もう一度確認してください</string>
     <string name="sktjf_preview_heading">%1$s · %2$s</string>
     <string name="sktjf_apply_question">この時間割を適用しますか？</string>
@@ -539,9 +534,7 @@
     <string name="lesson_start_notification_channel_name">授業前通知</string>
     <string name="lesson_start_notification_channel_desc">授業開始前に通知します</string>
     <string name="lesson_start_notification_title">授業が始まります</string>
-    <string name="lesson_start_notification_body">次は「%2$s」です。</string>
-    <string name="lesson_start_notification_body_seconds">次は「%2$s」です。</string>
-    <string name="lesson_start_notification_body_now">次は「%1$s」です。</string>
+    <string name="lesson_start_notification_body">次は「%1$s」です。</string>
     <string name="lesson_start_notification_time_summary">%1$s / %2$s開始</string>
     <string name="lesson_start_notification_teacher_summary">担当: %1$s</string>
     <string name="lesson_start_notification_location_summary">場所: %1$s</string>
@@ -620,7 +613,6 @@
     <string name="desc_search_timetable">授業名、教員名、場所、曜日、時限などを入力すると、今後の授業を検索できます。</string>
     <string name="msg_search_timetable_no_results">該当する授業が見つかりませんでした。</string>
     <string name="label_search_timetable_results">%1$d件見つかりました</string>
-    <string name="label_search_timetable_results_more">直近%1$d件を表示しています</string>
     <string name="label_search_timetable_date_chip">%1$s (%2$s)</string>
     <string name="label_search_timetable_time">%1$s %2$s-%3$s</string>
     <string name="search_display_calendar">カレンダー</string>
@@ -678,7 +670,6 @@
     <string name="setup_exam_duration">1コマの試験時間（分）</string>
     <string name="setup_break_minutes">コマ間の休み時間（分）</string>
     <string name="daytype_regular_short">授業</string>
-    <string name="setup_welcome">時間割を設定しましょう</string>
     <string name="setup_welcome_description">授業時間と時間割の使い分けを設定します。すべてあとから設定画面で変更できます。</string>
     <string name="setup_progress">%1$d / %2$d</string>
     <string name="setup_tsuruoka">鶴岡高専の標準設定を使う</string>
@@ -802,7 +793,6 @@
     <string name="label_arrival_time">登校時刻（空欄で自動）</string>
     <string name="label_departure_time">下校時刻（空欄で自動）</string>
     <string name="placeholder_time">--</string>
-    <string name="btn_save_timetable_settings">時間割設定を保存</string>
     <string name="section_navigation_settings">上級者向け機能</string>
     <string name="label_show_sync_button">他のデバイスと同期ボタンを表示</string>
     <string name="desc_show_sync_button">上部バーとその他の操作メニューに同期ボタンを表示します。</string>
@@ -1059,7 +1049,6 @@
     <string name="about_screen_title">このアプリについて</string>
     <string name="about_section_title">このアプリについて</string>
     <string name="about_section_help">アプリ情報とサポート情報を表示します</string>
-    <string name="about_section_open">表示する</string>
     <string name="about_version_section_title">バージョン情報</string>
     <string name="about_version_label" translatable="false">%1$s  v%2$s (%3$d)</string>
     <string name="about_simple_version_title">バージョン</string>
@@ -1349,7 +1338,6 @@
     <string name="qr_import_source_label">%1$s・</string>
     <string name="qr_import_add">追加する</string>
     <string name="qr_import_replace">置き換える</string>
-    <string name="qr_import_both_terms">前期・後期の時間割</string>
     <string name="qr_import_details">取り込みの詳細</string>
     <string name="qr_import_notes_review">異なるメモを確認</string>
     <string name="qr_import_all_years">全年度</string>

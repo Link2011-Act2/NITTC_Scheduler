@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -1128,112 +1127,5 @@ fun SyncScreen(
                 }
             }
         )
-    }
-}
-
-@Composable
-private fun SyncConflictChip(
-    label: String,
-    timestamp: String,
-    isNewer: Boolean,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier.toggleable(value = selected, onValueChange = { onClick() }),
-        shape = MaterialTheme.shapes.small,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else appDialogSectionColor(standardColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-            if (isNewer) {
-                Surface(
-                    shape = MaterialTheme.shapes.extraSmall,
-                    color = MaterialTheme.colorScheme.tertiaryContainer
-                ) {
-                    Text(
-                        stringResource(R.string.sync_label_newer),
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                }
-            }
-            Text(timestamp, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
-private fun WifiSyncStatusHero(status: WifiSyncStatus) {
-    val containerColor = when (status.phase) {
-        WifiSyncPhase.DONE -> MaterialTheme.colorScheme.tertiaryContainer
-        WifiSyncPhase.ERROR -> MaterialTheme.colorScheme.errorContainer
-        else -> MaterialTheme.colorScheme.secondaryContainer
-    }
-    val contentColor = when (status.phase) {
-        WifiSyncPhase.DONE -> MaterialTheme.colorScheme.onTertiaryContainer
-        WifiSyncPhase.ERROR -> MaterialTheme.colorScheme.onErrorContainer
-        else -> MaterialTheme.colorScheme.onSecondaryContainer
-    }
-    val title = when (status.phase) {
-        WifiSyncPhase.PREPARING -> "同期準備中"
-        WifiSyncPhase.CONFLICT -> "競合を解決してください"
-        WifiSyncPhase.APPLYING -> "同期中"
-        WifiSyncPhase.DONE -> "同期完了"
-        WifiSyncPhase.ERROR -> "同期失敗"
-        WifiSyncPhase.IDLE -> ""
-    }
-
-    Surface(
-        color = containerColor,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            when (status.phase) {
-                WifiSyncPhase.PREPARING,
-                WifiSyncPhase.APPLYING,
-                WifiSyncPhase.CONFLICT -> {
-                    CircularProgressIndicator(modifier = Modifier.height(34.dp), strokeWidth = 3.dp)
-                }
-                WifiSyncPhase.DONE -> {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = null,
-                        tint = contentColor
-                    )
-                }
-                WifiSyncPhase.ERROR -> {
-                    Icon(
-                        imageVector = Icons.Filled.ErrorOutline,
-                        contentDescription = null,
-                        tint = contentColor
-                    )
-                }
-                WifiSyncPhase.IDLE -> Unit
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = contentColor,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = status.message,
-                style = MaterialTheme.typography.bodySmall,
-                color = contentColor
-            )
-        }
     }
 }

@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -471,7 +470,7 @@ fun SyncDeviceDiscoveryScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     val localIsNewer = conflict.localUpdatedAt >= conflict.remoteUpdatedAt
-                                    WifiConflictChip(
+                                    SyncConflictChip(
                                         label = conflict.localDeviceName,
                                         timestamp = formatTimestamp(conflict.localUpdatedAt),
                                         isNewer = localIsNewer,
@@ -479,7 +478,7 @@ fun SyncDeviceDiscoveryScreen(
                                         onClick = { conflictChoices[conflict.datasetKey] = SyncChoice.LOCAL },
                                         modifier = Modifier.weight(1f)
                                     )
-                                    WifiConflictChip(
+                                    SyncConflictChip(
                                         label = conflict.remoteDeviceName,
                                         timestamp = formatTimestamp(conflict.remoteUpdatedAt),
                                         isNewer = !localIsNewer,
@@ -1086,43 +1085,6 @@ private fun WifiSearchingContent(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun WifiConflictChip(
-    label: String,
-    timestamp: String,
-    isNewer: Boolean,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier.toggleable(value = selected, onValueChange = { onClick() }),
-        shape = MaterialTheme.shapes.small,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else appDialogSectionColor(standardColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-            if (isNewer) {
-                Surface(
-                    shape = MaterialTheme.shapes.extraSmall,
-                    color = MaterialTheme.colorScheme.tertiaryContainer
-                ) {
-                    Text(
-                        stringResource(R.string.sync_label_newer),
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                }
-            }
-            Text(timestamp, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

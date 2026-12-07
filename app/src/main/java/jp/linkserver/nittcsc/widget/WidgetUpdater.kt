@@ -7,30 +7,6 @@ import kotlinx.coroutines.launch
 
 /** すべてのウィジェットインスタンスをまとめて並列更新するユーティリティ */
 object WidgetUpdater {
-    suspend fun updateTaskWidgets(context: Context) {
-        val appContext = context.applicationContext
-        val manager = GlanceAppWidgetManager(appContext)
-
-        coroutineScope {
-            launch {
-                runCatching {
-                    val widget = TaskHugeWidget()
-                    manager.getGlanceIds(TaskHugeWidget::class.java).forEach { id ->
-                        widget.update(appContext, id)
-                    }
-                }
-            }
-            launch {
-                runCatching {
-                    val widget = TaskSmallWidget()
-                    manager.getGlanceIds(TaskSmallWidget::class.java).forEach { id ->
-                        widget.update(appContext, id)
-                    }
-                }
-            }
-        }
-    }
-
     suspend fun updateAll(context: Context) {
         val appContext = context.applicationContext
         val manager = GlanceAppWidgetManager(appContext)

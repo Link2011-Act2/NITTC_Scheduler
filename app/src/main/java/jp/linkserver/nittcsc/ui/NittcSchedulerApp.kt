@@ -3184,28 +3184,6 @@ private fun TutorialHintCard(
     }
 }
 
-@Composable
-private fun ScreenHeadline(title: String, subtitle: String) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-        shape = RoundedCornerShape(24.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                fontWeight = FontWeight.ExtraBold
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
-        }
-    }
-}
-
 private fun SchedulerUiState.preparedNextAcademicYear(): Int? {
     val activeYear = settings?.activeAcademicYear?.takeIf { it > 0 } ?: return null
     val nextYear = activeYear + 1
@@ -3908,7 +3886,7 @@ internal fun OutputScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .offset(x = displayModeIndicatorOffset)
+                                    .offset { IntOffset(displayModeIndicatorOffset.roundToPx(), 0) }
                                     .size(40.dp)
                                     .background(
                                         MaterialTheme.colorScheme.primary,
@@ -8572,44 +8550,6 @@ private fun calendarDateTextColor(
         dayTypeEntity?.dayType == DayType.HOLIDAY && !ignoresHolidayColor ->
             MaterialTheme.colorScheme.error
         else -> defaultColor
-    }
-}
-
-@Composable
-private fun TableHeaderCell(text: String, width: Dp) {
-    Box(
-        modifier = Modifier
-            .width(width)
-            .fillMaxHeight()
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .padding(8.dp)
-    ) {
-        Text(text, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun TableCell(
-    width: Dp,
-    borderColor: Color,
-    textColor: Color,
-    background: Color = Color.Transparent,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .width(width)
-            .fillMaxHeight()
-            .border(1.dp, borderColor)
-            .background(background)
-            .padding(8.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            CompositionLocalProvider(LocalContentColor provides textColor) {
-                content()
-            }
-        }
     }
 }
 

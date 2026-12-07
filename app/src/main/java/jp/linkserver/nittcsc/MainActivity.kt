@@ -78,7 +78,6 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             viewModel.refreshAcademicYear()
             jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(this@MainActivity)
-            WidgetUpdater.updateTaskWidgets(this@MainActivity)
             WidgetUpdater.updateAll(this@MainActivity)
             viewModel.runAutoSync()
         }

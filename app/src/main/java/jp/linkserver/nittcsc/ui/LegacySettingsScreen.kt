@@ -122,6 +122,7 @@ import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2059,9 +2060,9 @@ private fun CompactTimeListRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .offset(
-                y = animatedDragOffsetDp + with(density) { placementOffsetPx.value.toDp() }
-            )
+            .offset {
+                IntOffset(0, (animatedDragOffsetDp + placementOffsetPx.value.toDp()).roundToPx())
+            }
             .zIndex(if (item.isLunch && isDraggingLunch) 2f else 0f)
             .graphicsLayer {
                 scaleX = 1f + 0.04f * liftProgress
