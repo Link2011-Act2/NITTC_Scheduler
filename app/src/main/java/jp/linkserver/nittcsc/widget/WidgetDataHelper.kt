@@ -27,6 +27,7 @@ import jp.linkserver.nittcsc.logic.LessonKey
 import jp.linkserver.nittcsc.logic.PeriodLabelStyle
 import jp.linkserver.nittcsc.logic.academicYearForDate
 import jp.linkserver.nittcsc.logic.applyChangedLesson
+import jp.linkserver.nittcsc.logic.resolveTimetableSlot
 import jp.linkserver.nittcsc.logic.formatExamPeriodLabel
 import jp.linkserver.nittcsc.logic.forExamTimetable
 import jp.linkserver.nittcsc.logic.generateClassSlots
@@ -34,12 +35,9 @@ import jp.linkserver.nittcsc.logic.timetableTermForDate
 import jp.linkserver.nittcsc.sktjf.SktjfExtraLessonResolver
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSchedule
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSlotResult
-import jp.linkserver.nittcsc.sktjf.SktjfWeekSelection
 import jp.linkserver.nittcsc.sktjf.SktjfCycle
-import jp.linkserver.nittcsc.sktjf.resolvedLesson
 import jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule
 import jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult
-import jp.linkserver.nittcsc.sktjf.selectedLesson
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
@@ -160,37 +158,9 @@ object WidgetDataHelper {
         val timetableTerm = timetableTermForDate(
             date, semesterTimetablesEnabled, secondTermStartMonth, secondTermStartDay
         )
-        val lesson = lessons[
-            LessonKey(
-                academicYear = academicYearForDate(date),
-                timetableTerm = timetableTerm,
-                dayOfWeek = lessonDayOfWeek,
-                slotIndex = slotIndex
-            )
-        ]
-        val baseLesson = when (lesson?.mode) {
-            LessonMode.WEEKLY -> if (lesson.weeklySubject.isBlank()) null
-            else ResolvedLesson(lesson.weeklySubject, lesson.weeklyTeacher, lesson.weeklyLocation, lessonId = lesson.id.takeIf { it > 0 })
-
-            LessonMode.ALTERNATING -> when (lessonDayType) {
-                DayType.A -> if (lesson.aSubject.isBlank()) null
-                else ResolvedLesson(lesson.aSubject, lesson.aTeacher, lesson.aLocation, lessonId = lesson.id.takeIf { it > 0 })
-                DayType.B -> if (lesson.bSubject.isBlank()) null
-                else ResolvedLesson(lesson.bSubject, lesson.bTeacher, lesson.bLocation, lessonId = lesson.id.takeIf { it > 0 })
-                DayType.HOLIDAY -> null
-            }
-            null -> null
-        }
-        val cycle = if (lessonDayType == DayType.B) SktjfCycle.B else SktjfCycle.A
-        val timedSelected = when (val timed = timedSchedule?.resolve(academicYearForDate(date), timetableTerm, lessonDayOfWeek, slotIndex + 1, date, cycle)) {
-            null, SktjfTimedSlotResult.Unmanaged -> baseLesson
-            is SktjfTimedSlotResult.Managed -> (timed.selection as? SktjfWeekSelection.Selected)?.value?.resolvedLesson()
-        }
-        val selected = when(val elective=electiveSchedule?.resolve(academicYearForDate(date),timetableTerm,lessonDayOfWeek,slotIndex+1,date,cycle)) {
-            null, SktjfElectiveSlotResult.Unmanaged -> timedSelected
-            SktjfElectiveSlotResult.Unconfirmed -> null
-            is SktjfElectiveSlotResult.Managed -> elective.selectedLesson()
-        }
+        val key = LessonKey(academicYearForDate(date), timetableTerm, lessonDayOfWeek, slotIndex)
+        val selected = resolveTimetableSlot(date, key, lessonDayType, lessons[key], timedSchedule, electiveSchedule,
+            includeOrdinaryLessonId = true)
         return applyChangedLesson(selected, changedLessons[date to slotIndex])
     }
 

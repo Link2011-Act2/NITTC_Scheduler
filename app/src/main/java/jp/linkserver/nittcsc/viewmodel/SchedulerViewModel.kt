@@ -21,7 +21,6 @@ import jp.linkserver.nittcsc.data.ResolvedLesson
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.SktjfSelectionGroupEntity
-import jp.linkserver.nittcsc.sktjf.selectedLesson
 import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.NittcYearOutcome
@@ -30,10 +29,6 @@ import jp.linkserver.nittcsc.data.SktjfExtraLessonEntity
 import jp.linkserver.nittcsc.data.SktjfSourceStateEntity
 import jp.linkserver.nittcsc.sktjf.SktjfExtraLessonResolver
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSchedule
-import jp.linkserver.nittcsc.sktjf.SktjfTimedSlotResult
-import jp.linkserver.nittcsc.sktjf.SktjfWeekSelection
-import jp.linkserver.nittcsc.sktjf.SktjfCycle
-import jp.linkserver.nittcsc.sktjf.resolvedLesson
 import jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra
 import jp.linkserver.nittcsc.sktjf.SktjfExtraLessonDraft
 import jp.linkserver.nittcsc.sktjf.SchoolVacationCheck
@@ -60,6 +55,7 @@ import jp.linkserver.nittcsc.logic.TimetableTerm
 import jp.linkserver.nittcsc.logic.academicYearForDate
 import jp.linkserver.nittcsc.logic.timetableTermForDate
 import jp.linkserver.nittcsc.logic.applyChangedLesson
+import jp.linkserver.nittcsc.logic.resolveTimetableSlot
 import jp.linkserver.nittcsc.sync.DirectConnectResult
 import jp.linkserver.nittcsc.sync.DiscoveredSyncDevice
 import jp.linkserver.nittcsc.sync.LocalSyncManager
@@ -1045,34 +1041,9 @@ class SchedulerViewModel(
         val timetableTerm = timetableTermForDate(
             date, semesterTimetablesEnabled, secondTermStartMonth, secondTermStartDay
         )
-        val cycle = if (lessonDayType == DayType.B) SktjfCycle.B else SktjfCycle.A
-        when (val elective=electiveSchedule?.resolve(academicYearForDate(date),timetableTerm,lessonDayOfWeek,slotIndex+1,date,cycle)) {
-            jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult.Unconfirmed -> return null
-            is jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult.Managed -> return elective.selectedLesson()
-            else -> Unit
-        }
-        when (val timed = timedSchedule?.resolve(academicYearForDate(date), timetableTerm, lessonDayOfWeek, slotIndex + 1, date, cycle)) {
-            is SktjfTimedSlotResult.Managed -> return (timed.selection as? SktjfWeekSelection.Selected)?.value?.resolvedLesson()
-            else -> Unit
-        }
-        val lesson = lessons[
-            LessonKey(academicYearForDate(date), timetableTerm, lessonDayOfWeek, slotIndex)
-        ] ?: return null
-
-        return when (lesson.mode) {
-            LessonMode.WEEKLY -> {
-                if (lesson.weeklySubject.isBlank()) null
-                else ResolvedLesson(lesson.weeklySubject, lesson.weeklyTeacher, lesson.weeklyLocation, lessonId = lesson.id.takeIf { it > 0 })
-            }
-
-            LessonMode.ALTERNATING -> {
-                when (lessonDayType) {
-                    DayType.A -> if (lesson.aSubject.isBlank()) null else ResolvedLesson(lesson.aSubject, lesson.aTeacher, lesson.aLocation, lessonId = lesson.id.takeIf { it > 0 })
-                    DayType.B -> if (lesson.bSubject.isBlank()) null else ResolvedLesson(lesson.bSubject, lesson.bTeacher, lesson.bLocation, lessonId = lesson.id.takeIf { it > 0 })
-                    DayType.HOLIDAY -> null
-                }
-            }
-        }
+        val key = LessonKey(academicYearForDate(date), timetableTerm, lessonDayOfWeek, slotIndex)
+        return resolveTimetableSlot(date, key, lessonDayType, lessons[key], timedSchedule, electiveSchedule,
+            includeOrdinaryLessonId = true)
     }
 
     fun dayTypeForDate(date: LocalDate, map: Map<LocalDate, DayType>): DayType {

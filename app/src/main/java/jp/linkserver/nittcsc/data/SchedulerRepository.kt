@@ -21,6 +21,8 @@ import jp.linkserver.nittcsc.logic.academicYearEnd
 import jp.linkserver.nittcsc.logic.academicYearForDate
 import jp.linkserver.nittcsc.logic.academicYearStart
 import jp.linkserver.nittcsc.logic.applyChangedLesson
+import jp.linkserver.nittcsc.logic.resolveTimetableSlot
+import jp.linkserver.nittcsc.logic.resolveOrdinaryLesson
 import jp.linkserver.nittcsc.logic.firstSemesterRange
 import jp.linkserver.nittcsc.logic.formatExamPeriodLabel
 import jp.linkserver.nittcsc.logic.ClassSlot
@@ -31,11 +33,8 @@ import jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra
 import jp.linkserver.nittcsc.sktjf.SktjfExtraLessonDraft
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSchedule
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSlotResult
-import jp.linkserver.nittcsc.sktjf.SktjfWeekSelection
 import jp.linkserver.nittcsc.sktjf.SktjfCycle
-import jp.linkserver.nittcsc.sktjf.resolvedLesson
 import jp.linkserver.nittcsc.sktjf.editSktjfExtraLesson as editSktjfExtraLessonContent
-import jp.linkserver.nittcsc.sktjf.selectedLesson
 import jp.linkserver.nittcsc.sktjf.installedSktjfSources
 import jp.linkserver.nittcsc.sktjf.blockedSktjfApply
 import androidx.room.withTransaction
@@ -1214,22 +1213,10 @@ class SchedulerRepository(
                 val timetableTerm = timetableTermForDate(
                     date, settings.enableSemesterTimetables, settings.secondTermStartMonth, settings.secondTermStartDay
                 )
-                val cycle = if (lessonDayType == DayType.B) SktjfCycle.B else SktjfCycle.A
                 for (slot in slots) {
                     if ((date to slot.index) in cancelledLessons) continue
-                    val lesson = lessons[
-                        LessonKey(year, timetableTerm, dayKey, slot.index)
-                    ]
-                    val timed = timedSchedule.resolve(year, timetableTerm, dayKey, slot.index + 1, date, cycle)
-                    val timedBase = when (timed) {
-                        SktjfTimedSlotResult.Unmanaged -> lesson?.let { resolveLesson(lessonDayType, it) }
-                        is SktjfTimedSlotResult.Managed -> (timed.selection as? SktjfWeekSelection.Selected)?.value?.resolvedLesson()
-                    }
-                    val base = when (val elective = electiveSchedule.resolve(year, timetableTerm, dayKey, slot.index + 1, date, cycle)) {
-                        jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult.Unmanaged -> timedBase
-                        jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult.Unconfirmed -> null
-                        is jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult.Managed -> elective.selectedLesson()
-                    }
+                    val key = LessonKey(year, timetableTerm, dayKey, slot.index)
+                    val base = resolveTimetableSlot(date, key, lessonDayType, lessons[key], timedSchedule, electiveSchedule)
                     val resolved = applyChangedLesson(base, changedLessons[date to slot.index]) ?: continue
                     if (resolved.subject.isBlank()) continue
 
@@ -1302,31 +1289,6 @@ class SchedulerRepository(
         return changed
     }
 
-    private fun resolveLesson(dayType: DayType, lesson: LessonEntity): ResolvedLesson? {
-        return when (lesson.mode) {
-            LessonMode.WEEKLY -> {
-                if (lesson.weeklySubject.isBlank()) null
-                else ResolvedLesson(lesson.weeklySubject, lesson.weeklyTeacher, lesson.weeklyLocation)
-            }
-
-            LessonMode.ALTERNATING -> {
-                when (dayType) {
-                    DayType.A -> {
-                        if (lesson.aSubject.isBlank()) null
-                        else ResolvedLesson(lesson.aSubject, lesson.aTeacher, lesson.aLocation)
-                    }
-
-                    DayType.B -> {
-                        if (lesson.bSubject.isBlank()) null
-                        else ResolvedLesson(lesson.bSubject, lesson.bTeacher, lesson.bLocation)
-                    }
-
-                    DayType.HOLIDAY -> null
-                }
-            }
-        }
-    }
-
     private suspend fun resolveBaseLessonForDate(date: LocalDate, slotIndex: Int): ResolvedLesson? {
         if (date.dayOfWeek.value !in 1..5) return null
         val dayTypeEntity = dao.getEffectiveDayType(date)
@@ -1347,7 +1309,7 @@ class SchedulerRepository(
             lessonDayOfWeek,
             slotIndex
         ) ?: return null
-        return resolveLesson(lessonDayType, lesson.forTimetable(settings?.enableAbTimetable != false))
+        return resolveOrdinaryLesson(lesson.forTimetable(settings?.enableAbTimetable != false), lessonDayType)
     }
 
     private suspend fun resolveEffectiveLessonForDate(date: LocalDate, slotIndex: Int): ResolvedLesson? {
@@ -1587,7 +1549,7 @@ class SchedulerRepository(
 
         // useTeacherMatchingがfalseの場合はSUBJECT_ONLYで学科のみを使う
         val dayType = dao.getEffectiveDayType(targetDate)?.dayType ?: DayType.A
-        val resolved = resolveLesson(dayType, lesson.forTimetable(settings?.enableAbTimetable != false)) ?: return null
+        val resolved = resolveOrdinaryLesson(lesson.forTimetable(settings?.enableAbTimetable != false), dayType) ?: return null
 
         return if (task.useTeacherMatching) {
             // SUBJECT_AND_TEACHER: 学科と教師の両方を使う

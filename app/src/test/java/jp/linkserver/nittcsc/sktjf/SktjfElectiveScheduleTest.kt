@@ -22,6 +22,27 @@ class SktjfElectiveScheduleTest {
     private fun resolve(selected: String?, extras: List<SktjfExtraLessonEntity>, mode: SchedulerUsageMode?=SchedulerUsageMode.NITTC)=
         SktjfElectiveSchedule.create(mode,listOf(profile),listOf(group(selected)),extras,emptyList())
             .resolve(2026,TimetableTerm.FIRST,1,1,date,SktjfCycle.A)
+    @Test fun widgetDistinguishesUnconfirmedManagedAndUnmanagedSlots() {
+        val row = LessonEntity(id = 20, academicYear = 2026, timetableTerm = TimetableTerm.FIRST,
+            dayOfWeek = 1, slotIndex = 0, mode = LessonMode.ALTERNATING, weeklySubject = "", weeklyTeacher = "",
+            aSubject = "Aの授業", aTeacher = "", bSubject = "振替Bの授業", bTeacher = "")
+        val day = DayTypeEntity(date, DayType.A, 1, DayType.B)
+        fun resolve(group: SktjfSelectionGroupEntity, extras: List<SktjfExtraLessonEntity>): ResolvedLesson? {
+            val schedule = SktjfElectiveSchedule.create(SchedulerUsageMode.NITTC, listOf(profile),
+                listOf(group), extras, emptyList())
+            return jp.linkserver.nittcsc.widget.WidgetDataHelper.resolveLesson(date, 0, mapOf(row.lessonKey() to row),
+                mapOf(date to day), emptyMap(), electiveSchedule = schedule)
+        }
+        val extras = listOf(extra("a", "数学"), extra("b", "物理"))
+        assertNull(resolve(group(null), extras))
+        assertNull(resolve(group("a"), emptyList()))
+        val timed = extra("a", "数学", SktjfV2Range(LessonWeekRange(end = 10), "〜10週"))
+        assertNull(resolve(group("a"), listOf(timed, extras.last())))
+        assertEquals("local-b", resolve(group("b"), extras)?.extraLessonId)
+        val retired = group("a").copy(lessonIdsJson = "[]", retiredLessonIdsJson = """["a","b"]""")
+        assertEquals(ResolvedLesson("振替Bの授業", "", lessonId = 20), resolve(retired, extras))
+    }
+
     @Test fun unknownKeepsAlternativesAndSelectedReturnsOnlyOne() {
         val extras=listOf(extra("a","数学"),extra("b","物理"))
         val unknown=resolve(null,extras) as SktjfElectiveSlotResult.Managed

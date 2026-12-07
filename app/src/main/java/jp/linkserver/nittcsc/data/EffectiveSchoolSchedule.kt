@@ -9,10 +9,10 @@ import jp.linkserver.nittcsc.sktjf.shouldNotifySktjfLesson
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSchedule
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSlotResult
 import jp.linkserver.nittcsc.sktjf.SktjfWeekSelection
-import jp.linkserver.nittcsc.sktjf.resolvedLesson
 import jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule
 import jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult
 import jp.linkserver.nittcsc.sktjf.SktjfElectiveResolution
+import jp.linkserver.nittcsc.logic.resolveTimetableSlot
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -69,30 +69,9 @@ class EffectiveSchoolSchedule internal constructor(
             settings.secondTermStartMonth, settings.secondTermStartDay)
         return basicSlots.mapNotNull { slot ->
             if (date to slot.index in cancelled) return@mapNotNull null
-            val ordinaryBase = lessons[LessonKey(academicYearForDate(date), term, lessonDay, slot.index)]?.let {
-                when (it.mode) {
-                    LessonMode.WEEKLY -> ResolvedLesson(it.weeklySubject, it.weeklyTeacher, it.weeklyLocation)
-                    LessonMode.ALTERNATING -> if (lessonType == DayType.B)
-                        ResolvedLesson(it.bSubject, it.bTeacher, it.bLocation)
-                    else ResolvedLesson(it.aSubject, it.aTeacher, it.aLocation)
-                }
-            }
-            val cycle = if (lessonType == DayType.B) SktjfCycle.B else SktjfCycle.A
-            val timedBase = when (val timed = timedSchedule?.resolve(academicYearForDate(date), term, lessonDay, slot.index + 1, date, cycle)) {
-                null, SktjfTimedSlotResult.Unmanaged -> ordinaryBase
-                is SktjfTimedSlotResult.Managed -> (timed.selection as? SktjfWeekSelection.Selected)?.value?.resolvedLesson()
-            }
-            val base = when (val elective = electiveSchedule?.resolve(academicYearForDate(date), term, lessonDay, slot.index + 1, date, cycle)) {
-                null, SktjfElectiveSlotResult.Unmanaged -> timedBase
-                SktjfElectiveSlotResult.Unconfirmed -> null
-                is SktjfElectiveSlotResult.Managed -> {
-                    val id=(elective.resolution as? SktjfElectiveResolution.Chosen)?.lessonId
-                    elective.options.singleOrNull { it.sourceLessonId==id }?.let { item ->
-                        ResolvedLesson(item.content.subject,item.content.teachers.joinToString("、"),
-                            item.content.rooms.joinToString("、").ifBlank { null },extraLessonId=item.id)
-                    }
-                }
-            }
+            val key = LessonKey(academicYearForDate(date), term, lessonDay, slot.index)
+            val cycleDayType = if (lessonType == DayType.B) DayType.B else DayType.A
+            val base = resolveTimetableSlot(date, key, cycleDayType, lessons[key], timedSchedule, electiveSchedule)
             val lesson = applyChangedLesson(base, changed[date to slot.index])
                 ?.takeIf { it.subject.isNotBlank() } ?: return@mapNotNull null
             UpcomingLessonCandidate(date, slot.index, slot.label, slot.start, slot.end, lesson)
