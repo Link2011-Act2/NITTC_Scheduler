@@ -2,7 +2,6 @@ package jp.linkserver.nittcsc.ui
 
 import android.content.Intent
 import android.os.Build
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -174,15 +173,6 @@ internal fun LegacySettingsScreen(
     val enabledShowWeekdayOnDates = state.settings?.showWeekdayOnDates ?: false
     val enabledAdvancedTimeSettingsUi = state.settings?.useAdvancedTimeSettingsUi ?: false
     val enabledLessonStartNotifications = state.settings?.lessonStartNotificationEnabled ?: false
-    val supportsLessonStartLiveUpdates = Build.VERSION.SDK_INT >= 36
-    val enabledLessonStartLiveUpdates = supportsLessonStartLiveUpdates &&
-        (state.settings?.lessonStartNotificationLiveUpdatesEnabled ?: true)
-    val enabledLessonStartProgressCountsDown =
-        state.settings?.lessonStartNotificationProgressCountsDown ?: false
-    val lessonStartLiveUpdateEarlyMinutes =
-        state.settings?.lessonStartNotificationLiveUpdateEarlyMinutes ?: 0
-    val lessonStartChipMode =
-        state.settings?.lessonStartNotificationChipMode ?: LessonStartNotificationChipMode.MINUTE_TEXT
     var expandTimetableSettings by rememberSaveable { mutableStateOf(true) }
     var expandExamTimetableSettings by rememberSaveable { mutableStateOf(false) }
     var showLocalAiWarningDialog by remember { mutableStateOf(false) }
@@ -277,8 +267,6 @@ internal fun LegacySettingsScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val (notificationsEnabled, promotedNotificationsEnabled) =
-        rememberNotificationPermissions(enabledLessonStartNotifications, supportsLessonStartLiveUpdates)
     val settingsScrollState = rememberScrollState()
     var showLessonNotificationSettings by rememberSaveable { mutableStateOf(false) }
     var showImportConfirmDialog by remember { mutableStateOf(false) }
@@ -577,8 +565,6 @@ internal fun LegacySettingsScreen(
 
     lessonCalendarDatePickerTarget?.let { target ->
         val initialDate = when (target) {
-            "wizardStart" -> lessonCalendarWizardStart
-            "wizardEnd" -> lessonCalendarWizardEnd
             "start" -> lessonCalendarSyncStart
             else -> lessonCalendarSyncEnd
         }
@@ -602,18 +588,6 @@ internal fun LegacySettingsScreen(
                                         minOf(lessonCalendarSyncStart, selectedDate),
                                         selectedDate
                                     )
-                                    "wizardStart" -> {
-                                        lessonCalendarWizardStartEpoch = selectedDate.toEpochDay()
-                                        if (lessonCalendarWizardEndEpoch < lessonCalendarWizardStartEpoch) {
-                                            lessonCalendarWizardEndEpoch = lessonCalendarWizardStartEpoch
-                                        }
-                                    }
-                                    "wizardEnd" -> {
-                                        lessonCalendarWizardEndEpoch = selectedDate.toEpochDay()
-                                        if (lessonCalendarWizardStartEpoch > lessonCalendarWizardEndEpoch) {
-                                            lessonCalendarWizardStartEpoch = lessonCalendarWizardEndEpoch
-                                        }
-                                    }
                                 }
                             }
                             lessonCalendarDatePickerTarget = null
@@ -634,45 +608,13 @@ internal fun LegacySettingsScreen(
     }
 
     if (showLessonCalendarSyncWizard) {
-        AlertDialog(
-            onDismissRequest = { showLessonCalendarSyncWizard = false },
-            title = { Text(stringResource(R.string.dialog_lesson_calendar_sync_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = stringResource(R.string.dialog_lesson_calendar_sync_message),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    LessonCalendarSyncDateRow(
-                        label = stringResource(R.string.label_lesson_calendar_sync_start),
-                        date = lessonCalendarWizardStart,
-                        onClick = { lessonCalendarDatePickerTarget = "wizardStart" }
-                    )
-                    LessonCalendarSyncDateRow(
-                        label = stringResource(R.string.label_lesson_calendar_sync_end),
-                        date = lessonCalendarWizardEnd,
-                        onClick = { lessonCalendarDatePickerTarget = "wizardEnd" }
-                    )
-                }
+        LessonCalendarSyncWizard(
+            lessonCalendarWizardStart, lessonCalendarWizardEnd,
+            onConfirm = { start, end ->
+                onEnableSyncLessonsToCalendar(start, end)
+                showLessonCalendarSyncWizard = false
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onEnableSyncLessonsToCalendar(
-                            minOf(lessonCalendarWizardStart, lessonCalendarWizardEnd),
-                            maxOf(lessonCalendarWizardStart, lessonCalendarWizardEnd)
-                        )
-                        showLessonCalendarSyncWizard = false
-                    }
-                ) {
-                    Text(stringResource(R.string.btn_enable_sync))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLessonCalendarSyncWizard = false }) {
-                    Text(stringResource(R.string.btn_cancel))
-                }
-            }
+            onDismiss = { showLessonCalendarSyncWizard = false }
         )
     }
 
@@ -765,42 +707,21 @@ internal fun LegacySettingsScreen(
 
     if (showLessonNotificationSettings) {
         LessonStartNotificationSettingsScreen(onBack = { showLessonNotificationSettings = false }) {
-            LegacyLessonStartNotificationSettingsContent(
-                enabled = enabledLessonStartNotifications,
-                notificationsEnabled = notificationsEnabled,
-                promotedNotificationsEnabled = promotedNotificationsEnabled,
-                liveUpdatesEnabled = enabledLessonStartLiveUpdates,
-                liveUpdatesSupported = supportsLessonStartLiveUpdates,
-                progressCountsDown = enabledLessonStartProgressCountsDown,
-                liveUpdateEarlyMinutes = lessonStartLiveUpdateEarlyMinutes,
-                chipMode = lessonStartChipMode,
+            LessonStartNotificationDetails(
+                settings = s,
                 minutesBefore = lessonStartNotificationMinutesBefore,
                 exclusions = state.lessonNotificationExclusions,
                 subjectSuggestions = subjectSuggestions,
                 subjectTeacherCandidates = subjectTeacherCandidates,
                 onToggleEnabled = onToggleLessonStartNotifications,
-                onOpenNotificationSettings = {
-                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    context.startActivity(intent)
-                },
-                onOpenPromotedNotificationSettings = {
-                    val intent = if (Build.VERSION.SDK_INT >= 36) {
-                        Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    } else {
-                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    }
-                    context.startActivity(intent)
-                },
                 onToggleLiveUpdates = onToggleLessonStartNotificationLiveUpdates,
                 onToggleProgressCountsDown = onToggleLessonStartNotificationProgressCountsDown,
                 onUpdateLiveUpdateEarlyMinutes = onUpdateLessonStartNotificationLiveUpdateEarlyMinutes,
                 onUpdateChipMode = onUpdateLessonStartNotificationChipMode,
                 onMinutesBeforeChange = { lessonStartNotificationMinutesBefore = it },
                 onAddExclusion = onAddLessonNotificationExclusion,
-                onDeleteExclusion = onDeleteLessonNotificationExclusion
+                onDeleteExclusion = onDeleteLessonNotificationExclusion,
+                legacy = true
             )
         }
         return
@@ -2200,27 +2121,6 @@ private fun TimePartField(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = Modifier.width(72.dp)
     )
-}
-
-@Composable
-private fun LessonCalendarSyncDateRow(
-    label: String,
-    date: LocalDate,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium
-        )
-        OutlinedButton(onClick = onClick) {
-            Text(date.format(DateTimeFormatter.ofPattern("yyyy/MM/dd")))
-        }
-    }
 }
 
 @Composable

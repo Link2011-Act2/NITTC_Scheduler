@@ -80,7 +80,8 @@ internal fun LegacyLessonStartNotificationSettingsContent(
     onUpdateChipMode: (LessonStartNotificationChipMode) -> Unit,
     onMinutesBeforeChange: (String) -> Unit,
     onAddExclusion: (String, String?, Boolean) -> Unit,
-    onDeleteExclusion: (LessonNotificationExclusionEntity) -> Unit
+    onDeleteExclusion: (LessonNotificationExclusionEntity) -> Unit,
+    allowExclusions: Boolean = true
 ) {
     var subject by remember { mutableStateOf("") }
     var teacher by remember { mutableStateOf("") }
@@ -429,7 +430,7 @@ internal fun LegacyLessonStartNotificationSettingsContent(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    item("desc_lesson_start_notification_exclusions", contentPadding = PaddingValues(20.dp)) {
+                    if (allowExclusions) item("desc_lesson_start_notification_exclusions", contentPadding = PaddingValues(20.dp)) {
                         Text(
                             text = stringResource(R.string.desc_lesson_start_notification_exclusions),
                             style = MaterialTheme.typography.bodySmall,
@@ -437,7 +438,7 @@ internal fun LegacyLessonStartNotificationSettingsContent(
                         )
                     }
 
-                    item("label_task_subject", contentPadding = PaddingValues(20.dp)) {
+                    if (allowExclusions) item("label_task_subject", contentPadding = PaddingValues(20.dp)) {
                         Box(modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
                                 value = subject,
@@ -477,7 +478,7 @@ internal fun LegacyLessonStartNotificationSettingsContent(
                         }
                     }
 
-                    item("label_lesson_start_notification_match_teacher", contentPadding = PaddingValues(20.dp)) {
+                    if (allowExclusions) item("label_lesson_start_notification_match_teacher", contentPadding = PaddingValues(20.dp)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -504,7 +505,7 @@ internal fun LegacyLessonStartNotificationSettingsContent(
                         }
                     }
 
-                    if (matchTeacher) {
+                    if (allowExclusions && matchTeacher) {
                         item("label_task_teacher", contentPadding = PaddingValues(20.dp)) {
                             OutlinedTextField(
                                 value = teacher,
@@ -540,7 +541,7 @@ internal fun LegacyLessonStartNotificationSettingsContent(
                         }
                     }
 
-                    item("btn_add_lesson_start_notification_exclusion", contentPadding = PaddingValues(20.dp)) {
+                    if (allowExclusions) item("btn_add_lesson_start_notification_exclusion", contentPadding = PaddingValues(20.dp)) {
                         Button(
                             onClick = {
                                 onAddExclusion(

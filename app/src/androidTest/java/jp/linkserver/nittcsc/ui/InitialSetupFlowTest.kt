@@ -1,33 +1,54 @@
 package jp.linkserver.nittcsc.ui
 
 import android.content.Context
+import android.Manifest
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.AppDatabase
+import jp.linkserver.nittcsc.data.LessonStartNotificationChipMode
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
+import jp.linkserver.nittcsc.data.SktjfSourceStateEntity
 import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.data.UiDesignPreferences
 import jp.linkserver.nittcsc.logic.currentSchoolTerm
+import jp.linkserver.nittcsc.sktjf.*
 import jp.linkserver.nittcsc.ui.theme.AppTheme
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
 import java.util.UUID
 
 /** 標準のM3Eと、明示的に選んだ通常M3の両方で同じ手順を確認する。 */
@@ -43,7 +64,47 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
     private class Fixture(val context: Context, val db: AppDatabase, val repository: SchedulerRepository,
         val prefs: android.content.SharedPreferences)
 
-    private fun withFixture(prepare: suspend (SchedulerRepository, AppDatabase) -> Unit = { _, _ -> }, test: (Fixture) -> Unit) {
+    private class SetupPermissions(private val grant: Boolean) : ActivityResultRegistry(), ActivityResultRegistryOwner {
+        override val activityResultRegistry get() = this
+        private val granted = mutableSetOf<String>()
+        val requests = mutableListOf<Set<String>>()
+
+        fun wrap(context: Context) = object : ContextWrapper(context) {
+            override fun checkSelfPermission(permission: String): Int =
+                checkPermission(permission, android.os.Process.myPid(), android.os.Process.myUid())
+
+            override fun checkPermission(permission: String, pid: Int, uid: Int): Int = when (permission) {
+                Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR ->
+                    if (permission in granted) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
+                else -> super.checkPermission(permission, pid, uid)
+            }
+        }
+
+        override fun <I, O> onLaunch(
+            requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?
+        ) {
+            val names = when (input) {
+                is String -> setOf(input)
+                is Array<*> -> input.filterIsInstance<String>().toSet()
+                else -> error("Unexpected permission request: ${contract.javaClass.simpleName}")
+            }
+            requests += names
+            if (grant) granted += names
+            Handler(Looper.getMainLooper()).post {
+                if (input is String) dispatchResult(requestCode, grant)
+                else dispatchResult(requestCode, names.associateWith { grant })
+            }
+        }
+    }
+
+    private fun withFixture(
+        prepare: suspend (SchedulerRepository, AppDatabase) -> Unit = { _, _ -> },
+        permissions: SetupPermissions? = null,
+        restoration: StateRestorationTester? = null,
+        discover: suspend (Int, String) -> SktjfDiscoveryResult = { _, _ -> error("Unexpected distribution discovery") },
+        fetch: suspend (String, String) -> SktjfFetchResult = { _, _ -> error("Unexpected distribution fetch") },
+        test: (Fixture) -> Unit
+    ) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         val repository = SchedulerRepository(db, UiDesignPreferences(context))
@@ -53,20 +114,54 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         val store = ViewModelStore()
         lateinit var model: SchedulerViewModel
         compose.runOnIdle { model = SchedulerViewModel(repository); store.put("model", model) }
-        compose.setContent {
+        val content: @Composable () -> Unit = {
             AppTheme(uiDesignMode = designMode, darkTheme = false, dynamicColor = false) {
                 val state by model.uiState.collectAsState()
                 if (state.initialized && state.settings?.initialSetupCompleted == false) {
-                    InitialSetupScreen(model, state, onFinished = {}, noticePreferences = prefs)
+                    val screen: @Composable () -> Unit = {
+                        InitialSetupScreen(model, state, onFinished = {}, noticePreferences = prefs,
+                            discoverSktjf = discover, fetchSktjf = fetch)
+                    }
+                    if (permissions == null) screen() else {
+                        val activityContext = LocalContext.current
+                        val wrapped = remember(activityContext) { permissions.wrap(activityContext) }
+                        CompositionLocalProvider(LocalContext provides wrapped,
+                            LocalActivityResultRegistryOwner provides permissions) { screen() }
+                    }
                 } else if (state.initialized) Text("setup-finished")
             }
         }
+        if (restoration == null) compose.setContent(content) else restoration.setContent(content)
         try { test(Fixture(context, db, repository, prefs)) }
         finally { compose.runOnIdle { store.clear() }; db.close(); context.deleteSharedPreferences(prefsName) }
     }
 
     private fun waitForText(text: String) =
         compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+
+    private fun advance(context: Context, title: Int) {
+        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
+        waitForText(context.getString(title))
+        compose.waitForIdle()
+    }
+
+    private fun openConvenience(context: Context, nittc: Boolean = false) {
+        val choice = context.getString(if (nittc) R.string.setup_school_nittc else R.string.setup_school_other)
+        waitForText(choice)
+        compose.onNodeWithText(choice).performClick()
+        if (nittc) {
+            waitForText(context.getString(R.string.setup_affiliation_title))
+            compose.onNodeWithContentDescription(context.getString(R.string.nittc_class_group)).performClick()
+            compose.onNodeWithContentDescription("3").performClick()
+        } else {
+            waitForText(context.getString(R.string.setup_patterns_title))
+            advance(context, R.string.setup_regular_title)
+            advance(context, R.string.setup_exam_title)
+        }
+        advance(context, R.string.setup_convenient_features)
+    }
+
+    private fun convenienceSwitch(index: Int) = compose.onAllNodes(isToggleable())[index]
 
     @Test fun newInstallStartsWithSchoolChoice() = withFixture { fixture ->
         assertFalse(runBlocking { fixture.db.schedulerDao().getSettings() }!!.initialSetupCompleted)
@@ -85,14 +180,14 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         compose.onNodeWithText(text(R.string.setup_school_nittc)).performClick()
         compose.mainClock.autoAdvance = true
         waitForText(text(R.string.setup_affiliation_title))
-        compose.onNodeWithText(text(R.string.setup_progress).format(2, 3)).assertExists()
+        compose.onNodeWithText(fixture.context.getString(R.string.setup_progress, 2, 4)).assertExists()
         assertTrue(compose.onAllNodesWithText(text(R.string.setup_auto_fill_title)).fetchSemanticsNodes().isEmpty())
         // 戻って別の学校を選び直せる。学校を選んだだけでは完了にならない。
         compose.onNodeWithText(text(R.string.setup_back)).performClick()
         waitForText(text(R.string.setup_school_title))
         compose.onNodeWithText(text(R.string.setup_school_other)).performClick()
         waitForText(text(R.string.setup_patterns_title))
-        compose.onNodeWithText(text(R.string.setup_progress).format(2, 5)).assertExists()
+        compose.onNodeWithText(fixture.context.getString(R.string.setup_progress, 2, 6)).assertExists()
         assertFalse(runBlocking { fixture.db.schedulerDao().getSettings() }!!.initialSetupCompleted)
     }
 
@@ -129,7 +224,11 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         compose.onNode(hasContentDescription(text(R.string.nittc_class_group))).performClick()
         compose.waitForIdle()
         compose.onNode(hasContentDescription("3")).performClick()
-        assertHorizontalOnly(affiliation, text(R.string.setup_auto_fill_title), titleTop) {
+        val convenience = text(R.string.setup_convenient_features)
+        assertHorizontalOnly(affiliation, convenience, titleTop) {
+            compose.onNodeWithText(text(R.string.setup_next)).performClick()
+        }
+        assertHorizontalOnly(convenience, text(R.string.setup_auto_fill_title), titleTop) {
             compose.onNodeWithText(text(R.string.setup_next)).performClick()
         }
     }
@@ -173,8 +272,14 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         compose.waitForIdle()
         compose.onNode(hasContentDescription("3")).performClick()
         compose.onNodeWithText(context.getString(R.string.nittc_dd)).performClick()
-        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
-        waitForText(context.getString(R.string.setup_auto_fill_title))
+        advance(context, R.string.setup_convenient_features)
+        compose.onNodeWithText(context.getString(R.string.setup_progress, 3, 4)).assertExists()
+        repeat(3) { convenienceSwitch(it).assertIsOff() }
+        advance(context, R.string.setup_auto_fill_title)
+        compose.onNodeWithText(context.getString(R.string.setup_progress, 4, 4)).assertExists()
+        compose.onNodeWithText(context.getString(R.string.setup_back)).performClick()
+        waitForText(context.getString(R.string.setup_convenient_features))
+        advance(context, R.string.setup_auto_fill_title)
         // 「手動で入力する」を押すだけで開始し、配信時間割は適用しない。
         compose.onNodeWithText(context.getString(R.string.setup_manual_input)).performClick()
         waitForText("setup-finished")
@@ -182,6 +287,8 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         val settings = runBlocking { dao.getSettings() }!!
         assertTrue(settings.initialSetupCompleted)
         assertTrue(settings.enableSemesterTimetables && settings.enableAbTimetable && settings.enableExamTimetable)
+        assertTrue(settings.showCurrentTimeMarker && settings.showWeekdayOnDates)
+        assertFalse(settings.lessonStartNotificationEnabled || settings.syncLessonsToCalendar || settings.addTasksToCalendar)
         assertEquals(SchedulerUsageMode.NITTC.name, runBlocking { dao.getUsageMode() }?.mode)
         val term = currentSchoolTerm(settings)
         val profile = runBlocking { dao.getNittcProfilesOnce() }.single()
@@ -202,8 +309,13 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         waitForText(context.getString(R.string.setup_regular_title))
         compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
         waitForText(context.getString(R.string.setup_exam_title))
-        compose.onNodeWithText(context.getString(R.string.setup_next)).performClick()
-        waitForText(context.getString(R.string.setup_review_title))
+        advance(context, R.string.setup_convenient_features)
+        compose.onNodeWithText(context.getString(R.string.setup_progress, 5, 6)).assertExists()
+        advance(context, R.string.setup_review_title)
+        compose.onNodeWithText(context.getString(R.string.setup_progress, 6, 6)).assertExists()
+        compose.onNodeWithText(context.getString(R.string.setup_back)).performClick()
+        waitForText(context.getString(R.string.setup_convenient_features))
+        advance(context, R.string.setup_review_title)
         compose.onNodeWithText(context.getString(R.string.setup_start)).performClick()
         waitForText("setup-finished")
         val dao = fixture.db.schedulerDao()
@@ -213,6 +325,8 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
             assertFalse(settings.enableSemesterTimetables)
             assertFalse(settings.enableAbTimetable)
             assertFalse(settings.enableExamTimetable)
+            assertTrue(settings.showCurrentTimeMarker && settings.showWeekdayOnDates)
+            assertFalse(settings.lessonStartNotificationEnabled || settings.syncLessonsToCalendar || settings.addTasksToCalendar)
             assertEquals(SchedulerUsageMode.GENERIC.name, runBlocking { dao.getUsageMode() }?.mode)
         }
         check()
@@ -234,12 +348,230 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         waitForText(fixture.context.getString(R.string.setup_school_title))
         compose.onNodeWithText(fixture.context.getString(R.string.setup_school_nittc)).performClick()
         waitForText(fixture.context.getString(R.string.setup_affiliation_title))
-        compose.onNodeWithText(fixture.context.getString(R.string.setup_next)).performClick()
-        waitForText(fixture.context.getString(R.string.setup_auto_fill_title))
+        advance(fixture.context, R.string.setup_convenient_features)
+        advance(fixture.context, R.string.setup_auto_fill_title)
         compose.onNodeWithText(fixture.context.getString(R.string.setup_auto_fill_description)).assertExists()
         compose.onNodeWithText(fixture.context.getString(R.string.setup_auto_fill_yes)).assertExists()
         compose.onNodeWithText(fixture.context.getString(R.string.setup_manual_input)).assertExists()
         // 選択を挟まずに開始するため「この設定で始める」は出さない。
         assertTrue(compose.onAllNodesWithText(fixture.context.getString(R.string.setup_start)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test fun notificationDetailsAndCalendarSelectionsSurviveRestoration() {
+        assumeTrue(Build.VERSION.SDK_INT >= 33)
+        val permissions = SetupPermissions(grant = true)
+        val restoration = StateRestorationTester(compose)
+        withFixture(permissions = permissions, restoration = restoration) { fixture ->
+            val context = fixture.context
+            openConvenience(context)
+            assertTrue(permissions.requests.isEmpty())
+            val label = context.getString(R.string.label_lesson_start_notification)
+            compose.onNodeWithText(label).performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText(context.getString(R.string.setup_convenient_features))
+                    .fetchSemanticsNodes().isEmpty()
+            }
+            assertTrue(permissions.requests.isEmpty())
+            Espresso.pressBack()
+            waitForText(context.getString(R.string.setup_convenient_features))
+            convenienceSwitch(0).performClick().assertIsOn()
+            compose.onNodeWithText(context.getString(R.string.setup_progress, 5, 6)).assertExists()
+
+            compose.onNodeWithText(label).performClick()
+            val minutes = context.getString(R.string.label_lesson_start_notification_minutes)
+            waitForText(minutes)
+            if (designMode == UiDesignMode.MATERIAL_3_EXPRESSIVE) {
+                compose.onNodeWithText(minutes).performScrollTo().performClick()
+            }
+            compose.onNode(hasSetTextAction() and hasText("10")).performTextReplacement("17")
+            Espresso.closeSoftKeyboard()
+            if (designMode == UiDesignMode.MATERIAL_3_EXPRESSIVE) {
+                compose.onNodeWithText(context.getString(R.string.btn_save)).performClick()
+            }
+            restoration.emulateSavedInstanceStateRestore()
+            waitForText(minutes)
+            if (designMode == UiDesignMode.MATERIAL_3) {
+                compose.onNode(hasSetTextAction() and hasText("17")).assertExists()
+            } else {
+                compose.onNodeWithText(minutes).performScrollTo().performClick()
+                compose.onNode(hasSetTextAction()).assertTextContains("17")
+                compose.onNodeWithText(context.getString(R.string.btn_cancel)).performClick()
+            }
+            if (Build.VERSION.SDK_INT >= 36) {
+                changeLiveUpdateDisplay(context)
+            } else {
+                compose.onNodeWithText(context.getString(R.string.desc_lesson_start_live_updates_unavailable))
+                    .performScrollTo().assertExists()
+            }
+            Espresso.pressBack()
+            waitForText(context.getString(R.string.setup_convenient_features))
+            convenienceSwitch(0).assertIsOn()
+
+            convenienceSwitch(1).performScrollTo().performClick()
+            waitForText(context.getString(R.string.dialog_lesson_calendar_sync_title))
+            assertEquals(1, permissions.requests.size)
+            compose.onNodeWithText(context.getString(R.string.btn_enable_sync)).performClick()
+            convenienceSwitch(1).assertIsOn()
+            convenienceSwitch(2).performScrollTo().performClick().assertIsOn()
+            assertEquals(listOf(setOf(Manifest.permission.POST_NOTIFICATIONS),
+                setOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)), permissions.requests)
+            restoration.emulateSavedInstanceStateRestore()
+            waitForText(context.getString(R.string.setup_convenient_features))
+            repeat(3) { convenienceSwitch(it).assertIsOn() }
+
+            val before = runBlocking { fixture.db.schedulerDao().getSettings() }!!
+            assertFalse(before.initialSetupCompleted || before.lessonStartNotificationEnabled ||
+                before.syncLessonsToCalendar || before.addTasksToCalendar)
+            advance(context, R.string.setup_review_title)
+            compose.onNodeWithText(context.getString(R.string.setup_start)).performClick()
+            waitForText("setup-finished")
+            val saved = runBlocking { fixture.db.schedulerDao().getSettings() }!!
+            assertTrue(saved.lessonStartNotificationEnabled && saved.syncLessonsToCalendar && saved.addTasksToCalendar)
+            assertEquals(17, saved.lessonStartNotificationMinutesBefore)
+            if (Build.VERSION.SDK_INT >= 36) {
+                assertTrue(saved.lessonStartNotificationLiveUpdatesEnabled)
+                assertTrue(saved.lessonStartNotificationProgressCountsDown)
+                assertEquals(LessonStartNotificationChipMode.CHRONOMETER, saved.lessonStartNotificationChipMode)
+            }
+            assertEquals(before.termStart, saved.lessonCalendarSyncStart)
+            assertEquals(before.termEnd, saved.lessonCalendarSyncEnd)
+        }
+    }
+
+    private fun changeLiveUpdateDisplay(context: Context) {
+        fun select(label: Int) = compose.onNodeWithText(context.getString(label)).performScrollTo().performClick()
+        val switches = compose.onAllNodes(isToggleable())
+        assertEquals(2, switches.fetchSemanticsNodes().size)
+        val liveToggle = switches[1]
+        liveToggle.performScrollTo().performClick().assertIsOff()
+        liveToggle.performClick().assertIsOn()
+        if (designMode == UiDesignMode.MATERIAL_3_EXPRESSIVE) {
+            select(R.string.label_lesson_start_progress_direction)
+        } else {
+            select(R.string.label_lesson_start_live_update_display_details)
+        }
+        select(R.string.label_lesson_start_progress_decreasing)
+        if (designMode == UiDesignMode.MATERIAL_3_EXPRESSIVE) select(R.string.label_lesson_start_chip_mode)
+        select(R.string.label_lesson_start_chip_mode_chronometer)
+    }
+
+    @Test fun deniedPermissionsKeepFeaturesOffAndDoNotBlockCompletion() {
+        assumeTrue(Build.VERSION.SDK_INT >= 33)
+        val permissions = SetupPermissions(grant = false)
+        withFixture(permissions = permissions) { fixture ->
+            val context = fixture.context
+            openConvenience(context)
+            convenienceSwitch(0).performClick().assertIsOff()
+            waitForText(context.getString(R.string.warning_notifications_disabled))
+            convenienceSwitch(2).performScrollTo().performClick().assertIsOff()
+            waitForText(context.getString(R.string.msg_task_calendar_auto_disabled))
+            convenienceSwitch(1).performScrollTo().performClick()
+            compose.onNodeWithText(context.getString(R.string.btn_enable_sync)).performClick()
+            convenienceSwitch(1).assertIsOff()
+            assertEquals(2, permissions.requests.size)
+            advance(context, R.string.setup_review_title)
+            compose.onNodeWithText(context.getString(R.string.setup_start)).performClick()
+            waitForText("setup-finished")
+            val saved = runBlocking { fixture.db.schedulerDao().getSettings() }!!
+            assertFalse(saved.lessonStartNotificationEnabled || saved.syncLessonsToCalendar || saved.addTasksToCalendar)
+        }
+    }
+
+    @Test fun unpublishedScheduleKeepsConvenienceChoiceWhenStartingWithoutTimetable() {
+        schoolKeepsCalendarChoice(discover = { _, _ -> SktjfDiscoveryResult.NotPublished }) { context ->
+            waitForText(context.getString(R.string.sktjf_not_published))
+            compose.onNodeWithText(context.getString(R.string.setup_start_without_timetable)).performClick()
+        }
+    }
+
+    @Test fun offlineScheduleKeepsConvenienceChoiceWhenStartingWithoutTimetable() {
+        schoolKeepsCalendarChoice(discover = { _, _ -> SktjfDiscoveryResult.NetworkFailure }) { context ->
+            waitForText(context.getString(R.string.sktjf_network_error))
+            compose.onNodeWithText(context.getString(R.string.setup_start_without_timetable)).performClick()
+        }
+    }
+
+    @Test fun alreadyAppliedScheduleKeepsConvenienceChoice() {
+        schoolKeepsCalendarChoice(prepare = { _, db ->
+            val term = currentSchoolTerm(db.schedulerDao().getSettings())
+            db.schedulerDao().upsertSktjfSourceStates(listOf(SktjfSourceStateEntity(
+                term.academicYear, term.sktjfCode, "1-3", "${term.academicYear}.${term.sktjfCode}.0", "{}"
+            )))
+        }) { }
+    }
+
+    @Test fun retriedAutoFillAppliesTimetableAndKeepsConvenienceChoice() {
+        var attempt = 0
+        schoolKeepsCalendarChoice(
+            discover = { year, term ->
+                if (++attempt == 1) SktjfDiscoveryResult.NetworkFailure
+                else SktjfDiscoveryResult.Found("$year.$term.0")
+            },
+            fetch = { revision, classId ->
+                val year = revision.substringBefore('.').toInt()
+                val term = revision.split('.')[1]
+                val date = LocalDate.of(year, if (term == "S") 4 else 10, 8)
+                val source = SktjfReference("src", 1, null)
+                val document = SktjfDocument(year, term, date, date, classId, revision,
+                    listOf(SktjfSource("src", "test.pdf", "a".repeat(64), null)),
+                    listOf(SktjfPeriod(1, LocalTime.of(8, 40), LocalTime.of(10, 10))),
+                    listOf(SktjfSlot(1, 1, SktjfSlotState.PRESENT, false, listOf(source))),
+                    listOf(SktjfLesson("lesson-1", 1, 1, SktjfCycle.WEEKLY, "配信授業", listOf("先生"), emptyList(),
+                        SktjfConditions(emptySet(), emptySet()), SktjfLessonKind.NORMAL, null, listOf(source))),
+                    listOf(SktjfCalendarDay(date, SktjfDayType.A, null, null, null, listOf(source))))
+                SktjfFetchResult.Success(SktjfManifest(year, term, revision, Instant.EPOCH, emptyList()), document)
+            },
+            afterStarting = { context ->
+                waitForText(context.getString(R.string.sktjf_network_error))
+                compose.onNodeWithText(context.getString(R.string.setup_retry)).performClick()
+            },
+            afterFinishing = { fixture ->
+                assertEquals(2, attempt)
+                assertTrue(runBlocking { fixture.db.schedulerDao().getLessonsOnce() }.any { it.weeklySubject == "配信授業" })
+            }
+        )
+    }
+
+    private fun schoolKeepsCalendarChoice(
+        prepare: suspend (SchedulerRepository, AppDatabase) -> Unit = { _, _ -> },
+        discover: suspend (Int, String) -> SktjfDiscoveryResult = { _, _ -> error("Unexpected discovery") },
+        fetch: suspend (String, String) -> SktjfFetchResult = { _, _ -> error("Unexpected fetch") },
+        afterFinishing: (Fixture) -> Unit = {},
+        afterStarting: (Context) -> Unit
+    ) = withFixture(prepare, permissions = SetupPermissions(grant = true), discover = discover, fetch = fetch) { fixture ->
+        val context = fixture.context
+        openConvenience(context, nittc = true)
+        convenienceSwitch(2).performScrollTo().performClick().assertIsOn()
+        advance(context, R.string.setup_auto_fill_title)
+        compose.onNodeWithText(context.getString(R.string.setup_auto_fill_yes)).performClick()
+        afterStarting(context)
+        waitForText("setup-finished")
+        val saved = runBlocking { fixture.db.schedulerDao().getSettings() }!!
+        assertTrue(saved.initialSetupCompleted && saved.addTasksToCalendar)
+        assertFalse(saved.syncLessonsToCalendar)
+        afterFinishing(fixture)
+    }
+
+    @Test fun existingAndRestoredDisplayPreferencesArePreserved() = withFixture(prepare = { repository, db ->
+        val dao = db.schedulerDao()
+        dao.upsertSettings(dao.getSettings()!!.copy(initialSetupCompleted = true,
+            showCurrentTimeMarker = false, showWeekdayOnDates = false))
+        repository.initialize()
+    }) { fixture ->
+        runBlocking {
+            val dao = fixture.db.schedulerDao()
+            assertFalse(dao.getSettings()!!.showCurrentTimeMarker || dao.getSettings()!!.showWeekdayOnDates)
+            val backup = JSONObject(fixture.repository.exportAllData())
+            val settings = backup.getJSONObject("settings")
+            settings.put("showCurrentTimeMarker", true)
+            settings.put("showWeekdayOnDates", false)
+            fixture.repository.importAllData(backup.toString(), requireSettings = true)
+            assertTrue(dao.getSettings()!!.showCurrentTimeMarker)
+            assertFalse(dao.getSettings()!!.showWeekdayOnDates)
+            settings.remove("showCurrentTimeMarker")
+            settings.remove("showWeekdayOnDates")
+            fixture.repository.importAllData(backup.toString(), requireSettings = true)
+            assertFalse(dao.getSettings()!!.showCurrentTimeMarker || dao.getSettings()!!.showWeekdayOnDates)
+        }
     }
 }

@@ -5,6 +5,7 @@ import jp.linkserver.nittcsc.data.DayTypeEntity
 import jp.linkserver.nittcsc.data.HolidaySpecialLabel
 import jp.linkserver.nittcsc.data.LessonEntity
 import jp.linkserver.nittcsc.data.LessonMode
+import jp.linkserver.nittcsc.data.LessonStartNotificationChipMode
 import jp.linkserver.nittcsc.data.SettingsEntity
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +28,29 @@ class InitialSetupTest {
         val saved = InitialSetupDraft.tsuruoka().applyTo(settings, complete = false)
         assertFalse(saved.initialSetupCompleted)
         assertEquals(settings, saved)
+    }
+
+    @Test
+    fun convenienceChoicesAreAppliedOnlyAtCompletion() {
+        val range = settings.termStart.plusDays(10) to settings.termEnd.minusDays(10)
+        val convenience = SetupConvenienceDraft(lessonNotifications = true, notificationMinutes = 17,
+            liveUpdates = false, progressCountsDown = true, liveUpdateEarlyMinutes = 3,
+            chipMode = LessonStartNotificationChipMode.CHRONOMETER, lessonCalendarRange = range, taskCalendar = true)
+        val draft = InitialSetupDraft.tsuruoka().copy(convenience = convenience)
+        assertEquals(settings, draft.applyTo(settings, complete = false))
+        val saved = draft.applyTo(settings)
+        assertTrue(saved.initialSetupCompleted)
+        assertTrue(saved.lessonStartNotificationEnabled)
+        assertEquals(17, saved.lessonStartNotificationMinutesBefore)
+        assertFalse(saved.lessonStartNotificationLiveUpdatesEnabled)
+        assertTrue(saved.lessonStartNotificationProgressCountsDown)
+        assertEquals(3, saved.lessonStartNotificationLiveUpdateEarlyMinutes)
+        assertEquals(LessonStartNotificationChipMode.CHRONOMETER, saved.lessonStartNotificationChipMode)
+        assertTrue(saved.syncLessonsToCalendar)
+        assertEquals(range.first, saved.lessonCalendarSyncStart)
+        assertEquals(range.second, saved.lessonCalendarSyncEnd)
+        assertTrue(saved.addTasksToCalendar)
+        assertFalse(saved.showCurrentTimeMarker || saved.showWeekdayOnDates)
     }
 
     @Test

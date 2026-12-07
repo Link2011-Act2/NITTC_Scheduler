@@ -10,6 +10,7 @@ import jp.linkserver.nittcsc.logic.isClearlyRelatedSubjectRename
 import jp.linkserver.nittcsc.InternalFeatureFlags
 import jp.linkserver.nittcsc.logic.CLASS_SLOTS
 import jp.linkserver.nittcsc.logic.InitialSetupDraft
+import jp.linkserver.nittcsc.logic.SetupConvenienceDraft
 import jp.linkserver.nittcsc.logic.forTimetable
 import jp.linkserver.nittcsc.logic.ExportRange
 import jp.linkserver.nittcsc.logic.GeneratedLesson
@@ -487,11 +488,11 @@ class SchedulerRepository(
     }
 
     /** 利用モードが確定している場合だけ初期設定を完了にする。 */
-    internal suspend fun finishInitialSetup(): Boolean = db.withTransaction {
+    internal suspend fun finishInitialSetup(convenience: SetupConvenienceDraft): Boolean = db.withTransaction {
         val current = dao.getSettings() ?: return@withTransaction false
         if (current.initialSetupCompleted) return@withTransaction true
         if (dao.getUsageMode()?.mode == null) return@withTransaction false
-        dao.upsertSettings(current.copy(initialSetupCompleted = true))
+        dao.upsertSettings(convenience.applyTo(current).copy(initialSetupCompleted = true))
         true
     }
 
@@ -1330,6 +1331,8 @@ class SchedulerRepository(
             termEnd = LocalDate.of(fiscalStartYear + 1, Month.MARCH, 31),
             activeAcademicYear = fiscalStartYear,
             initialSetupCompleted = !InternalFeatureFlags.INITIAL_SETUP,
+            showCurrentTimeMarker = true,
+            showWeekdayOnDates = true,
             arrivalHour = 8,
             arrivalMinute = 30
         )

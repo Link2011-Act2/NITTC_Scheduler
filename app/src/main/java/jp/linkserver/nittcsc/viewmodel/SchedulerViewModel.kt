@@ -46,6 +46,7 @@ import jp.linkserver.nittcsc.data.TaskEntity
 import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.logic.ExportRange
 import jp.linkserver.nittcsc.logic.InitialSetupDraft
+import jp.linkserver.nittcsc.logic.SetupConvenienceDraft
 import jp.linkserver.nittcsc.logic.forTimetable
 import jp.linkserver.nittcsc.logic.GeneratedLesson
 import jp.linkserver.nittcsc.logic.JapaneseHolidayCalculator
@@ -1139,8 +1140,8 @@ class SchedulerViewModel(
     internal suspend fun saveInitialNittcSetup(profile: NittcProfileEntity): Boolean =
         kotlinx.coroutines.withContext(Dispatchers.IO) { repository.saveInitialNittcSetup(profile) }
 
-    internal suspend fun finishInitialSetup(): Boolean =
-        kotlinx.coroutines.withContext(Dispatchers.IO) { repository.finishInitialSetup() }
+    internal suspend fun finishInitialSetup(convenience: SetupConvenienceDraft): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { repository.finishInitialSetup(convenience) }
 
     suspend fun restoreInitialSetup(json: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         repository.importAllData(json, requireSettings = true)

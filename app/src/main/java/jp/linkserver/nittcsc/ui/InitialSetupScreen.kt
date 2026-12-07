@@ -41,6 +41,7 @@ import jp.linkserver.nittcsc.logic.NittcCourse
 import jp.linkserver.nittcsc.logic.PeriodLabelStyle
 import jp.linkserver.nittcsc.logic.SchoolTermRef
 import jp.linkserver.nittcsc.logic.SetupExamChoice
+import jp.linkserver.nittcsc.logic.SetupConvenienceDraft
 import jp.linkserver.nittcsc.logic.SetupTimeDraft
 import jp.linkserver.nittcsc.logic.forExamTimetable
 import jp.linkserver.nittcsc.logic.schoolTermForDate
@@ -94,12 +95,15 @@ private val AffiliationSaver = listSaver<NittcAffiliationSelection, Int>(
 )
 
 /** 初期設定の画面。学校の選択によって鶴岡高専モードと汎用モードの手順に分かれる。 */
-internal enum class SetupStep(val nittc: Boolean?, val position: Int) {
-    SCHOOL(null, 1),
-    AFFILIATION(true, 2), AUTO_FILL(true, 3),
-    PATTERNS(false, 2), REGULAR(false, 3), EXAM(false, 4), REVIEW(false, 5);
+internal enum class SetupStep {
+    SCHOOL, AFFILIATION, AUTO_FILL, PATTERNS, REGULAR, EXAM, CONVENIENCE, REVIEW;
 
-    fun total(school: SchedulerUsageMode?) = if (school == SchedulerUsageMode.GENERIC) 5 else 3
+    companion object {
+        private val nittc = listOf(SCHOOL, AFFILIATION, CONVENIENCE, AUTO_FILL)
+        private val generic = listOf(SCHOOL, PATTERNS, REGULAR, EXAM, CONVENIENCE, REVIEW)
+
+        fun stepsFor(school: SchedulerUsageMode?) = if (school == SchedulerUsageMode.GENERIC) generic else nittc
+    }
 }
 
 /** 配信時間割の自動入力の進行状況。画面回転では保持しない一時状態。 */
@@ -120,7 +124,10 @@ internal fun InitialSetupScreen(
     viewModel: SchedulerViewModel,
     state: SchedulerUiState,
     onFinished: () -> Unit,
-    noticePreferences: android.content.SharedPreferences? = null
+    noticePreferences: android.content.SharedPreferences? = null,
+    onNotificationPermissionRequested: () -> Unit = {},
+    discoverSktjf: suspend (Int, String) -> SktjfDiscoveryResult = viewModel::discoverSktjf,
+    fetchSktjf: suspend (String, String) -> SktjfFetchResult = viewModel::fetchSktjf
 ) {
     val context = LocalContext.current
     val prefs = remember(context, noticePreferences) {
@@ -142,6 +149,9 @@ internal fun InitialSetupScreen(
     var dd by rememberSaveable { mutableStateOf(savedProfile?.isDd ?: false) }
     var international by rememberSaveable { mutableStateOf(savedProfile?.isInternational ?: false) }
     var draft by rememberSaveable(stateSaver = SetupDraftSaver) { mutableStateOf(InitialSetupDraft()) }
+    var convenience by rememberSaveable(stateSaver = SetupConvenienceSaver) { mutableStateOf(SetupConvenienceDraft()) }
+    var notificationMinutesText by rememberSaveable { mutableStateOf(convenience.notificationMinutes.toString()) }
+    var showNotificationDetails by rememberSaveable { mutableStateOf(false) }
     var editingReview by rememberSaveable { mutableStateOf(false) }
     var phase by remember { mutableStateOf<AutoFillPhase>(AutoFillPhase.Idle) }
     var applied by remember { mutableStateOf(false) }
@@ -149,7 +159,13 @@ internal fun InitialSetupScreen(
     var error by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
     val latestProfiles by rememberUpdatedState(state.nittcProfiles)
-    val working = busy || phase is AutoFillPhase.Working || phase is AutoFillPhase.Importing
+    val convenienceActions = rememberSetupConvenienceActions(convenience, state, today, onNotificationPermissionRequested) { update ->
+        convenience = update(convenience)
+    }
+    val working = busy || phase is AutoFillPhase.Working || phase is AutoFillPhase.Importing ||
+        convenienceActions.requestPending
+    val steps = SetupStep.stepsFor(school)
+    fun position(page: SetupStep): Int = steps.indexOf(page) + 1
     // M3Eの各ページの保存状態。表示中以外のページは戻ってきたときに先頭から始めるため、保存しない。
     val pageStates = rememberSaveableStateHolder()
     LaunchedEffect(step) {
@@ -163,7 +179,14 @@ internal fun InitialSetupScreen(
     }
 
     suspend fun finish() {
-        if (!viewModel.finishInitialSetup()) { phase = AutoFillPhase.Idle; error = R.string.setup_save_failed; return }
+        val finished = try {
+            viewModel.finishInitialSetup(convenience)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (!finished) { phase = AutoFillPhase.Idle; error = R.string.setup_save_failed; return }
         if (applied) withContext(Dispatchers.IO) {
             try {
                 jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(context)
@@ -189,10 +212,10 @@ internal fun InitialSetupScreen(
                 if (state.sktjfSourceStates.any { it.academicYear == target.academicYear &&
                         it.term == target.sktjfCode && it.classId == selected.classId }) { applied = true; finish(); return@launch }
                 phase = AutoFillPhase.Working(R.string.sktjf_progress_search)
-                val message = when (val found = viewModel.discoverSktjf(target.academicYear, target.sktjfCode)) {
+                val message = when (val found = discoverSktjf(target.academicYear, target.sktjfCode)) {
                     is SktjfDiscoveryResult.Found -> {
                         phase = AutoFillPhase.Working(R.string.sktjf_progress_download)
-                        when (val fetched = viewModel.fetchSktjf(found.revision, selected.classId)) {
+                        when (val fetched = fetchSktjf(found.revision, selected.classId)) {
                             is SktjfFetchResult.Success -> {
                                 // 取り込み処理は保存済みの所属を参照するため、画面の状態へ反映されるまで待つ。
                                 withTimeoutOrNull(5_000) {
@@ -224,15 +247,16 @@ internal fun InitialSetupScreen(
     fun chooseSchool(mode: SchedulerUsageMode) {
         if (working || step != SetupStep.SCHOOL) return
         school = mode
-        step = if (mode == SchedulerUsageMode.NITTC) SetupStep.AFFILIATION else SetupStep.PATTERNS
+        step = SetupStep.stepsFor(mode)[1]
     }
 
     fun back() {
         when {
             editingReview -> { step = SetupStep.REVIEW; editingReview = false }
-            step == SetupStep.AFFILIATION || step == SetupStep.PATTERNS -> step = SetupStep.SCHOOL
-            step == SetupStep.AUTO_FILL -> { phase = AutoFillPhase.Idle; step = SetupStep.AFFILIATION }
-            step.nittc == false -> step = SetupStep.entries[step.ordinal - 1]
+            step != SetupStep.SCHOOL -> {
+                if (step == SetupStep.AUTO_FILL) phase = AutoFillPhase.Idle
+                step = steps[position(step) - 2]
+            }
         }
     }
     BackHandler(enabled = working || step != SetupStep.SCHOOL) { if (!working) back() }
@@ -318,13 +342,13 @@ internal fun InitialSetupScreen(
                         step == SetupStep.REVIEW -> scope.launch {
                             busy = true
                             error = null
-                            try { viewModel.completeInitialSetup(draft); onFinished() }
+                            try { viewModel.completeInitialSetup(draft.copy(convenience = convenience)); onFinished() }
                             catch (e: CancellationException) { throw e }
                             catch (_: Exception) { error = R.string.setup_save_failed }
                             finally { busy = false }
                         }
                         editingReview -> { step = SetupStep.REVIEW; editingReview = false }
-                        else -> step = SetupStep.entries[step.ordinal + 1]
+                        else -> step = steps[position(step)]
                     }
                 }) {
                     Text(stringResource(if (last) R.string.setup_start else R.string.setup_next))
@@ -343,7 +367,7 @@ internal fun InitialSetupScreen(
         Column(Modifier.fillMaxSize().verticalScroll(pageScroll).padding(bottom = bottomBarHeight)
             .then(if (expressive) Modifier.padding(horizontal = 20.dp, vertical = 18.dp) else Modifier.padding(20.dp)),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(stringResource(R.string.setup_progress, current.position, current.total(school)),
+            Text(stringResource(R.string.setup_progress, position(current), steps.size),
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             Text(stringResource(when (current) {
                 SetupStep.SCHOOL -> R.string.setup_school_title
@@ -352,6 +376,7 @@ internal fun InitialSetupScreen(
                 SetupStep.PATTERNS -> R.string.setup_patterns_title
                 SetupStep.REGULAR -> R.string.setup_regular_title
                 SetupStep.EXAM -> R.string.setup_exam_title
+                SetupStep.CONVENIENCE -> R.string.setup_convenient_features
                 SetupStep.REVIEW -> R.string.setup_review_title
             }), style = MaterialTheme.typography.headlineSmall)
             when (current) {
@@ -434,6 +459,9 @@ internal fun InitialSetupScreen(
                         }
                     } else Text(stringResource(R.string.setup_exam_later_description))
                 }
+                SetupStep.CONVENIENCE -> SetupConvenientFeatures(convenience, convenienceActions) {
+                    showNotificationDetails = true
+                }
                 SetupStep.REVIEW -> {
                     Text(stringResource(R.string.setup_review_description))
                     SetupReviewCard(stringResource(R.string.setup_patterns_heading), onEdit = {
@@ -453,8 +481,18 @@ internal fun InitialSetupScreen(
                         } else Text(stringResource(if (draft.examChoice == SetupExamChoice.SAME)
                             R.string.setup_exam_same else R.string.setup_exam_later))
                     }
+                    SetupReviewCard(stringResource(R.string.setup_convenient_features), onEdit = {
+                        editingReview = true; step = SetupStep.CONVENIENCE
+                    }) {
+                        val selected = buildList {
+                            if (convenience.lessonNotifications) add(R.string.label_lesson_start_notification)
+                            if (convenience.lessonCalendarRange != null) add(R.string.label_sync_lessons_to_calendar)
+                            if (convenience.taskCalendar) add(R.string.label_add_tasks_to_calendar)
+                        }
+                        if (selected.isEmpty()) Text(stringResource(R.string.setup_convenient_features_none))
+                        else selected.forEach { Text(stringResource(it)) }
+                    }
                     if (draft.ab) Text(stringResource(R.string.setup_ab_next), style = MaterialTheme.typography.bodySmall)
-                    Text(stringResource(R.string.setup_notifications_later), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -464,55 +502,88 @@ internal fun InitialSetupScreen(
         Surface(color = color, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
             .onSizeChanged { bottomBarHeightPx = it.height }) { bottomBar() }
     }
-    if (expressive) {
-        // 設定画面と同じPyriteの画面構成と遷移を使う。
-        PyriteScreenScaffold(stringResource(R.string.setup_title),
-            Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse)) { padding ->
-            Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
-                PyriteScreenTransition(
-                    targetState = step,
-                    direction = { initial, target ->
-                        if (target.position >= initial.position) PyriteNavigationDirection.Forward
-                        else PyriteNavigationDirection.Backward
-                    },
-                    contentKey = { it.name },
-                    stateHolder = pageStates
-                ) { current -> AdaptiveContentPane { page(current) } }
-                overlaidBottomBar(MaterialTheme.colorScheme.surface)
+    val setupBody: @Composable () -> Unit = {
+        if (expressive) {
+            // 設定画面と同じPyriteの画面構成と遷移を使う。
+            PyriteScreenScaffold(stringResource(R.string.setup_title),
+                Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse)) { padding ->
+                Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+                    PyriteScreenTransition(
+                        targetState = step,
+                        direction = { initial, target ->
+                            if (position(target) >= position(initial)) PyriteNavigationDirection.Forward
+                            else PyriteNavigationDirection.Backward
+                        },
+                        contentKey = { it.name },
+                        stateHolder = pageStates
+                    ) { current -> AdaptiveContentPane { page(current) } }
+                    overlaidBottomBar(MaterialTheme.colorScheme.surface)
+                }
             }
-        }
-    } else {
-        Scaffold(
-            modifier = Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse),
-            topBar = { TopAppBar(title = { Text(stringResource(R.string.setup_title)) }) }
-        ) { padding ->
-            val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
-            val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-            // 下端の余白は重ねた操作ボタンが受け持つ。上と左右はこれまでどおりScaffoldの余白を使う。
-            val direction = LocalLayoutDirection.current
-            Box(Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(direction),
-                top = padding.calculateTopPadding(), end = padding.calculateEndPadding(direction))) {
-                AnimatedContent(
-                    targetState = step,
-                    transitionSpec = {
-                        val forward = targetState.position >= initialState.position
-                        (slideInHorizontally(spatial) { if (forward) it / 4 else -it / 4 } + fadeIn(effects)) togetherWith
-                            (slideOutHorizontally(spatial) { if (forward) -it / 4 else it / 4 } + fadeOut(effects))
-                    },
-                    label = "initial-setup-step",
-                    modifier = Modifier.fillMaxSize()
-                ) { current -> page(current) }
-                overlaidBottomBar(MaterialTheme.colorScheme.background)
+        } else {
+            Scaffold(
+                modifier = Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse),
+                topBar = { TopAppBar(title = { Text(stringResource(R.string.setup_title)) }) }
+            ) { padding ->
+                val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
+                val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+                // 下端の余白は重ねた操作ボタンが受け持つ。上と左右はこれまでどおりScaffoldの余白を使う。
+                val direction = LocalLayoutDirection.current
+                Box(Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(direction),
+                    top = padding.calculateTopPadding(), end = padding.calculateEndPadding(direction))) {
+                    AnimatedContent(
+                        targetState = step,
+                        transitionSpec = {
+                            val forward = position(targetState) >= position(initialState)
+                            (slideInHorizontally(spatial) { if (forward) it / 4 else -it / 4 } + fadeIn(effects)) togetherWith
+                                (slideOutHorizontally(spatial) { if (forward) -it / 4 else it / 4 } + fadeOut(effects))
+                        },
+                        label = "initial-setup-step",
+                        modifier = Modifier.fillMaxSize()
+                    ) { current -> page(current) }
+                    overlaidBottomBar(MaterialTheme.colorScheme.background)
+                }
             }
         }
     }
+    val notificationDetails: @Composable (() -> Unit) -> Unit = { close ->
+        LessonStartNotificationSettingsScreen(onBack = close) {
+            LessonStartNotificationDetails(
+                settings = state.settings?.let(convenience::applyTo),
+                minutesBefore = notificationMinutesText,
+                onToggleEnabled = convenienceActions.toggleNotifications,
+                onToggleLiveUpdates = { convenience = convenience.copy(liveUpdates = it) },
+                onToggleProgressCountsDown = { convenience = convenience.copy(progressCountsDown = it) },
+                onUpdateLiveUpdateEarlyMinutes = { convenience = convenience.copy(liveUpdateEarlyMinutes = it) },
+                onUpdateChipMode = { convenience = convenience.copy(chipMode = it) },
+                onMinutesBeforeChange = { text ->
+                    notificationMinutesText = text
+                    text.toIntOrNull()?.coerceIn(0, 360)?.let { minutes ->
+                        convenience = convenience.copy(notificationMinutes = minutes)
+                    }
+                },
+                allowExclusions = false
+            )
+        }
+    }
+    if (expressive) {
+        val destination = if (showNotificationDetails) SettingsDestination.LESSON_NOTIFICATIONS else SettingsDestination.OVERVIEW
+        SettingsNavigationHost(destination, onNavigate = { showNotificationDetails = it == SettingsDestination.LESSON_NOTIFICATIONS }) {
+            screen, navigate ->
+            if (screen == SettingsDestination.LESSON_NOTIFICATIONS) {
+                notificationDetails { navigate(SettingsDestination.OVERVIEW) }
+            } else setupBody()
+        }
+    } else if (showNotificationDetails) {
+        notificationDetails { showNotificationDetails = false }
+    } else setupBody()
     (phase as? AutoFillPhase.Importing)?.let { importing ->
         val fetched = importing.result
         // 既存の履修選択・競合確認・適用処理をそのまま使う。新規環境で競合がなければ確認なしで適用される。
         SktjfImportDialog(
             mode = state.usageMode, profiles = state.nittcProfiles,
             defaultYear = target.academicYear, defaultTerm = target.sktjfCode,
-            discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf, listTerms = viewModel::listSktjfTerms,
+            discover = discoverSktjf, fetch = fetchSktjf, listTerms = viewModel::listSktjfTerms,
             preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
             onApplied = { applied = true },
             onDismiss = {

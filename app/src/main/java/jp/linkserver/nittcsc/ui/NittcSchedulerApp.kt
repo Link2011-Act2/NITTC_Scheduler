@@ -396,6 +396,7 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
     val state = rememberDisplayedUiState(realState)
     val simulation = NittcYearSimulationSession.activeState
     var startOnTimetable by rememberSaveable { mutableStateOf(false) }
+    var notificationPermissionRequestedInSetup by rememberSaveable { mutableStateOf(false) }
     var showInitialSktjfImport by rememberSaveable { mutableStateOf(false) }
     var skipAutomaticUntilResume by remember { mutableStateOf(false) }
     var unsetDialogTerm by remember { mutableStateOf<SchoolTermRef?>(null) }
@@ -424,10 +425,13 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
     }
     // 新規利用者は学校の選択から始まる初期設定だけを表示し、所属ダイアログや自動更新を重ねない。
     if (InternalFeatureFlags.INITIAL_SETUP && state.settings?.initialSetupCompleted == false) {
-        InitialSetupScreen(viewModel, state, onFinished = {
-            startOnTimetable = true
-            skipAutomaticUntilResume = true
-        })
+        InitialSetupScreen(viewModel, state,
+            onFinished = {
+                startOnTimetable = true
+                skipAutomaticUntilResume = true
+            },
+            onNotificationPermissionRequested = { notificationPermissionRequestedInSetup = true }
+        )
         return
     }
     val noticePrefs = rememberSktjfNoticePreferences()
@@ -479,7 +483,11 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
     ) {
         var manualAffiliationYear by rememberSaveable(NittcYearSimulationSession.runId) { mutableStateOf<Int?>(null) }
         NittcYearSimulationFrame(simulation, realState.nittcProfiles) {
-            NittcSchedulerContent(viewModel, startOnTimetable, openTransferRequest, affiliationActions) { manualAffiliationYear = it }
+            NittcSchedulerContent(viewModel, startOnTimetable, openTransferRequest, affiliationActions,
+                consumeSetupNotificationRequest = {
+                    notificationPermissionRequestedInSetup.also { notificationPermissionRequestedInSetup = false }
+                }
+            ) { manualAffiliationYear = it }
         }
         if (simulation == null && showInitialSktjfImport && realState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
             mode = realState.usageMode, profiles = realState.nittcProfiles,
@@ -573,7 +581,8 @@ private val LocalTimetableUnset = staticCompositionLocalOf { TimetableUnsetDispl
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetable: Boolean, openTransferRequest: Long,
-    affiliationActions: NittcAffiliationActions, onConfigureAffiliation: (Int) -> Unit) {
+    affiliationActions: NittcAffiliationActions, consumeSetupNotificationRequest: () -> Boolean,
+    onConfigureAffiliation: (Int) -> Unit) {
     val rawUiState by viewModel.uiState.collectAsState()
     val uiState = rememberDisplayedUiState(rawUiState)
     val simulatingYear = NittcYearSimulationSession.activeState != null
@@ -1093,11 +1102,13 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
             rawUiState.longBreaks
         )
     }
-    LaunchedEffect(rawUiState.initialized, simulatingYear, calendarSettings?.syncLessonsToCalendar, exportChanges) {
-        val settings = calendarSettings ?: return@LaunchedEffect
-        if (!rawUiState.initialized || simulatingYear || !hasCalendarPermission(context)) return@LaunchedEffect
-        kotlinx.coroutines.delay(500)
-
+    val refreshLessonCalendarPermission = rememberLessonCalendarSync(
+        ready = rawUiState.initialized && !simulatingYear && calendarSettings != null,
+        syncEnabled = calendarSettings?.syncLessonsToCalendar == true,
+        exportChanges = exportChanges,
+        readPermission = { hasCalendarPermission(context) }
+    ) {
+        val settings = calendarSettings ?: return@rememberLessonCalendarSync
         if (settings.syncLessonsToCalendar) {
             val start = settings.lessonCalendarSyncStart ?: settings.termStart
             val end = settings.lessonCalendarSyncEnd ?: settings.termEnd
@@ -1108,7 +1119,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     throw cancelled
                 } catch (_: Exception) {
                     snackbarHostState.showSnackbar(resources.getString(R.string.msg_calendar_sync_failed))
-                    return@LaunchedEffect
+                    return@rememberLessonCalendarSync
                 }
                 val result = withContext(Dispatchers.IO) {
                     CalendarExporter(context).sync(lessons)
@@ -1161,6 +1172,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     val needsNotifications = uiState.settings?.lessonStartNotificationEnabled == true ||
         uiState.tasks.isNotEmpty() || uiState.plans.isNotEmpty()
     LaunchedEffect(needsNotifications) {
+        if (consumeSetupNotificationRequest()) return@LaunchedEffect
         if (!needsNotifications) return@LaunchedEffect
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             if (context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -1257,6 +1269,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     val calendarPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
+        refreshLessonCalendarPermission()
         val granted = result[Manifest.permission.READ_CALENDAR] == true &&
             result[Manifest.permission.WRITE_CALENDAR] == true
 
@@ -8408,7 +8421,7 @@ private suspend fun refreshAfterSktjfApply(context: Context) {
     }
 }
 
-private fun hasCalendarPermission(context: Context): Boolean {
+internal fun hasCalendarPermission(context: Context): Boolean {
     val read = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR)
     val write = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR)
     return read == PackageManager.PERMISSION_GRANTED && write == PackageManager.PERMISSION_GRANTED

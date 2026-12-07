@@ -71,7 +71,8 @@ internal fun LessonStartNotificationSettingsContent(
     onUpdateChipMode: (LessonStartNotificationChipMode) -> Unit,
     onMinutesBeforeChange: (String) -> Unit,
     onAddExclusion: (String, String?, Boolean) -> Unit,
-    onDeleteExclusion: (LessonNotificationExclusionEntity) -> Unit
+    onDeleteExclusion: (LessonNotificationExclusionEntity) -> Unit,
+    allowExclusions: Boolean = true
 ) {
     var showExclusionEditor by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(28.dp)) {
@@ -164,13 +165,15 @@ internal fun LessonStartNotificationSettingsContent(
                     }
                 }
             }
-            FilledTonalButton(onClick = { showExclusionEditor = true }, enabled = enabled) {
-                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
-                Text(stringResource(R.string.lesson_notification_add_exclusion))
+            if (allowExclusions) {
+                FilledTonalButton(onClick = { showExclusionEditor = true }, enabled = enabled) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                    Text(stringResource(R.string.lesson_notification_add_exclusion))
+                }
             }
         }
     }
-    if (enabled && showExclusionEditor) {
+    if (allowExclusions && enabled && showExclusionEditor) {
         LessonNotificationExclusionDialog(subjectSuggestions, subjectTeacherCandidates,
             onDismiss = { showExclusionEditor = false }, onAdd = onAddExclusion)
     }

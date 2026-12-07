@@ -4,7 +4,9 @@ import jp.linkserver.nittcsc.data.DayType
 import jp.linkserver.nittcsc.data.DayTypeEntity
 import jp.linkserver.nittcsc.data.LessonEntity
 import jp.linkserver.nittcsc.data.LessonMode
+import jp.linkserver.nittcsc.data.LessonStartNotificationChipMode
 import jp.linkserver.nittcsc.data.SettingsEntity
+import java.time.LocalDate
 
 /** 入力途中は文字列のまま保持し、不正な値を黙って補正しない。 */
 data class SetupTimeDraft(
@@ -46,6 +48,30 @@ data class SetupTimeValues(
 
 enum class SetupExamChoice { SEPARATE, SAME, LATER }
 
+data class SetupConvenienceDraft(
+    val lessonNotifications: Boolean = false,
+    val notificationMinutes: Int = 10,
+    val liveUpdates: Boolean = true,
+    val progressCountsDown: Boolean = false,
+    val liveUpdateEarlyMinutes: Int = 0,
+    val chipMode: LessonStartNotificationChipMode = LessonStartNotificationChipMode.MINUTE_TEXT,
+    val lessonCalendarRange: Pair<LocalDate, LocalDate>? = null,
+    val taskCalendar: Boolean = false
+) {
+    fun applyTo(settings: SettingsEntity): SettingsEntity = settings.copy(
+        lessonStartNotificationEnabled = lessonNotifications,
+        lessonStartNotificationMinutesBefore = notificationMinutes,
+        lessonStartNotificationLiveUpdatesEnabled = liveUpdates,
+        lessonStartNotificationProgressCountsDown = progressCountsDown,
+        lessonStartNotificationLiveUpdateEarlyMinutes = liveUpdateEarlyMinutes,
+        lessonStartNotificationChipMode = chipMode,
+        syncLessonsToCalendar = lessonCalendarRange != null,
+        lessonCalendarSyncStart = lessonCalendarRange?.first,
+        lessonCalendarSyncEnd = lessonCalendarRange?.second,
+        addTasksToCalendar = taskCalendar
+    )
+}
+
 data class InitialSetupDraft(
     val semester: Boolean = false,
     val ab: Boolean = false,
@@ -53,13 +79,15 @@ data class InitialSetupDraft(
     val exam: SetupTimeDraft = SetupTimeDraft("4", "08:50", "50", "20", "50", "3"),
     val examChoice: SetupExamChoice = SetupExamChoice.LATER,
     val labelStyle: PeriodLabelStyle = PeriodLabelStyle.KOMA,
-    val tsuruokaPreset: Boolean = false
+    val tsuruokaPreset: Boolean = false,
+    val convenience: SetupConvenienceDraft = SetupConvenienceDraft()
 ) {
     /** [complete] がfalseなら、配信の適用などが終わるまで初期設定を未完了のまま保つ。 */
     fun applyTo(settings: SettingsEntity, complete: Boolean = true): SettingsEntity {
         val time = requireNotNull(regular.values())
         val testTime = if (examChoice == SetupExamChoice.SEPARATE) requireNotNull(exam.values()) else time
-        return settings.copy(
+        val base = if (complete) convenience.applyTo(settings) else settings
+        return base.copy(
             initialSetupCompleted = complete,
             enableSemesterTimetables = semester, enableAbTimetable = ab,
             enableExamTimetable = examChoice == SetupExamChoice.SEPARATE,

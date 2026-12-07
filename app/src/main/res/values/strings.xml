@@ -712,7 +712,9 @@
     <string name="setup_ab_on">A/B：使用する</string>
     <string name="setup_ab_off">A/B：使用しない</string>
     <string name="setup_ab_next">授業を入力したら、A/B表で日付ごとのA/Bを設定してください。A/Bは自動では交互になりません。</string>
-    <string name="setup_notifications_later">授業前の通知やカレンダー連携は、設定画面から使い始められます。</string>
+    <string name="setup_convenient_features">便利な機能</string>
+    <string name="setup_convenient_features_description">使いたい機能を選べます。あとから設定で変更できます。</string>
+    <string name="setup_convenient_features_none">有効にした機能はありません</string>
     <string name="setup_school_title">利用する学校を選んでください</string>
     <string name="setup_school_nittc">鶴岡高専</string>
     <string name="setup_school_other">それ以外</string>
