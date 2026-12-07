@@ -44,6 +44,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -139,6 +140,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -258,6 +260,7 @@ import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import jp.linkserver.nittcsc.sync.NearbyPhase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -4895,11 +4898,6 @@ private fun LessonSearchScreen(
     onBack: () -> Unit
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    var effectiveQuery by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(query) {
-        kotlinx.coroutines.delay(180)
-        effectiveQuery = query
-    }
     val today = LocalDate.now()
     val configuredStart = state.settings?.termStart ?: today
     val configuredEnd = state.settings?.termEnd ?: today.plusMonths(6)
@@ -4939,57 +4937,29 @@ private fun LessonSearchScreen(
             selectedSearchDateEpochDay = selectedSearchDate.toEpochDay()
         }
     }
-    val results = remember(
-        effectiveQuery,
-        state.settings,
-        state.lessons,
-        state.dayTypeMap,
-        state.dayTypeEntities,
-        state.changedLessons,
-        state.cancelledLessons,
-        classSlots
+    val results by produceState(
+        emptyList<LessonSearchResult>(), query, searchStart, searchEnd,
+        state.settings, state.lessons, state.dayTypeMap, state.dayTypeEntities,
+        state.changedLessons, state.cancelledLessons, state.sktjfTimedSchedule, state.sktjfElectiveSchedule, classSlots
     ) {
-        val tokens = tokenizeSearchQuery(effectiveQuery)
-
-        if (tokens.isEmpty()) {
-            emptyList()
-        } else {
-            val matches = mutableListOf<LessonSearchResult>()
-            var date = searchStart
-            var scannedDays = 0
-
-            while (
-                !date.isAfter(searchEnd) &&
-                scannedDays < 730
-            ) {
-                classSlots.forEach { slot ->
-                    if (isLessonCancelled(date, slot.index)) return@forEach
-                    val lesson = resolveLesson(date, slot.index) ?: return@forEach
-                    if (lesson.subject.isBlank()) return@forEach
-
-                    val searchableText = normalizeSearchText(
-                        listOf(
-                            lesson.subject,
-                            lesson.teacher,
-                            lesson.location.orEmpty(),
-                            japaneseDayOfWeekSearchText(date.dayOfWeek),
-                            slot.label,
-                            date.toString()
-                        ).joinToString(" ")
-                    )
-                    if (tokens.all(searchableText::contains)) {
-                        matches += LessonSearchResult(
-                            date = date,
-                            slot = slot,
-                            lesson = lesson,
-                            isChanged = changedLessonForDate(date, slot.index) != null
-                        )
+        delay(180)
+        val tokens = tokenizeSearchQuery(query)
+        value = if (tokens.isEmpty()) emptyList() else withContext(Dispatchers.Default) {
+            buildList {
+                var date = searchStart
+                var scannedDays = 0
+                while (!date.isAfter(searchEnd) && scannedDays < 730) {
+                    ensureActive()
+                    for (slot in classSlots) {
+                        if (isLessonCancelled(date, slot.index)) continue
+                        val lesson = resolveLesson(date, slot.index) ?: continue
+                        if (lesson.subject.isBlank() || !lessonMatchesSearchQuery(tokens, date, slot, lesson)) continue
+                        add(LessonSearchResult(date, slot, lesson, changedLessonForDate(date, slot.index) != null))
                     }
+                    date = date.plusDays(1)
+                    scannedDays++
                 }
-                date = date.plusDays(1)
-                scannedDays++
             }
-            matches
         }
     }
     val resultsByDate = remember(results) { results.groupBy { it.date } }
@@ -5823,9 +5793,11 @@ private fun lessonMatchesSearchQuery(
     slot: ClassSlot,
     lesson: ResolvedLesson
 ): Boolean {
-    val tokens = tokenizeSearchQuery(query)
-    if (tokens.isEmpty()) return false
+    return lessonMatchesSearchQuery(tokenizeSearchQuery(query), date, slot, lesson)
+}
 
+private fun lessonMatchesSearchQuery(tokens: List<String>, date: LocalDate, slot: ClassSlot, lesson: ResolvedLesson): Boolean {
+    if (tokens.isEmpty()) return false
     val searchableText = normalizeSearchText(
         listOf(
             lesson.subject,
@@ -5837,6 +5809,22 @@ private fun lessonMatchesSearchQuery(
         ).joinToString(" ")
     )
     return tokens.all(searchableText::contains)
+}
+
+@Composable
+private fun BoxScope.DayCurrentTimeMarker(clock: State<LocalDateTime>, minutes: IntRange, offset: (Int) -> Float) {
+    val time = clock.value
+    val minute = time.hour * 60 + time.minute
+    if (minute !in minutes) return
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .offset(y = offset(minute).dp)
+            .padding(end = 1.dp)
+            .width(16.dp)
+            .height(2.5.dp)
+            .background(MaterialTheme.colorScheme.error, RoundedCornerShape(50))
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -5981,7 +5969,7 @@ private fun DayScheduleTable(
             }
         )
     }
-    val currentTime = if (showCurrentTimeMarker) rememberCurrentTime() else null
+    val minuteClock = if (showCurrentTimeMarker && date == today) rememberMinuteClock() else null
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val dpPerMinute = 1.3f
@@ -6116,9 +6104,6 @@ private fun DayScheduleTable(
     // 最後の刻み目から次の30分境界まで余白を確保
     val tickEnd = tickMaxMin?.let { ((it + 30) / 30) * 30 }
     val timelineEndMin = if (tickEnd != null) maxOf(defaultTermMin, tickEnd) else defaultTermMin
-    val currentMinuteOfDay = currentTime?.let { it.hour * 60 + it.minute }
-    val shouldShowCurrentTimeMarker = showCurrentTimeMarker && date == today && currentMinuteOfDay != null && currentMinuteOfDay in timelineStartMin..timelineEndMin
-
     val segments = buildList {
         val firstStart = slotStartMin(0)
         if (firstStart > timelineStartMin) add(TimeSegment(timelineStartMin, firstStart - timelineStartMin, null, null))
@@ -6186,84 +6171,29 @@ private fun DayScheduleTable(
                 if (useCompressedCoords) spanDps.take(i + 1).sum()
                 else ((tick.minuteOfDay - seg.startMin).coerceAtLeast(0) * dpPerMinute)
             }
-            // 登校/下校時刻がセグメント途中にある場合の生オフセットを計算
-            val rawArrivalMarkOffsetDp: Float? = if (
-                seg.slotIndex == null && seg.breakLabel == null &&
-                dayStartMin > seg.startMin && dayStartMin < segmentEndMin
-            ) {
-                if (useCompressedCoords) {
-                    var cumDp = 0f
-                    var result = 0f
-                    for (j in 1 until keyMinutes.size) {
-                        val spanStart = keyMinutes[j - 1]
-                        val spanEnd = keyMinutes[j]
-                        if (dayStartMin <= spanEnd) {
-                            val posInSpan = (dayStartMin - spanStart).coerceAtLeast(0)
-                            val spanMin = spanEnd - spanStart
-                            result = cumDp + if (spanMin > compressedCapMin)
-                                compressedCapDp * posInSpan.toFloat() / spanMin.toFloat()
-                            else
-                                posInSpan * dpPerMinute
-                            break
-                        }
-                        cumDp += spanDps[j - 1]
+            fun timeOffset(minute: Int): Float {
+                if (!useCompressedCoords) return (minute - seg.startMin).toFloat() * dpPerMinute
+                var precedingDp = 0f
+                for (j in 1 until keyMinutes.size) {
+                    val spanStart = keyMinutes[j - 1]
+                    val spanEnd = keyMinutes[j]
+                    if (minute <= spanEnd) {
+                        val inSpan = (minute - spanStart).coerceAtLeast(0)
+                        val span = spanEnd - spanStart
+                        return precedingDp + if (span > compressedCapMin)
+                            compressedCapDp * inSpan.toFloat() / span.toFloat() else inSpan * dpPerMinute
                     }
-                    result
-                } else {
-                    (dayStartMin - seg.startMin).toFloat() * dpPerMinute
+                    precedingDp += spanDps[j - 1]
                 }
-            } else null
-            val rawDepartureMarkOffsetDp: Float? = if (
-                seg.slotIndex == null && seg.breakLabel == null &&
-                defaultTermMin > seg.startMin && defaultTermMin < segmentEndMin
-            ) {
-                if (useCompressedCoords) {
-                    var cumDp = 0f
-                    var result = 0f
-                    for (j in 1 until keyMinutes.size) {
-                        val spanStart = keyMinutes[j - 1]
-                        val spanEnd = keyMinutes[j]
-                        if (defaultTermMin <= spanEnd) {
-                            val posInSpan = (defaultTermMin - spanStart).coerceAtLeast(0)
-                            val spanMin = spanEnd - spanStart
-                            result = cumDp + if (spanMin > compressedCapMin)
-                                compressedCapDp * posInSpan.toFloat() / spanMin.toFloat()
-                            else
-                                posInSpan * dpPerMinute
-                            break
-                        }
-                        cumDp += spanDps[j - 1]
-                    }
-                    result
-                } else {
-                    (defaultTermMin - seg.startMin).toFloat() * dpPerMinute
-                }
-            } else null
-            val currentTimeMarkOffsetDp: Float? = if (
-                shouldShowCurrentTimeMarker && currentMinuteOfDay in seg.startMin until segmentEndMin
-            ) {
-                if (useCompressedCoords) {
-                    var cumDp = 0f
-                    var result = 0f
-                    for (j in 1 until keyMinutes.size) {
-                        val spanStart = keyMinutes[j - 1]
-                        val spanEnd = keyMinutes[j]
-                        if (currentMinuteOfDay <= spanEnd) {
-                            val posInSpan = (currentMinuteOfDay - spanStart).coerceAtLeast(0)
-                            val spanMin = spanEnd - spanStart
-                            result = cumDp + if (spanMin > compressedCapMin)
-                                compressedCapDp * posInSpan.toFloat() / spanMin.toFloat()
-                            else
-                                posInSpan * dpPerMinute
-                            break
-                        }
-                        cumDp += spanDps[j - 1]
-                    }
-                    result
-                } else {
-                    (currentMinuteOfDay - seg.startMin).toFloat() * dpPerMinute
-                }
-            } else null
+                return 0f
+            }
+
+            val rawArrivalMarkOffsetDp = dayStartMin.takeIf {
+                seg.slotIndex == null && seg.breakLabel == null && it > seg.startMin && it < segmentEndMin
+            }?.let(::timeOffset)
+            val rawDepartureMarkOffsetDp = defaultTermMin.takeIf {
+                seg.slotIndex == null && seg.breakLabel == null && it > seg.startMin && it < segmentEndMin
+            }?.let(::timeOffset)
 
             // すべての刻み目（開始ラベル/課題/下校時刻）に10dpの最小間隔を適用
             data class TimelineMark(
@@ -6564,16 +6494,10 @@ private fun DayScheduleTable(
                             )
                         }
                     }
-                    if (currentTimeMarkOffsetDp != null) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(y = (currentTimeMarkOffsetDp + timelineMarkerCenterOffsetDp).dp)
-                                .padding(end = 1.dp)
-                                .width(16.dp)
-                                .height(2.5.dp)
-                                .background(MaterialTheme.colorScheme.error, RoundedCornerShape(50))
-                        )
+                    if (minuteClock != null) {
+                        DayCurrentTimeMarker(minuteClock, maxOf(seg.startMin, timelineStartMin)..minOf(segmentEndMin - 1, timelineEndMin)) {
+                            timeOffset(it) + timelineMarkerCenterOffsetDp
+                        }
                     }
                 }
 

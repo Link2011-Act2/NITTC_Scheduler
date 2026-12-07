@@ -3,6 +3,7 @@ package jp.linkserver.nittcsc.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -26,10 +27,13 @@ import kotlinx.coroutines.delay
  */
 @Composable
 internal fun rememberCurrentDateTime(enabled: Boolean): LocalDateTime? {
-    if (!enabled) return null
+    return if (enabled) rememberMinuteClock().value else null
+}
 
+@Composable
+internal fun rememberMinuteClock(): State<LocalDateTime> {
     val lifecycleOwner = LocalLifecycleOwner.current
-    val currentDateTime by produceState(
+    return produceState(
         initialValue = LocalDateTime.now(),
         key1 = lifecycleOwner
     ) {
@@ -45,7 +49,6 @@ internal fun rememberCurrentDateTime(enabled: Boolean): LocalDateTime? {
             }
         }
     }
-    return currentDateTime
 }
 
 @Composable
