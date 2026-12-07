@@ -186,6 +186,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import jp.linkserver.nittcsc.calendar.CalendarExporter
+import jp.linkserver.nittcsc.data.basicClassSlots
 import jp.linkserver.nittcsc.calendar.TaskCalendarSync
 import jp.linkserver.nittcsc.data.DayType
 import jp.linkserver.nittcsc.data.DayTypeEntity
@@ -490,15 +491,7 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
             previewTimed = viewModel::previewTimedSktjf,
             previewSelections = viewModel::previewSelectionSktjf,
             onApplied = {
-                rootScope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(rootContext)
-                            jp.linkserver.nittcsc.widget.WidgetUpdater.updateAll(rootContext)
-                        }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { }
-                }
+                rootScope.launch { refreshAfterSktjfApply(rootContext) }
             },
             onDismiss = { showInitialSktjfImport = false; skipAutomaticUntilResume = true }
         )
@@ -526,15 +519,7 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
             savedChecks = checks, manualYear = manualAffiliationYear, onManualHandled = { manualAffiliationYear = null },
             periodicEnabled = !skipAutomaticUntilResume,
             onApplied = {
-                rootScope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(rootContext)
-                            jp.linkserver.nittcsc.widget.WidgetUpdater.updateAll(rootContext)
-                        }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { }
-                }
+                rootScope.launch { refreshAfterSktjfApply(rootContext) }
             }
         )
         unsetDialogTerm?.let { term ->
@@ -1091,21 +1076,26 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
         }
     }
 
-    LaunchedEffect(
-        uiState.initialized,
-        uiState.settings,
-        uiState.lessons,
-        uiState.sktjfExtraResolver,
-        uiState.sktjfTimedSchedule,
-        uiState.sktjfElectiveSchedule,
-        uiState.dayTypeEntities,
-        uiState.changedLessons,
-        uiState.cancelledLessons,
-        uiState.examDaySchedules,
-        uiState.examLessons
+    val calendarSettings = rawUiState.settings
+    val exportChanges = remember(calendarSettings, rawUiState.lessons, rawUiState.sktjfExtraResolver,
+        rawUiState.sktjfTimedSchedule, rawUiState.sktjfElectiveSchedule, rawUiState.dayTypeEntities,
+        rawUiState.changedLessons, rawUiState.cancelledLessons, rawUiState.examDaySchedules, rawUiState.examLessons,
+        rawUiState.longBreaks
     ) {
-        val settings = uiState.settings ?: return@LaunchedEffect
-        if (!uiState.initialized || !hasCalendarPermission(context)) return@LaunchedEffect
+        if (calendarSettings?.syncLessonsToCalendar != true) emptyList() else listOf(
+            calendarSettings.lessonCalendarSyncStart, calendarSettings.lessonCalendarSyncEnd,
+            calendarSettings.termStart, calendarSettings.termEnd, calendarSettings.activeAcademicYear,
+            calendarSettings.enableAbTimetable, calendarSettings.enableExamTimetable, calendarSettings.enableSemesterTimetables,
+            calendarSettings.secondTermStartMonth, calendarSettings.secondTermStartDay, calendarSettings.basicClassSlots(),
+            calendarSettings.periodLabelStyle, rawUiState.lessons, rawUiState.sktjfExtraResolver,
+            rawUiState.sktjfTimedSchedule, rawUiState.sktjfElectiveSchedule, rawUiState.dayTypeEntities,
+            rawUiState.changedLessons, rawUiState.cancelledLessons, rawUiState.examDaySchedules, rawUiState.examLessons,
+            rawUiState.longBreaks
+        )
+    }
+    LaunchedEffect(rawUiState.initialized, simulatingYear, calendarSettings?.syncLessonsToCalendar, exportChanges) {
+        val settings = calendarSettings ?: return@LaunchedEffect
+        if (!rawUiState.initialized || simulatingYear || !hasCalendarPermission(context)) return@LaunchedEffect
         kotlinx.coroutines.delay(500)
 
         if (settings.syncLessonsToCalendar) {
@@ -2239,15 +2229,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     previewSelections = viewModel::previewSelectionSktjf,
                     onApplied = {
                         appScope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.sktjf_applied)) }
-                        appScope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(context)
-                                    jp.linkserver.nittcsc.widget.WidgetUpdater.updateAll(context)
-                                }
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                            catch (_: Exception) { }
-                        }
+                        appScope.launch { refreshAfterSktjfApply(context) }
                     },
                     onDismiss = { showSktjfImport = false }
                 )
@@ -5882,62 +5864,15 @@ private fun DayScheduleTable(
     )
     var lessonActionDialog by remember { mutableStateOf<LessonActionDialogData?>(null) }
     var lessonNoteEditor by remember { mutableStateOf<LessonNoteEditorData?>(null) }
-    if (lessonActionDialog != null) {
-        val lessonSnap = lessonActionDialog!!
-        val actionLesson = lessonSnap.lesson
-        LessonActionDialog(
-            date = date,
-            slotIndex = lessonSnap.slotIndex,
-            lesson = lessonSnap.lesson,
-            originalLesson = lessonSnap.originalLesson,
-            isChanged = lessonSnap.isChanged,
-            cancelled = lessonSnap.cancelled,
-            isExam = lessonSnap.isExam,
-            onDismiss = { lessonActionDialog = null },
-            onAddTask = if (actionLesson != null && onAddFromLesson != null) {
-                {
-                    lessonActionDialog = null
-                    onAddFromLesson(actionLesson.subject, actionLesson.teacher, false, date, lessonSnap.lessonStartTime, lessonSnap.isExam, actionLesson.lessonId, actionLesson.extraLessonId)
-                }
-            } else null,
-            onAddPlan = if (actionLesson != null && onAddFromLesson != null) {
-                {
-                    lessonActionDialog = null
-                    onAddFromLesson(actionLesson.subject, actionLesson.teacher, true, date, lessonSnap.lessonStartTime, lessonSnap.isExam, actionLesson.lessonId, actionLesson.extraLessonId)
-                }
-            } else null,
-            onToggleCancelled = if (!lessonSnap.isExam && actionLesson != null) {
-                {
-                    onSetLessonCancelled(date, lessonSnap.slotIndex, !lessonSnap.cancelled)
-                    lessonActionDialog = null
-                }
-            } else null,
-            onChangeLesson = if (!lessonSnap.isExam) {
-                {
-                    lessonActionDialog = null
-                    onEditChangedLesson(date, lessonSnap.slotIndex)
-                }
-            } else null,
-            onEditNote = if (actionLesson != null && (lessonSnap.isExam || lessonNotesEnabled)) {
-                {
-                    lessonActionDialog = null
-                    val currentText = if (lessonSnap.isExam) {
-                        examMemos[lessonSnap.slotIndex]
-                    } else {
-                        lessonNotes.firstOrNull {
-                            it.date == date && it.slotIndex == lessonSnap.slotIndex
-                        }?.text
-                    }
-                    lessonNoteEditor = LessonNoteEditorData(
-                        date = date,
-                        slotIndex = lessonSnap.slotIndex,
-                        lesson = actionLesson,
-                        currentText = currentText,
-                        isExam = lessonSnap.isExam
-                    )
-                }
-            } else {
-                null
+    lessonActionDialog?.let { target ->
+        TimetableLessonActions(
+            date, target.slotIndex, target.lessonStartTime, target.lesson, target.originalLesson,
+            target.isChanged, target.cancelled, target.isExam, lessonNotesEnabled, onAddFromLesson,
+            onSetLessonCancelled, onEditChangedLesson, onDismiss = { lessonActionDialog = null },
+            onEditNote = { lesson ->
+                val text = if (target.isExam) examMemos[target.slotIndex] else
+                    lessonNotes.firstOrNull { it.date == date && it.slotIndex == target.slotIndex }?.text
+                lessonNoteEditor = LessonNoteEditorData(date, target.slotIndex, lesson, text, target.isExam)
             }
         )
     }
@@ -7492,58 +7427,14 @@ private fun WeekScheduleTable(
     }
 
     lessonActionDialog?.let { target ->
-        val actionLesson = target.lesson
-        LessonActionDialog(
-            date = target.date,
-            slotIndex = target.slotIndex,
-            lesson = target.lesson,
-            originalLesson = target.originalLesson,
-            isChanged = target.isChanged,
-            cancelled = target.cancelled,
-            isExam = target.isExam,
-            onDismiss = { lessonActionDialog = null },
-            onAddTask = if (actionLesson != null && onAddFromLesson != null) {
-                {
-                    lessonActionDialog = null
-                    onAddFromLesson(actionLesson.subject, actionLesson.teacher, false, target.date, target.lessonStartTime, target.isExam, actionLesson.lessonId, actionLesson.extraLessonId)
-                }
-            } else null,
-            onAddPlan = if (actionLesson != null && onAddFromLesson != null) {
-                {
-                    lessonActionDialog = null
-                    onAddFromLesson(actionLesson.subject, actionLesson.teacher, true, target.date, target.lessonStartTime, target.isExam, actionLesson.lessonId, actionLesson.extraLessonId)
-                }
-            } else null,
-            onToggleCancelled = if (!target.isExam && actionLesson != null) {
-                {
-                    onSetLessonCancelled(target.date, target.slotIndex, !target.cancelled)
-                    lessonActionDialog = null
-                }
-            } else null,
-            onChangeLesson = if (!target.isExam) {
-                {
-                    lessonActionDialog = null
-                    onEditChangedLesson(target.date, target.slotIndex)
-                }
-            } else null,
-            onEditNote = if (actionLesson != null && (target.isExam || lessonNotesEnabled)) {
-                {
-                    lessonActionDialog = null
-                    val currentText = if (target.isExam) {
-                        examMemoForDate(target.date, target.slotIndex)
-                    } else {
-                        lessonNotesByDateSlot[target.date to target.slotIndex]?.text
-                    }
-                    lessonNoteEditor = WeekLessonNoteEditorData(
-                        date = target.date,
-                        slotIndex = target.slotIndex,
-                        lesson = actionLesson,
-                        currentText = currentText,
-                        isExam = target.isExam
-                    )
-                }
-            } else {
-                null
+        TimetableLessonActions(
+            target.date, target.slotIndex, target.lessonStartTime, target.lesson, target.originalLesson,
+            target.isChanged, target.cancelled, target.isExam, lessonNotesEnabled, onAddFromLesson,
+            onSetLessonCancelled, onEditChangedLesson, onDismiss = { lessonActionDialog = null },
+            onEditNote = { lesson ->
+                val text = if (target.isExam) examMemoForDate(target.date, target.slotIndex)
+                else lessonNotesByDateSlot[target.date to target.slotIndex]?.text
+                lessonNoteEditor = WeekLessonNoteEditorData(target.date, target.slotIndex, lesson, text, target.isExam)
             }
         )
     }
@@ -7900,6 +7791,33 @@ private fun ChangeLessonScreen(
             }
         }
     }
+}
+
+@Composable
+private fun TimetableLessonActions(
+    date: LocalDate, slotIndex: Int, start: LocalTime, lesson: ResolvedLesson?, originalLesson: ResolvedLesson?,
+    changed: Boolean, cancelled: Boolean, exam: Boolean, notesEnabled: Boolean,
+    onAdd: ((String, String, Boolean, LocalDate, LocalTime, Boolean, Long?, String?) -> Unit)?,
+    onSetCancelled: (LocalDate, Int, Boolean) -> Unit, onChange: (LocalDate, Int) -> Unit,
+    onDismiss: () -> Unit, onEditNote: (ResolvedLesson) -> Unit
+) {
+    fun addition(plan: Boolean): (() -> Unit)? {
+        if (lesson == null || onAdd == null) return null
+        return {
+            onDismiss()
+            onAdd(lesson.subject, lesson.teacher, plan, date, start, exam, lesson.lessonId, lesson.extraLessonId)
+        }
+    }
+    LessonActionDialog(
+        date = date, slotIndex = slotIndex, lesson = lesson, originalLesson = originalLesson,
+        isChanged = changed, cancelled = cancelled, isExam = exam, onDismiss = onDismiss,
+        onAddTask = addition(false), onAddPlan = addition(true),
+        onToggleCancelled = if (!exam && lesson != null) {
+            { onSetCancelled(date, slotIndex, !cancelled); onDismiss() }
+        } else null,
+        onChangeLesson = if (!exam) { { onDismiss(); onChange(date, slotIndex) } } else null,
+        onEditNote = if (lesson != null && (exam || notesEnabled)) { { onDismiss(); onEditNote(lesson) } } else null
+    )
 }
 
 @Composable
@@ -8474,6 +8392,19 @@ private fun calendarDateTextColor(
         dayTypeEntity?.dayType == DayType.HOLIDAY && !ignoresHolidayColor ->
             MaterialTheme.colorScheme.error
         else -> defaultColor
+    }
+}
+
+private suspend fun refreshAfterSktjfApply(context: Context) {
+    try {
+        withContext(Dispatchers.IO) {
+            jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(context)
+            jp.linkserver.nittcsc.widget.WidgetUpdater.updateAll(context)
+        }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // 時間割の適用は完了しているので、端末側の再登録失敗は適用結果に影響させない。
     }
 }
 

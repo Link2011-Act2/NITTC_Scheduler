@@ -57,7 +57,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -73,7 +72,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -81,12 +79,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.FileProvider
-import androidx.core.app.NotificationManagerCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import jp.linkserver.nittcsc.data.LessonNotificationExclusionEntity
 import jp.linkserver.nittcsc.data.LessonStartNotificationChipMode
-import jp.linkserver.nittcsc.data.LongBreakEntity
+import jp.linkserver.nittcsc.logic.defaultLessonCalendarSyncRange
 import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.logic.AdvancedTimeValidation
 import jp.linkserver.nittcsc.logic.AdvancedTimeValidationError
@@ -282,26 +277,8 @@ internal fun LegacySettingsScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    var notificationsEnabled by remember {
-        mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
-    }
-    var promotedNotificationsEnabled by remember {
-        mutableStateOf(
-            supportsLessonStartLiveUpdates &&
-                runCatching {
-                    NotificationManagerCompat.from(context).canPostPromotedNotifications()
-                }.getOrDefault(false)
-        )
-    }
-    fun refreshNotificationStates() {
-        val notificationManager = NotificationManagerCompat.from(context)
-        notificationsEnabled = notificationManager.areNotificationsEnabled()
-        promotedNotificationsEnabled = supportsLessonStartLiveUpdates &&
-            runCatching {
-                notificationManager.canPostPromotedNotifications()
-            }.getOrDefault(false)
-    }
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val (notificationsEnabled, promotedNotificationsEnabled) =
+        rememberNotificationPermissions(enabledLessonStartNotifications, supportsLessonStartLiveUpdates)
     val settingsScrollState = rememberScrollState()
     var showLessonNotificationSettings by rememberSaveable { mutableStateOf(false) }
     var showImportConfirmDialog by remember { mutableStateOf(false) }
@@ -543,13 +520,8 @@ internal fun LegacySettingsScreen(
         }
     }
 
-    LaunchedEffect(lessonStartNotificationMinutesBefore, s?.lessonStartNotificationMinutesBefore) {
-        delay(500)
-        val minutes = lessonStartNotificationMinutesBefore.toIntOrNull()?.coerceIn(0, 360) ?: return@LaunchedEffect
-        if (minutes != (s?.lessonStartNotificationMinutesBefore ?: 10)) {
-            onUpdateLessonStartNotificationMinutesBefore(minutes)
-        }
-    }
+    SaveNotificationMinutesAfterEditing(lessonStartNotificationMinutesBefore, s?.lessonStartNotificationMinutesBefore,
+        onUpdateLessonStartNotificationMinutesBefore)
 
     LaunchedEffect(
         examPeriodsPerDay,
@@ -598,38 +570,9 @@ internal fun LegacySettingsScreen(
         }
     }
 
-    LaunchedEffect(enabledLessonStartNotifications) {
-        refreshNotificationStates()
-    }
-
-    DisposableEffect(lifecycleOwner, supportsLessonStartLiveUpdates) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                refreshNotificationStates()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    val importJsonLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-        }.onSuccess { jsonText ->
-            if (!jsonText.isNullOrBlank()) {
-                pendingImportJson = jsonText
-                showImportConfirmDialog = true
-            } else {
-                Toast.makeText(context, resources.getString(R.string.msg_import_read_failed), Toast.LENGTH_SHORT).show()
-            }
-        }.onFailure {
-            Toast.makeText(context, resources.getString(R.string.msg_import_read_failed), Toast.LENGTH_SHORT).show()
-        }
+    val importJsonLauncher = rememberSettingsJsonImportLauncher { json ->
+        pendingImportJson = json
+        showImportConfirmDialog = true
     }
 
     lessonCalendarDatePickerTarget?.let { target ->
@@ -2257,44 +2200,6 @@ private fun TimePartField(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = Modifier.width(72.dp)
     )
-}
-
-private fun defaultLessonCalendarSyncRange(
-    today: LocalDate,
-    termStart: LocalDate,
-    termEnd: LocalDate,
-    longBreaks: List<LongBreakEntity>
-): Pair<LocalDate, LocalDate> {
-    val normalizedTermStart = minOf(termStart, termEnd)
-    val normalizedTermEnd = maxOf(termStart, termEnd)
-    val referenceDate = today.coerceIn(normalizedTermStart, normalizedTermEnd)
-    val mergedBreaks = mutableListOf<Pair<LocalDate, LocalDate>>()
-
-    longBreaks
-        .mapNotNull { longBreak ->
-            val breakStart = maxOf(minOf(longBreak.startDate, longBreak.endDate), normalizedTermStart)
-            val breakEnd = minOf(maxOf(longBreak.startDate, longBreak.endDate), normalizedTermEnd)
-            (breakStart to breakEnd).takeIf { breakStart <= breakEnd }
-        }
-        .sortedBy { it.first }
-        .forEach { current ->
-            val previous = mergedBreaks.lastOrNull()
-            if (previous != null && !current.first.isAfter(previous.second.plusDays(1))) {
-                mergedBreaks[mergedBreaks.lastIndex] = previous.first to maxOf(previous.second, current.second)
-            } else {
-                mergedBreaks += current
-            }
-        }
-
-    val currentBreak = mergedBreaks.firstOrNull { referenceDate in it.first..it.second }
-    val start = currentBreak?.second
-        ?: mergedBreaks.lastOrNull { it.second.isBefore(referenceDate) }?.second
-        ?: normalizedTermStart
-    val end = mergedBreaks.firstOrNull {
-        it.first.isAfter(currentBreak?.second ?: referenceDate)
-    }?.first ?: normalizedTermEnd
-
-    return minOf(start, end) to maxOf(start, end)
 }
 
 @Composable
