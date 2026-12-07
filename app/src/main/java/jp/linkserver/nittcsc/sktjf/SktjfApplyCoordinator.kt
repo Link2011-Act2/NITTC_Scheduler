@@ -29,6 +29,16 @@ internal data class SktjfApplyPreview(
     val calendarDays: Map<LocalDate, SktjfCalendarContent> = emptyMap(),
 )
 
+/** 初回取り込み時の既定選択。空学期かどうかは呼び出し側で確認する。 */
+internal suspend fun SktjfApplyPreview.applyToEmptyTerm(
+    apply: suspend (SktjfApplyPreview, Map<String, SktjfConflictChoice>, Map<LocalDate, SktjfConflictChoice>) -> SktjfApplyResult
+): SktjfApplyResult = apply(this,
+    lessonConflicts.associate { it.sourceLessonId to SktjfConflictChoice.KEEP_LOCAL },
+    calendarConflicts.associate {
+        it.date to if (it.projection is SktjfCalendarProjection.Supported)
+            SktjfConflictChoice.APPLY_INCOMING else SktjfConflictChoice.KEEP_LOCAL
+    })
+
 /** A previous import still needs review even if all its lessons were deleted. */
 internal fun SktjfApplyPreview.hasExistingLessons(): Boolean = snapshot.lessons.any { row ->
     val term = if (document.term == "S") TimetableTerm.FIRST else TimetableTerm.SECOND

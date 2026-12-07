@@ -4,6 +4,10 @@ import jp.linkserver.nittcsc.logic.SchoolTermRef
 import jp.linkserver.nittcsc.logic.timetableTermFromSktjfCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -76,19 +80,39 @@ internal class SktjfDistributionClient(
 
     init { require(Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").matches(repository)) }
 
+    private data class ReleaseManifest(
+        val common: SktjfManifest, val v2: SktjfV2Manifest? = null, val v3: SktjfV3Manifest? = null
+    )
+
+    private suspend fun releaseManifest(revision: String): ReleaseManifest {
+        val bytes = download("https://github.com/$repository/releases/download/$revision/manifest.json", 512 * 1024)
+        val version = strictSktjfObject(bytes, 512 * 1024).integer("dataFormatVersion", 1..3)
+        return when (version) {
+            1 -> ReleaseManifest(SktjfJson.manifest(bytes, repository))
+            2 -> SktjfV2DistributionJson.manifest(bytes, repository).let { ReleaseManifest(it.common, v2 = it) }
+            else -> SktjfV3DistributionJson.manifest(bytes, repository).let { ReleaseManifest(it.common, v3 = it) }
+        }.also { require(it.common.revision == revision) }
+    }
+
+    private suspend fun releasePage(page: Int): org.json.JSONArray {
+        val bytes = download("https://api.github.com/repos/$repository/releases?per_page=30&page=$page", 4 * 1024 * 1024)
+        val wrapped = "{\"releases\":".toByteArray() + bytes + "}".toByteArray()
+        return strictSktjfObject(wrapped, 4 * 1024 * 1024 + 32).getJSONArray("releases")
+            .also { require(it.length() <= 30) }
+    }
+
+    private fun releaseTag(item: org.json.JSONObject): String? {
+        val draft = item.get("draft") as? Boolean ?: error("Invalid draft flag")
+        val prerelease = item.get("prerelease") as? Boolean ?: error("Invalid prerelease flag")
+        val tag = item.get("tag_name") as? String ?: error("Invalid release tag")
+        return tag.takeUnless { draft || prerelease != beta }
+    }
+
     /** A missing or invalid manifest is not evidence that an academic year is available. */
     suspend fun verifiedManifest(revision: String): SktjfManifest? = withContext(Dispatchers.IO) {
         try {
             require(parseSktjfRevision(revision)?.beta == beta)
-            val bytes = download("https://github.com/$repository/releases/download/$revision/manifest.json", 512 * 1024)
-            val version = strictSktjfObject(bytes, 512 * 1024).integer("dataFormatVersion", 1..3)
-            val manifest = when(version) {
-                1 -> SktjfJson.manifest(bytes, repository)
-                2 -> SktjfV2DistributionJson.manifest(bytes, repository).common
-                else -> SktjfV3DistributionJson.manifest(bytes, repository).common
-            }
-            require(manifest.revision == revision)
-            manifest.takeIf { it.assets.isNotEmpty() }
+            releaseManifest(revision).common.takeIf { it.assets.isNotEmpty() }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { null }
     }
@@ -106,16 +130,10 @@ internal class SktjfDistributionClient(
         try {
             val found = sortedSetOf<SchoolTermRef>()
             for (page in 1..20) {
-                val bytes = download("https://api.github.com/repos/$repository/releases?per_page=30&page=$page", 4 * 1024 * 1024)
-                val wrapped = "{\"releases\":".toByteArray() + bytes + "}".toByteArray()
-                val releases = strictSktjfObject(wrapped, 4 * 1024 * 1024 + 32).getJSONArray("releases")
-                require(releases.length() <= 30)
+                val releases = releasePage(page)
                 for (index in 0 until releases.length()) {
                     val item = releases.getJSONObject(index)
-                    val draft = item.get("draft") as? Boolean ?: error("Invalid draft flag")
-                    val prerelease = item.get("prerelease") as? Boolean ?: error("Invalid prerelease flag")
-                    val tag = item.get("tag_name") as? String ?: error("Invalid release tag")
-                    if (draft || prerelease != beta) continue
+                    val tag = releaseTag(item) ?: continue
                     val parsed = parseSktjfRevision(tag) ?: continue
                     if (parsed.beta != beta) continue
                     val published = item.get("published_at") as? String ?: error("Invalid publication date")
@@ -142,16 +160,10 @@ internal class SktjfDistributionClient(
             val ordering = compareBy<SktjfRevision>({ it.term == "F" }, { it.number })
             var best: Pair<String, SktjfRevision>? = null
             for (page in 1..20) {
-                val bytes = download("https://api.github.com/repos/$repository/releases?per_page=30&page=$page", 4 * 1024 * 1024)
-                val wrapped = "{\"releases\":".toByteArray() + bytes + "}".toByteArray()
-                val releases = strictSktjfObject(wrapped, 4 * 1024 * 1024 + 32).getJSONArray("releases")
-                require(releases.length() <= 30)
+                val releases = releasePage(page)
                 for (index in 0 until releases.length()) {
                     val item = releases.getJSONObject(index)
-                    val draft = item.get("draft") as? Boolean ?: error("Invalid draft flag")
-                    val prerelease = item.get("prerelease") as? Boolean ?: error("Invalid prerelease flag")
-                    val tag = item.get("tag_name") as? String ?: error("Invalid release tag")
-                    if (draft || prerelease != beta) continue
+                    val tag = releaseTag(item) ?: continue
                     val standalone = term == null && tag.startsWith(VACATION_TAG_PREFIX)
                     val parsed = parseSktjfRevision(if (standalone) tag.removePrefix(VACATION_TAG_PREFIX) else tag) ?: continue
                     if (parsed.year != year || parsed.beta != beta || (term != null && parsed.term != term)) continue
@@ -189,33 +201,24 @@ internal class SktjfDistributionClient(
         try {
             require(parseSktjfRevision(revision)?.beta == beta)
             require(isSktjfUndergraduateClass(classId))
-            val url = "https://github.com/$repository/releases/download/$revision/manifest.json"
-            val manifestBytes = download(url, 512 * 1024)
-            val version = strictSktjfObject(manifestBytes, 512 * 1024).integer("dataFormatVersion", 1..3)
-            val mixed = if (version == 2) SktjfV2DistributionJson.manifest(manifestBytes, repository) else null
-            val mixedV3 = if (version == 3) SktjfV3DistributionJson.manifest(manifestBytes, repository) else null
-            val manifest = mixedV3?.common ?: mixed?.common ?: SktjfJson.manifest(manifestBytes, repository)
-            require(manifest.revision == revision)
+            val (manifest, mixed, mixedV3) = releaseManifest(revision)
             val asset = manifest.assets.singleOrNull { it.classId == classId } ?: return@withContext SktjfFetchResult.ClassNotFound
             val bytes = download(asset.url, 4 * 1024 * 1024)
             var timed: SktjfV2Candidate? = null
             var selections: SktjfV3Candidate? = null
+            fun adaptTimed(candidate: SktjfV2Candidate): SktjfDocument {
+                val legacy = SktjfLegacySelectionCatalog.adapt(bytes, candidate)
+                if (legacy == null) timed = candidate else selections = legacy
+                return candidate.document
+            }
             val document = if (mixedV3 != null) when(val candidate=SktjfV3DistributionJson.verifiedDocument(bytes,mixedV3,asset)) {
                 is SktjfV3Asset.V1 -> candidate.document
-                is SktjfV3Asset.V2 -> {
-                    val legacy = SktjfLegacySelectionCatalog.adapt(bytes, candidate.candidate)
-                    if (legacy == null) timed = candidate.candidate else selections = legacy
-                    candidate.candidate.document
-                }
+                is SktjfV3Asset.V2 -> adaptTimed(candidate.candidate)
                 is SktjfV3Asset.V3 -> { selections=candidate.candidate;candidate.candidate.timetable.document }
             } else if (mixed == null) SktjfJson.verifiedDocument(bytes, manifest, asset) else
                 when (val candidate = SktjfV2DistributionJson.verifiedDocument(bytes, mixed, asset)) {
                     is SktjfCandidateAsset.V1 -> candidate.document
-                    is SktjfCandidateAsset.V2 -> {
-                        val legacy = SktjfLegacySelectionCatalog.adapt(bytes, candidate.candidate)
-                        if (legacy == null) timed = candidate.candidate else selections = legacy
-                        candidate.candidate.document
-                    }
+                    is SktjfCandidateAsset.V2 -> adaptTimed(candidate.candidate)
                     is SktjfCandidateAsset.V3 -> error("Version 3 is not valid in a version 2 manifest")
                 }
             SktjfFetchResult.Success(manifest, document, timed, selections)
@@ -280,34 +283,45 @@ internal class SktjfDistributionClient(
         }
     }
 
-    private suspend fun download(initialUrl: String, maxBytes: Int): ByteArray {
+    private suspend fun download(initialUrl: String, maxBytes: Int): ByteArray = coroutineScope {
         var url = requireNotNull(initialUrl.toHttpUrlOrNull())
         repeat(6) { attempt ->
             currentCoroutineContext().ensureActive()
             require(allowedUrl(url))
             val request = Request.Builder().url(url).header("Accept", "application/json")
                 .header("User-Agent", "NITTC-Scheduler-SKTJF").build()
-            client.newCall(request).execute().use { response ->
-                if (response.code in setOf(301, 302, 303, 307, 308)) {
-                    require(attempt < 5)
-                    url = requireNotNull(response.header("Location")?.let(url::resolve))
-                    return@use
-                }
-                if (!response.isSuccessful) throw FetchHttpException(response.code,
-                    response.code == 429 || (response.code == 403 &&
-                        (response.header("X-RateLimit-Remaining") == "0" || response.header("Retry-After") != null)))
-                val body = requireNotNull(response.body)
-                require(body.contentLength() <= maxBytes)
-                val output = ByteArrayOutputStream()
-                body.byteStream().use { stream ->
-                    val buffer = ByteArray(8192); var total = 0
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val count = stream.read(buffer); if (count < 0) break
-                        total += count; require(total <= maxBytes); output.write(buffer, 0, count)
+            val call = client.newCall(request)
+            val cancellation = launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { call.cancel() }
+            }
+            try {
+                call.execute().use { response ->
+                    if (response.code in setOf(301, 302, 303, 307, 308)) {
+                        require(attempt < 5)
+                        url = requireNotNull(response.header("Location")?.let(url::resolve))
+                        return@use
                     }
+                    if (!response.isSuccessful) throw FetchHttpException(response.code,
+                        response.code == 429 || (response.code == 403 &&
+                            (response.header("X-RateLimit-Remaining") == "0" || response.header("Retry-After") != null)))
+                    val body = requireNotNull(response.body)
+                    require(body.contentLength() <= maxBytes)
+                    val output = ByteArrayOutputStream()
+                    body.byteStream().use { stream ->
+                        val buffer = ByteArray(8192); var total = 0
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = stream.read(buffer); if (count < 0) break
+                            total += count; require(total <= maxBytes); output.write(buffer, 0, count)
+                        }
+                    }
+                    return@coroutineScope output.toByteArray().also { require(it.isNotEmpty()) }
                 }
-                return output.toByteArray().also { require(it.isNotEmpty()) }
+            } catch (error: IOException) {
+                currentCoroutineContext().ensureActive()
+                throw error
+            } finally {
+                cancellation.cancel()
             }
         }
         throw IllegalArgumentException("Too many redirects")

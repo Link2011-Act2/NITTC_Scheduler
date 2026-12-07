@@ -1,6 +1,10 @@
 package jp.linkserver.nittcsc.sktjf
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -60,6 +64,22 @@ class SktjfDistributionClientTest {
             .body(bytes.toResponseBody("application/json".toMediaType()))
         headers.forEach { (key, value) -> builder.header(key, value) }
         return builder.build()
+    }
+
+    @Test fun cancellationReachesTheActiveHttpCall() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val observedCancellation = CompletableDeferred<Boolean>()
+        val distribution = client { chain ->
+            started.complete(Unit)
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2)
+            while (!chain.call().isCanceled() && System.nanoTime() < deadline) Thread.sleep(5)
+            observedCancellation.complete(chain.call().isCanceled())
+            throw IOException("cancelled test request")
+        }
+        val job = launch { distribution.discover(2026, "S") }
+        withTimeout(5_000) { started.await() }
+        job.cancelAndJoin()
+        assertTrue(observedCancellation.await())
     }
 
     @Test fun retrievesAndChecksBothAssetsWithoutWritingData() = runBlocking {

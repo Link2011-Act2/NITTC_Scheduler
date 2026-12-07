@@ -139,10 +139,7 @@ internal fun SktjfImportDialog(
         applying = true
         progress = R.string.sktjf_progress_apply
         try {
-            val lessons = value.lessonConflicts.associate { it.sourceLessonId to SktjfConflictChoice.KEEP_LOCAL }
-            val dates = value.calendarConflicts.associate { it.date to if (it.projection is SktjfCalendarProjection.Supported)
-                SktjfConflictChoice.APPLY_INCOMING else SktjfConflictChoice.KEEP_LOCAL }
-            when (apply(value, lessons, dates)) {
+            when (value.applyToEmptyTerm(apply)) {
                 SktjfApplyResult.Applied -> { onApplied(); onDismiss() }
                 SktjfApplyResult.Stale -> error = R.string.sktjf_stale
                 SktjfApplyResult.Blocked -> error = R.string.sktjf_cannot_apply

@@ -34,6 +34,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
+private data class SktjfCheckAttempt(val scopeKey: String, val savedTarget: SktjfUpdateKey?)
+
 @Composable
 internal fun SktjfAutomaticUpdatePrompt(
     viewModel: SchedulerViewModel, mode: UsageModeEntity?, profiles: List<NittcProfileEntity>, transitions: List<NittcYearTransitionEntity>,
@@ -62,6 +64,7 @@ internal fun SktjfAutomaticUpdatePrompt(
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
+    var offeredFrom by remember { mutableStateOf<SktjfCheckAttempt?>(null) }
     var offer by remember { mutableStateOf<SktjfAutomaticOffer?>(null) }
     var review by remember { mutableStateOf<SktjfApplyPreview?>(null) }
     var selectionOffer by remember { mutableStateOf<SktjfAutomaticOffer?>(null) }
@@ -87,15 +90,16 @@ internal fun SktjfAutomaticUpdatePrompt(
         candidate.kind == SktjfUpdateKind.INITIAL && (!candidate.preparation || candidate.key == savedTarget) &&
             !prefs.getBoolean(SKTJF_SILENT_INITIAL_APPLY_DISABLED, false)
     fun noticeKey(key: SktjfUpdateKey) = "notice:${key.academicYear}:${key.term}:${key.classId}"
-    fun acknowledge(current: SktjfAutomaticOffer) {
+    fun acknowledge(current: SktjfAutomaticOffer, attempt: SktjfCheckAttempt?) {
         savedChecks?.finish(current.key)
         prefs.edit().putString(noticeKey(current.key), current.document.revision)
-            .putLong("next:$scopeKey", System.currentTimeMillis() + 6 * 60 * 60 * 1000L).apply()
+            .putLong("next:${attempt?.scopeKey ?: scopeKey}", System.currentTimeMillis() + 6 * 60 * 60 * 1000L).apply()
     }
-    fun retryLater() {
+    fun retryLater(attempt: SktjfCheckAttempt?) {
         val deadline = System.currentTimeMillis() + 10 * 60 * 1000L
-        savedTarget?.let { savedChecks.retryLater(it, deadline) }
-        prefs.edit().putLong("next:$scopeKey", deadline).apply()
+        if (attempt == null) return
+        attempt.savedTarget?.let { savedChecks?.retryLater(it, deadline) }
+        prefs.edit().putLong("next:${attempt.scopeKey}", deadline).apply()
     }
     fun needsCourseChoice(candidate: SktjfAutomaticOffer): Boolean {
         val profile = profiles.singleOrNull { it.academicYear == candidate.key.academicYear && it.classId == candidate.key.classId }
@@ -130,6 +134,7 @@ internal fun SktjfAutomaticUpdatePrompt(
         val now = System.currentTimeMillis()
         val deadline = if (savedTarget != null) savedChecks.retryAt(savedTarget) else prefs.getLong("next:$scopeKey", 0L)
         if (deadline - now in 1..(6 * 60 * 60 * 1000L)) return@LaunchedEffect
+        val attempt = SktjfCheckAttempt(scopeKey, savedTarget)
         val result = try {
             runCheck(currentYear, currentTerm.sktjfCode, savedTarget) { key -> prefs.getString(noticeKey(key), null) }
         } catch (cancelled: CancellationException) { throw cancelled }
@@ -137,26 +142,24 @@ internal fun SktjfAutomaticUpdatePrompt(
         when (result) {
             is SktjfAutomaticCheckResult.Available -> {
                 val available = result.offer
+                offeredFrom = attempt
                 if (available.selections != null || !mayApplySilently(available)) { offer = available; return@LaunchedEffect }
                 if (available.timed != null) {
                     if (needsCourseChoice(available)) { offer = available; return@LaunchedEffect }
                     val prepared = try { previewTimedUpdate(available.timed)?.forReview() }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { null }
-                    if (prepared == null) retryLater()
+                    if (prepared == null) retryLater(attempt)
                     else if (prepared.hasExistingLessons()) offer = available
                     else {
                         val applied = try {
-                            applyUpdate(prepared,
-                                prepared.lessonConflicts.associate { it.sourceLessonId to SktjfConflictChoice.KEEP_LOCAL },
-                                prepared.calendarConflicts.associate { it.date to if (it.projection is SktjfCalendarProjection.Supported)
-                                    SktjfConflictChoice.APPLY_INCOMING else SktjfConflictChoice.KEEP_LOCAL })
+                            prepared.applyToEmptyTerm(applyUpdate)
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { SktjfApplyResult.Blocked }
                         if (applied == SktjfApplyResult.Applied) {
-                            acknowledge(available); onApplied()
+                            acknowledge(available, attempt); onApplied()
                             Toast.makeText(context, R.string.sktjf_applied, Toast.LENGTH_SHORT).show()
-                        } else retryLater()
+                        } else retryLater(attempt)
                     }
                     return@LaunchedEffect
                 }
@@ -170,20 +173,17 @@ internal fun SktjfAutomaticUpdatePrompt(
                 if (prepared is SktjfPreviewResult.Ready && !prepared.preview.hasExistingLessons()) {
                     val candidate = prepared.preview
                     val applied = try {
-                        applyUpdate(candidate,
-                            candidate.lessonConflicts.associate { it.sourceLessonId to SktjfConflictChoice.KEEP_LOCAL },
-                            candidate.calendarConflicts.associate { it.date to if (it.projection is SktjfCalendarProjection.Supported)
-                                SktjfConflictChoice.APPLY_INCOMING else SktjfConflictChoice.KEEP_LOCAL })
+                        candidate.applyToEmptyTerm(applyUpdate)
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { SktjfApplyResult.Blocked }
                     if (applied == SktjfApplyResult.Applied) {
-                        acknowledge(available); onApplied()
+                        acknowledge(available, attempt); onApplied()
                         Toast.makeText(context, R.string.sktjf_applied, Toast.LENGTH_SHORT).show()
                     } else {
-                        retryLater()
+                        retryLater(attempt)
                     }
                 } else if (prepared is SktjfPreviewResult.Ready) offer = available
-                else retryLater()
+                else retryLater(attempt)
             }
             is SktjfAutomaticCheckResult.NeedsAffiliation -> {
                 if (noteSktjfNeedsAffiliation(prefs, result.year)) yearOffer = result.year
@@ -193,7 +193,7 @@ internal fun SktjfAutomaticUpdatePrompt(
                 prefs.edit().putLong("next:$scopeKey", now + 6 * 60 * 60 * 1000L).apply()
                 savedTarget?.let { savedChecks.finish(it) }
             }
-            SktjfAutomaticCheckResult.Failed -> retryLater()
+            SktjfAutomaticCheckResult.Failed -> retryLater(attempt)
             SktjfAutomaticCheckResult.Stale -> Unit
         }
     }
@@ -207,6 +207,7 @@ internal fun SktjfAutomaticUpdatePrompt(
         }
         if (yearOffer?.let { it in currentYear..currentYear + 1 && nittcYearOfferStillNeeded(it, mode?.mode, profiles, transitions) } == false) yearOffer = null
     }
+    val displayAttempt = offeredFrom
     val current = offer
     if (current != null && mode?.mode == SchedulerUsageMode.NITTC.name && profiles.any {
             it.academicYear == current.key.academicYear && it.classId == current.key.classId
@@ -219,7 +220,7 @@ internal fun SktjfAutomaticUpdatePrompt(
         val termLabel = stringResource(if (current.key.term == "S") R.string.sktjf_first_term else R.string.sktjf_second_term)
         val message = if (current.kind == SktjfUpdateKind.INITIAL) R.string.sktjf_new_notice else R.string.sktjf_revision_notice
         AlertDialog(
-            onDismissRequest = { if (!applying) { acknowledge(current); offer = null } },
+            onDismissRequest = { if (!applying) { acknowledge(current, displayAttempt); offer = null } },
             title = { Text(stringResource(R.string.sktjf_notice_title)) },
             text = {
                 Column {
@@ -257,32 +258,29 @@ internal fun SktjfAutomaticUpdatePrompt(
                                         review = result.preview; offer = null
                                     } else {
                                         progress = R.string.sktjf_progress_apply
-                                        when (applyUpdate(result.preview,
-                                        result.preview.lessonConflicts.associate { it.sourceLessonId to SktjfConflictChoice.KEEP_LOCAL },
-                                        result.preview.calendarConflicts.associate { it.date to if (it.projection is SktjfCalendarProjection.Supported)
-                                            SktjfConflictChoice.APPLY_INCOMING else SktjfConflictChoice.KEEP_LOCAL })) {
-                                        SktjfApplyResult.Applied -> { acknowledge(current); offer = null; onApplied(); Toast.makeText(context, R.string.sktjf_applied, Toast.LENGTH_SHORT).show() }
-                                        SktjfApplyResult.Stale -> { retryLater(); offer = null; Toast.makeText(context, R.string.sktjf_stale, Toast.LENGTH_SHORT).show() }
-                                        SktjfApplyResult.Blocked -> { retryLater(); offer = null; Toast.makeText(context, R.string.sktjf_cannot_apply, Toast.LENGTH_SHORT).show() }
+                                        when (result.preview.applyToEmptyTerm(applyUpdate)) {
+                                        SktjfApplyResult.Applied -> { acknowledge(current, displayAttempt); offer = null; onApplied(); Toast.makeText(context, R.string.sktjf_applied, Toast.LENGTH_SHORT).show() }
+                                        SktjfApplyResult.Stale -> { retryLater(displayAttempt); offer = null; Toast.makeText(context, R.string.sktjf_stale, Toast.LENGTH_SHORT).show() }
+                                        SktjfApplyResult.Blocked -> { retryLater(displayAttempt); offer = null; Toast.makeText(context, R.string.sktjf_cannot_apply, Toast.LENGTH_SHORT).show() }
                                         }
                                     }
                                 }
-                                SktjfPreviewResult.Blocked -> { retryLater(); offer = null; Toast.makeText(context, R.string.sktjf_cannot_apply, Toast.LENGTH_SHORT).show() }
+                                SktjfPreviewResult.Blocked -> { retryLater(displayAttempt); offer = null; Toast.makeText(context, R.string.sktjf_cannot_apply, Toast.LENGTH_SHORT).show() }
                             }
                         } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { retryLater(); offer = null; Toast.makeText(context, R.string.sktjf_cannot_apply, Toast.LENGTH_SHORT).show() }
+                        catch (_: Exception) { retryLater(displayAttempt); offer = null; Toast.makeText(context, R.string.sktjf_cannot_apply, Toast.LENGTH_SHORT).show() }
                         finally { applying = false; progress = 0 }
                     }
                 }) { Text(stringResource(R.string.sktjf_notice_apply)) }
             },
-            dismissButton = { TextButton(enabled = !applying, onClick = { acknowledge(current); offer = null }) { Text(stringResource(R.string.nittc_cancel)) } }
+            dismissButton = { TextButton(enabled = !applying, onClick = { acknowledge(current, displayAttempt); offer = null }) { Text(stringResource(R.string.nittc_cancel)) } }
         )
     }
     selectionOffer?.let { selectedOffer ->
         SktjfImportDialog(mode, profiles, currentYear, viewModel::discoverSktjf, viewModel::fetchSktjf, viewModel::listSktjfTerms,
             previewUpdate, applyUpdate,
-            { acknowledge(selectedOffer); onApplied(); Toast.makeText(context, R.string.sktjf_applied, Toast.LENGTH_SHORT).show() },
-            { if (prefs.getString(noticeKey(selectedOffer.key), null) != selectedOffer.document.revision) retryLater(); selectionOffer = null },
+            { acknowledge(selectedOffer, displayAttempt); onApplied(); Toast.makeText(context, R.string.sktjf_applied, Toast.LENGTH_SHORT).show() },
+            { if (prefs.getString(noticeKey(selectedOffer.key), null) != selectedOffer.document.revision) retryLater(displayAttempt); selectionOffer = null },
             automaticUpdate = true, initialDocument = selectedOffer.document,
             initialTimed = selectedOffer.timed, previewTimed = previewTimedUpdate,
             initialSelections = selectedOffer.selections, previewSelections = viewModel::previewSelectionSktjf)
@@ -292,12 +290,12 @@ internal fun SktjfAutomaticUpdatePrompt(
             previewUpdate, applyUpdate,
             {
                 acknowledge(SktjfAutomaticOffer(SktjfUpdateKey(preview.document.academicYear, preview.document.term,
-                    preview.document.classId), SktjfUpdateKind.REVISION, preview.document))
+                    preview.document.classId), SktjfUpdateKind.REVISION, preview.document), displayAttempt)
                 onApplied(); Toast.makeText(context, R.string.sktjf_applied, Toast.LENGTH_SHORT).show()
             },
             {
                 val key = SktjfUpdateKey(preview.document.academicYear, preview.document.term, preview.document.classId)
-                if (prefs.getString(noticeKey(key), null) != preview.document.revision) retryLater()
+                if (prefs.getString(noticeKey(key), null) != preview.document.revision) retryLater(displayAttempt)
                 review = null
             }, initialPreview = preview, automaticUpdate = true)
     }
