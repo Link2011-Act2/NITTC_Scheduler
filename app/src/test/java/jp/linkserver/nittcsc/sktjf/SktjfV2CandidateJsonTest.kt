@@ -212,6 +212,19 @@ class SktjfV2CandidateJsonTest {
         val profile = NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", true, false)
         val timedSchedule = SktjfTimedSchedule.create(SchedulerUsageMode.NITTC, listOf(profile), listOf(persisted),
             editedDraft.ordinary.rows, editedDraft.alternatives)
+        val expectedRecords = listOf(
+            SktjfLocalLesson(sktjfLegacyKey(71, SktjfCycle.WEEKLY), beforeId,
+                reconstructed.ordinary.metadata.getValue(1 to 1).single().content),
+            SktjfLocalLesson("extra:alternate", "after",
+                SktjfBaselineCodec.decode(editedDraft.alternatives.single().contentJson).lessons.lessons.getValue("alternate"))
+        )
+        for (date in generateSequence(start) { it.plusDays(1).takeUnless { next -> next.isAfter(end) } }) {
+            for (cycle in listOf(SktjfCycle.A, SktjfCycle.B)) {
+                val expected = resolveLocalSktjfOpportunity(reconstructed.source, expectedRecords, "shared", 1, date, cycle, setOf("DD"))
+                assertEquals("日付 $date, $cycle", SktjfTimedSlotResult.Managed(expected),
+                    timedSchedule.resolve(2026, jp.linkserver.nittcsc.logic.TimetableTerm.FIRST, 1, 1, date, cycle))
+            }
+        }
         val schedule = EffectiveSchoolSchedule(SettingsEntity(termStart = start, termEnd = end, enableSemesterTimetables = true),
             emptyMap(), editedDraft.ordinary.rows, emptyMap(), setOf(start.plusWeeks(1) to 0), emptyMap(), emptyMap(),
             null, SchedulerUsageMode.NITTC, null, timedSchedule)

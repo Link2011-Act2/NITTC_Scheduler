@@ -8,6 +8,7 @@ import jp.linkserver.nittcsc.data.SktjfSourceStateEntity
 import jp.linkserver.nittcsc.data.ResolvedLesson
 import jp.linkserver.nittcsc.data.attributes
 import jp.linkserver.nittcsc.data.decodeReplacedTimedSlots
+import jp.linkserver.nittcsc.logic.LessonKey
 import jp.linkserver.nittcsc.logic.TimetableTerm
 import java.time.LocalDate
 
@@ -22,17 +23,27 @@ class SktjfTimedSchedule private constructor(private val entries: List<Entry>) {
         val draft: SktjfTimedStorageDraft?, val attributes: Set<String>, val editable: List<SktjfVisibleExtra>,
         val replacedSlots: Set<Pair<Int, Int>>)
 
+    private val managedSlots = buildMap<LessonKey, MutableList<Entry>> {
+        for (entry in this@SktjfTimedSchedule.entries) for (period in entry.group.periods) {
+            val day = entry.group.dayOfWeek
+            if ((day to period) in entry.replacedSlots) continue
+            getOrPut(LessonKey(entry.year, entry.term, day, period - 1), ::mutableListOf).add(entry)
+        }
+    }
+
     internal fun alternativesFor(year: Int, term: TimetableTerm, day: Int, period: Int): List<SktjfVisibleExtra> =
-        entries.filter { it.year == year && it.term == term && it.group.dayOfWeek == day && period in it.group.periods && (day to period) !in it.replacedSlots }
+        managedSlots[LessonKey(year, term, day, period - 1)].orEmpty()
             .flatMap { it.editable }.filter { it.content.dayOfWeek == day && it.content.period == period }.distinctBy { it.id }
 
     internal fun manages(year: Int, term: TimetableTerm, day: Int, period: Int, cycle: SktjfCycle): Boolean =
-        entries.any { it.year == year && it.term == term && it.group.dayOfWeek == day && period in it.group.periods && (day to period) !in it.replacedSlots &&
-            (it.group.cycle == SktjfCycle.WEEKLY || it.group.cycle == cycle) }
+        managedSlots[LessonKey(year, term, day, period - 1)].orEmpty().any {
+            it.group.cycle == SktjfCycle.WEEKLY || it.group.cycle == cycle
+        }
 
     internal fun resolve(year: Int, term: TimetableTerm, day: Int, period: Int, date: LocalDate, cycle: SktjfCycle): SktjfTimedSlotResult {
-        val matches = entries.filter { it.year == year && it.term == term && it.group.dayOfWeek == day && period in it.group.periods && (day to period) !in it.replacedSlots &&
-            (it.group.cycle == SktjfCycle.WEEKLY || it.group.cycle == cycle) }
+        val matches = managedSlots[LessonKey(year, term, day, period - 1)].orEmpty().filter {
+            it.group.cycle == SktjfCycle.WEEKLY || it.group.cycle == cycle
+        }
         if (matches.isEmpty()) return SktjfTimedSlotResult.Unmanaged
         if (matches.size != 1) return SktjfTimedSlotResult.Managed(SktjfWeekSelection.Conflict)
         val entry = matches.single()
@@ -65,13 +76,16 @@ class SktjfTimedSchedule private constructor(private val entries: List<Entry>) {
                 val partitionRows = rows.filter { it.academicYear == state.academicYear && it.timetableTerm == term }
                 val partitionExtras = extras.filter { it.academicYear == state.academicYear && it.term == state.term && it.classId == state.classId }
                 val draft = restoreSktjfTimedStorage(state, partitionRows, partitionExtras)
+                val attributes = profile.attributes()
+                val replacedSlots = decodeReplacedTimedSlots(state.replacedTimedSlotsJson)
+                val decodedById = draft?.decodedAlternatives.orEmpty().associateBy { it.localKey.removePrefix("extra:") }
                 source.series.forEach { group ->
                     val editable = if (draft == null) emptyList() else draft.alternatives.mapNotNull { extra ->
                         if (extra.sourceLessonId !in group.lessonIds) return@mapNotNull null
-                        val content = SktjfBaselineCodec.decode(extra.contentJson).lessons.lessons.getValue(extra.id)
-                        if (!content.conditions.matches(profile.attributes())) null else SktjfVisibleExtra(extra.id, extra.sourceLessonId, content, extra.contentJson)
+                        val content = decodedById.getValue(extra.id).content
+                        if (!content.conditions.matches(attributes)) null else SktjfVisibleExtra(extra.id, extra.sourceLessonId, content, extra.contentJson)
                     }
-                    entries += Entry(state.academicYear, term, group, draft, profile.attributes(), editable, decodeReplacedTimedSlots(state.replacedTimedSlotsJson))
+                    entries += Entry(state.academicYear, term, group, draft, attributes, editable, replacedSlots)
                 }
             }
             return SktjfTimedSchedule(entries)

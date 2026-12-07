@@ -13,6 +13,7 @@ internal fun resolveLocalSktjfOpportunity(
     date: LocalDate,
     cycle: SktjfCycle,
     attributes: Set<String>,
+    ordinals: (() -> Map<LocalDate, Int?>)? = null,
 ): SktjfWeekSelection<SktjfLocalLesson> {
     val group = baseline.series.singleOrNull { it.id == seriesId } ?: return SktjfWeekSelection.UnconfirmedWeek
     val localSlot = localLessons.filter { lesson ->
@@ -22,7 +23,7 @@ internal fun resolveLocalSktjfOpportunity(
     }
     if (localSlot.any { it.sourceLessonId == null || it.sourceLessonId !in group.lessonIds })
         return SktjfWeekSelection.Conflict
-    return when (val selected = resolveStoredSktjfOpportunity(baseline, seriesId, period, date, cycle, attributes)) {
+    return when (val selected = resolveStoredSktjfOpportunity(baseline, seriesId, period, date, cycle, attributes, ordinals)) {
         SktjfWeekSelection.Empty -> SktjfWeekSelection.Empty
         SktjfWeekSelection.UnconfirmedWeek -> SktjfWeekSelection.UnconfirmedWeek
         SktjfWeekSelection.Conflict -> SktjfWeekSelection.Conflict
@@ -45,9 +46,10 @@ internal fun resolveStoredSktjfOpportunity(
     date: LocalDate,
     cycle: SktjfCycle,
     attributes: Set<String>,
+    ordinals: (() -> Map<LocalDate, Int?>)? = null,
 ): SktjfWeekSelection<String> {
     val bounds = baseline.termBounds ?: return SktjfWeekSelection.UnconfirmedWeek
-    return resolveStoredSktjfOpportunity(baseline, seriesId, period, date, cycle, attributes, bounds.start, bounds.end)
+    return resolveStoredSktjfOpportunity(baseline, seriesId, period, date, cycle, attributes, bounds.start, bounds.end, ordinals)
 }
 
 /** Select source IDs from a saved distribution snapshot; local lesson content stays separate. */
@@ -60,6 +62,7 @@ internal fun resolveStoredSktjfOpportunity(
     attributes: Set<String>,
     termStart: LocalDate,
     termEnd: LocalDate,
+    ordinals: (() -> Map<LocalDate, Int?>)? = null,
 ): SktjfWeekSelection<String> {
     val group = baseline.series.singleOrNull { it.id == seriesId } ?: return SktjfWeekSelection.UnconfirmedWeek
     if (period !in group.periods) return SktjfWeekSelection.Empty
@@ -71,13 +74,23 @@ internal fun resolveStoredSktjfOpportunity(
         val lesson = baseline.lessons.lessons[id] ?: return SktjfWeekSelection.UnconfirmedWeek
         if (lesson.period != period) null else SktjfWeekCandidate(id, lesson.cycle, lesson.conditions, lesson.weekRange?.range)
     }
+    if (date !in termStart..termEnd) return SktjfWeekSelection.Empty
+    val counts = ordinals?.invoke() ?: storedSktjfOrdinals(baseline, group, termStart, termEnd)
+    if (date !in counts) return SktjfWeekSelection.Empty
+    val number = counts[date] ?: return SktjfWeekSelection.UnconfirmedWeek
+    return selectSktjfWeekCandidate(options, date, cycle, attributes, mapOf(date to number))
+}
+
+/** 系列の公式回次。呼び出し側で公式の期間と集計条件を検証する。 */
+internal fun storedSktjfOrdinals(
+    baseline: SktjfStoredBaseline, group: SktjfV2WeekSeries, termStart: LocalDate, termEnd: LocalDate
+): Map<LocalDate, Int?> {
+    val policy = requireNotNull(group.countingPolicy)
     val indices = group.periods.map { it - 1 }.toSet()
     val series = OfficialOpportunitySeries(group.id, DayOfWeek.of(group.dayOfWeek), indices)
-    return selectSktjfOfficialOpportunityCandidate(options, date, cycle, attributes, baseline.calendar,
-        termStart, termEnd, series, group.cycle, policy.confirmedNonTeachingDates,
-        policy.officialPeriodOverrides.filterValues { it.values.any { value -> value != false } }.keys) { day, content ->
-        policy.decision(day, content, indices)
-    }
+    return sktjfOfficialOpportunityOrdinals(baseline.calendar, termStart, termEnd, series, group.cycle,
+        policy.confirmedNonTeachingDates, policy.officialPeriodOverrides.filterValues { it.values.any { value -> value != false } }.keys
+    ) { day, content -> policy.decision(day, content, indices) }
 }
 
 /** Missing counting rules cannot produce a confirmed lesson. */

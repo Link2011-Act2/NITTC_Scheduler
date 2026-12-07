@@ -1,10 +1,9 @@
 package jp.linkserver.nittcsc.sktjf
 
 import jp.linkserver.nittcsc.data.*
-import jp.linkserver.nittcsc.logic.OfficialOpportunitySeries
+import jp.linkserver.nittcsc.logic.LessonKey
 import jp.linkserver.nittcsc.logic.TimetableTerm
 import org.json.JSONArray
-import java.time.DayOfWeek
 import java.time.LocalDate
 
 internal sealed interface SktjfElectiveSlotResult {
@@ -18,19 +17,23 @@ internal data class SktjfElectiveEditGroup(val group: SktjfSelectionGroupEntity,
 /** Resolves explicit groups after the profile, A/B and official teaching opportunity. */
 class SktjfElectiveSchedule private constructor(private val groups: List<Entry>) {
     private data class Entry(val group: SktjfSelectionGroupEntity,val ids: List<String>,
-        val extras: List<SktjfVisibleExtra>,val source: SktjfStoredBaseline?,val attributes: Set<String>)
+        val extras: List<SktjfVisibleExtra>, val source: SktjfStoredBaseline?, val attributes: Set<String>,
+        val ordinals: Map<String, Lazy<Map<LocalDate, Int?>>>)
+
+    private val slots = groups.groupBy { entry ->
+        val group = entry.group
+        LessonKey(group.academicYear, if (group.term == "S") TimetableTerm.FIRST else TimetableTerm.SECOND,
+            group.dayOfWeek, group.period - 1)
+    }
 
     internal fun groupsFor(year: Int, term: TimetableTerm, day: Int, period: Int): List<SktjfElectiveEditGroup> {
-        val termCode=if(term==TimetableTerm.FIRST) "S" else "F"
-        return groups.filter { it.group.academicYear==year && it.group.term==termCode && it.group.dayOfWeek==day && it.group.period==period }
+        return slots[LessonKey(year, term, day, period - 1)].orEmpty()
             .map { entry -> SktjfElectiveEditGroup(entry.group,entry.extras.filter { it.content.conditions.matches(entry.attributes) }) }
             .filter { it.options.size>=2 || (it.group.selectedLessonId!=null && it.options.none { item -> item.sourceLessonId==it.group.selectedLessonId }) }
     }
 
     internal fun resolve(year: Int, term: TimetableTerm, day: Int, period: Int, date: LocalDate, cycle: SktjfCycle): SktjfElectiveSlotResult {
-        val termCode=if(term==TimetableTerm.FIRST) "S" else "F"
-        val candidates=groups.filter { it.group.academicYear==year && it.group.term==termCode &&
-            it.group.dayOfWeek==day && it.group.period==period }
+        val candidates = slots[LessonKey(year, term, day, period - 1)].orEmpty()
         // A removed group retains its selection for review, but no longer owns the slot.
         val matching=candidates.filter { entry -> entry.ids.isNotEmpty() && (entry.extras.isEmpty() || entry.extras.any {
             it.content.cycle==SktjfCycle.WEEKLY || it.content.cycle==cycle
@@ -47,12 +50,7 @@ class SktjfElectiveSchedule private constructor(private val groups: List<Entry>)
                 val source=entry.source ?: return SktjfElectiveSlotResult.Unconfirmed
                 val series=source.series.singleOrNull { extra.sourceLessonId in it.lessonIds }
                 val number=if(series?.countingPolicy!=null){
-                    val bounds=source.termBounds ?: return SktjfElectiveSlotResult.Unconfirmed
-                    val policy=series.countingPolicy;val periods=series.periods.map { it-1 }.toSet()
-                    val ordinals=sktjfOfficialOpportunityOrdinals(source.calendar,bounds.start,bounds.end,
-                        OfficialOpportunitySeries(series.id,DayOfWeek.of(series.dayOfWeek),periods),series.cycle,
-                        policy.confirmedNonTeachingDates,policy.officialPeriodOverrides.filterValues { it.values.any { value -> value!=false } }.keys
-                    ) { d,dayContent -> policy.decision(d,dayContent,periods) }
+                    val ordinals = entry.ordinals[series.id]?.value ?: return SktjfElectiveSlotResult.Unconfirmed
                     if(date !in ordinals)continue
                     ordinals[date] ?: return SktjfElectiveSlotResult.Unconfirmed
                 } else source.weeks[date]?.number ?: return SktjfElectiveSlotResult.Unconfirmed
@@ -70,6 +68,7 @@ class SktjfElectiveSchedule private constructor(private val groups: List<Entry>)
             if(mode!=SchedulerUsageMode.NITTC)return SktjfElectiveSchedule(emptyList())
             SktjfSelectionGroupBackup.validateList(storedGroups);SktjfExtraLessonBackup.validateList(extras)
             val installed = installedSktjfSources(states)
+            val ordinalsByState = mutableMapOf<SktjfSourceStateEntity, Map<String, Lazy<Map<LocalDate, Int?>>>>()
             val entries=storedGroups.filterNot { it.suspendedByTimetableReplacement }.mapNotNull { group ->
                 val profile = profiles.singleOrNull { it.academicYear == group.academicYear } ?: return@mapNotNull null
                 val activeClass = installed[group.academicYear to group.term]?.classId ?: profile.classId
@@ -83,7 +82,15 @@ class SktjfElectiveSchedule private constructor(private val groups: List<Entry>)
                         require(content.dayOfWeek==group.dayOfWeek && content.period==group.period)
                         SktjfVisibleExtra(extra.id,extra.sourceLessonId,content,extra.contentJson)
                     }
-                Entry(group,ids,items,source,profile.attributes())
+                val bounds = source?.termBounds
+                val ordinals = if (state != null && source != null && bounds != null) {
+                    ordinalsByState.getOrPut(state) {
+                        source.series.filter { it.countingPolicy != null }.associate { series ->
+                            series.id to lazy { storedSktjfOrdinals(source, series, bounds.start, bounds.end) }
+                        }
+                    }
+                } else emptyMap()
+                Entry(group, ids, items, source, profile.attributes(), ordinals)
             }
             return SktjfElectiveSchedule(entries)
         }

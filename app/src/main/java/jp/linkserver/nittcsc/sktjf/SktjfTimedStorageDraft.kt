@@ -16,7 +16,20 @@ internal data class SktjfTimedStorageDraft(
     val ordinary: SktjfTimetableProjection.Ready,
     val alternatives: List<SktjfExtraLessonEntity>,
     val source: SktjfStoredBaseline,
-)
+) {
+    internal val decodedAlternatives by lazy {
+        alternatives.map { extra -> SktjfLocalLesson("extra:${extra.id}", extra.sourceLessonId,
+            SktjfBaselineCodec.decode(extra.contentJson).lessons.lessons.getValue(extra.id)) }
+    }
+    val alternativesBySlot by lazy { decodedAlternatives.groupBy { it.content.dayOfWeek to it.content.period } }
+    val rowsBySlot by lazy { ordinary.rows.groupBy { it.dayOfWeek to it.slotIndex + 1 } }
+    val ordinalsBySeries = source.series.filter { it.countingPolicy != null }.associate { group ->
+        group.id to lazy {
+            val bounds = requireNotNull(source.termBounds)
+            storedSktjfOrdinals(source, group, bounds.start, bounds.end)
+        }
+    }
+}
 
 /** Reconstruct local values from persisted rows while retaining the separate official snapshot. */
 internal fun restoreSktjfTimedStorage(
@@ -64,7 +77,7 @@ internal fun resolveSktjfTimedStorageDraft(
     val group = draft.source.series.singleOrNull { it.id == seriesId } ?: return SktjfWeekSelection.UnconfirmedWeek
     val local = mutableListOf<SktjfLocalLesson>()
     val slot = group.dayOfWeek to period
-    val row = draft.ordinary.rows.singleOrNull { it.dayOfWeek == slot.first && it.slotIndex + 1 == slot.second }
+    val row = draft.rowsBySlot[slot]?.singleOrNull()
     for (anchor in draft.ordinary.metadata[slot].orEmpty()) {
         if (row == null) return SktjfWeekSelection.UnconfirmedWeek
         val (subject, teacher, room) = when (anchor.content.cycle) {
@@ -77,12 +90,9 @@ internal fun resolveSktjfTimedStorageDraft(
             rooms = listOfNotNull(room?.takeIf { it.isNotBlank() }))
         local += SktjfLocalLesson(anchor.localKey ?: "draft:${anchor.sourceLessonId}", anchor.sourceLessonId, content)
     }
-    for (extra in draft.alternatives) {
-        val content = SktjfBaselineCodec.decode(extra.contentJson).lessons.lessons.getValue(extra.id)
-        if (content.dayOfWeek == slot.first && content.period == slot.second)
-            local += SktjfLocalLesson("extra:${extra.id}", extra.sourceLessonId, content)
-    }
-    return resolveLocalSktjfOpportunity(draft.source, local, seriesId, period, date, cycle, attributes)
+    local += draft.alternativesBySlot[slot].orEmpty()
+    return resolveLocalSktjfOpportunity(draft.source, local, seriesId, period, date, cycle, attributes,
+        ordinals = draft.ordinalsBySeries[seriesId]?.let { counts -> { counts.value } })
 }
 
 internal fun draftSktjfTimedStorage(
