@@ -114,6 +114,7 @@
     <string name="year_simulation_description">仮想的な日付・所属・配信状況で、新年度の所属設定を試せます</string>
     <string name="year_simulation_banner">シミュレーション中は、通常のアプリ画面が仮想的な日付・所属・配信状況で動きます。所属の設定や進路の選択はシミュレーション内だけに保存され、実際の所属・時間割・課題・履歴・卒業状態は変更されません。配信の取得・時間割の取り込み・通知・ウィジェット・カレンダーにも反映しません。仮想的な日付は所属と年度の切り替えの判定だけに使い、時間割や課題の日付は実際の日付のままです。</string>
     <string name="year_simulation_scenarios">シナリオ</string>
+    <string name="year_simulation_missing_current">%1$d年度の所属が未設定のため、現在の所属は空欄で開始します。</string>
     <string name="year_simulation_choose">シナリオを選ぶと開始し、通常のアプリ画面に戻ります。シミュレーション中は画面上端の表示から、いつでもこの画面を開いたり終了したりできます。</string>
     <string name="year_simulation_restart">最初からやり直す</string>
     <string name="year_simulation_exit">シミュレーションを終了</string>

@@ -9,6 +9,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -23,6 +24,7 @@ import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
 import jp.linkserver.nittcsc.data.NittcYearOutcome
 import jp.linkserver.nittcsc.data.attributes
+import jp.linkserver.nittcsc.logic.missingNittcAffiliation
 import jp.linkserver.nittcsc.logic.nittcYearOfferStillNeeded
 import jp.linkserver.nittcsc.logic.currentSchoolTerm
 import jp.linkserver.nittcsc.logic.sktjfCode
@@ -37,7 +39,7 @@ internal fun SktjfAutomaticUpdatePrompt(
     viewModel: SchedulerViewModel, mode: UsageModeEntity?, profiles: List<NittcProfileEntity>, transitions: List<NittcYearTransitionEntity>,
     settings: SettingsEntity?, resumeRequest: Long, onApplied: () -> Unit,
     noticePreferences: SharedPreferences? = null,
-    checkUpdates: (suspend (Int, String, (SktjfUpdateKey) -> String?) -> SktjfAutomaticCheckResult)? = null,
+    checkUpdates: (suspend (Int, String, SktjfUpdateKey?, (SktjfUpdateKey) -> String?) -> SktjfAutomaticCheckResult)? = null,
     previewUpdate: suspend (SktjfDocument) -> SktjfPreviewResult = viewModel::previewSktjf,
     applyUpdate: suspend (SktjfApplyPreview, Map<String, SktjfConflictChoice>, Map<LocalDate, SktjfConflictChoice>) -> SktjfApplyResult = viewModel::applySktjf,
     previewTimedUpdate: suspend (SktjfV2Candidate) -> SktjfV2ApplyPreview? = viewModel::previewTimedSktjf,
@@ -46,7 +48,10 @@ internal fun SktjfAutomaticUpdatePrompt(
     completeOutcome: suspend (Int, UsageModeEntity?, NittcProfileEntity?, NittcYearTransitionEntity?, NittcProfileEntity?, NittcProfileEntity) -> Boolean =
         viewModel::saveNittcYearAffiliation,
     /** 変わると、確認間隔の記録に従ったうえで自動確認をやり直す。 */
-    refreshKey: Int = 0
+    refreshKey: Int = 0,
+    savedChecks: SavedAffiliationChecks? = null,
+    manualYear: Int? = null, onManualHandled: () -> Unit = {},
+    periodicEnabled: Boolean = true
 ) {
     val context = LocalContext.current
     val prefs = noticePreferences ?: rememberSktjfNoticePreferences()
@@ -60,33 +65,37 @@ internal fun SktjfAutomaticUpdatePrompt(
     var offer by remember { mutableStateOf<SktjfAutomaticOffer?>(null) }
     var review by remember { mutableStateOf<SktjfApplyPreview?>(null) }
     var selectionOffer by remember { mutableStateOf<SktjfAutomaticOffer?>(null) }
-    var yearOffer by remember { mutableStateOf<Int?>(null) }
+    var yearOffer by rememberSaveable { mutableStateOf<Int?>(null) }
     var applying by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     // 年度の切り替えを判定する日付（シミュレーション中は仮想的な日付）。
-    val currentTerm = currentSchoolTerm(settings, rememberAffiliationDate())
+    val today = rememberAffiliationDate()
+    val currentTerm = currentSchoolTerm(settings, today)
     val currentYear = currentTerm.academicYear
     // 学期が変わったら前学期の確認間隔を引き継がない。
     val scopeKey = profiles.filter { it.academicYear in currentYear..(currentYear + 1) }
         .sortedBy { it.academicYear }.joinToString("|", prefix = "${currentTerm.sktjfCode}|") { "${it.academicYear}:${it.classId}" }
     val semestersEnabled = settings?.enableSemesterTimetables != false
-    val runCheck = checkUpdates ?: { year, term, acknowledged ->
-        viewModel.checkSktjfUpdates(year, term, acknowledged, semestersEnabled) { key ->
+    val runCheck = checkUpdates ?: { year, term, target, acknowledged ->
+        viewModel.checkSktjfUpdates(year, term, acknowledged, semestersEnabled, target) { key ->
             prefs.getBoolean(sktjfInitialImportDeclinedKey(key.academicYear, key.term, key.classId), false)
         }
     }
-    /** 確認なしの適用は、断られていない現在学期の初回取得だけに限る。 */
+    val savedTarget = savedChecks?.target(currentTerm, profiles)
     fun mayApplySilently(candidate: SktjfAutomaticOffer): Boolean =
-        candidate.kind == SktjfUpdateKind.INITIAL && !candidate.preparation &&
+        candidate.kind == SktjfUpdateKind.INITIAL && (!candidate.preparation || candidate.key == savedTarget) &&
             !prefs.getBoolean(SKTJF_SILENT_INITIAL_APPLY_DISABLED, false)
     fun noticeKey(key: SktjfUpdateKey) = "notice:${key.academicYear}:${key.term}:${key.classId}"
     fun acknowledge(current: SktjfAutomaticOffer) {
+        savedChecks?.finish(current.key)
         prefs.edit().putString(noticeKey(current.key), current.document.revision)
             .putLong("next:$scopeKey", System.currentTimeMillis() + 6 * 60 * 60 * 1000L).apply()
     }
     fun retryLater() {
-        prefs.edit().putLong("next:$scopeKey", System.currentTimeMillis() + 10 * 60 * 1000L).apply()
+        val deadline = System.currentTimeMillis() + 10 * 60 * 1000L
+        savedTarget?.let { savedChecks.retryLater(it, deadline) }
+        prefs.edit().putLong("next:$scopeKey", deadline).apply()
     }
     fun needsCourseChoice(candidate: SktjfAutomaticOffer): Boolean {
         val profile = profiles.singleOrNull { it.academicYear == candidate.key.academicYear && it.classId == candidate.key.classId }
@@ -100,15 +109,29 @@ internal fun SktjfAutomaticUpdatePrompt(
         return slots.isNotEmpty() && slots.none { slot -> slot.lessons.any { it.weekRange != null } }
     }
 
-    LaunchedEffect(mode, profiles, transitions, settings, currentTerm, resumeRequest, refreshKey, resumed, offer != null, review != null, selectionOffer != null, yearOffer) {
+    LaunchedEffect(mode, profiles, transitions, settings, currentTerm, resumeRequest, refreshKey, resumed, offer != null, review != null, selectionOffer != null, yearOffer,
+        manualYear, periodicEnabled, savedChecks?.saving, savedChecks?.revision, savedTarget) {
         if (!resumed || mode?.mode != SchedulerUsageMode.NITTC.name || offer != null || review != null ||
             selectionOffer != null || yearOffer != null || settings == null) return@LaunchedEffect
-        if (!sktjfAutomaticCheckRelevant(profiles, currentYear)) return@LaunchedEffect
+        if (savedChecks != null && savedChecks.saving > 0) return@LaunchedEffect
+        val missing = missingNittcAffiliation(SchedulerUsageMode.NITTC, profiles, today, transitions = transitions)
+        val needsAnnualPrompt = missing == currentYear && !prefs.getBoolean(currentAffiliationPromptedKey(currentYear), false)
+        if (manualYear != null || needsAnnualPrompt) {
+            val year = manualYear ?: currentYear
+            if (nittcYearOfferStillNeeded(year, mode.mode, profiles, transitions)) {
+                if (year == currentYear) prefs.edit().putBoolean(currentAffiliationPromptedKey(year), true).apply()
+                yearOffer = year
+            }
+            if (manualYear != null) onManualHandled()
+            return@LaunchedEffect
+        }
+        if (missing == currentYear && savedTarget == null) return@LaunchedEffect
+        if ((!periodicEnabled && savedTarget == null) || !sktjfAutomaticCheckRelevant(profiles, currentYear)) return@LaunchedEffect
         val now = System.currentTimeMillis()
-        val deadline = prefs.getLong("next:$scopeKey", 0L)
+        val deadline = if (savedTarget != null) savedChecks.retryAt(savedTarget) else prefs.getLong("next:$scopeKey", 0L)
         if (deadline - now in 1..(6 * 60 * 60 * 1000L)) return@LaunchedEffect
         val result = try {
-            runCheck(currentYear, currentTerm.sktjfCode) { key -> prefs.getString(noticeKey(key), null) }
+            runCheck(currentYear, currentTerm.sktjfCode, savedTarget) { key -> prefs.getString(noticeKey(key), null) }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { SktjfAutomaticCheckResult.Failed }
         when (result) {
@@ -157,26 +180,32 @@ internal fun SktjfAutomaticUpdatePrompt(
                         acknowledge(available); onApplied()
                         Toast.makeText(context, R.string.sktjf_applied, Toast.LENGTH_SHORT).show()
                     } else {
-                        prefs.edit().putLong("next:$scopeKey", now + 10 * 60 * 1000L).apply()
+                        retryLater()
                     }
                 } else if (prepared is SktjfPreviewResult.Ready) offer = available
-                else prefs.edit().putLong("next:$scopeKey", now + 10 * 60 * 1000L).apply()
+                else retryLater()
             }
             is SktjfAutomaticCheckResult.NeedsAffiliation -> {
                 if (noteSktjfNeedsAffiliation(prefs, result.year)) yearOffer = result.year
                 else prefs.edit().putLong("next:$scopeKey", now + 6 * 60 * 60 * 1000L).apply()
             }
-            SktjfAutomaticCheckResult.NoUpdate -> prefs.edit().putLong("next:$scopeKey", now + 6 * 60 * 60 * 1000L).apply()
-            SktjfAutomaticCheckResult.Failed -> prefs.edit().putLong("next:$scopeKey", now + 10 * 60 * 1000L).apply()
+            SktjfAutomaticCheckResult.NoUpdate -> {
+                prefs.edit().putLong("next:$scopeKey", now + 6 * 60 * 60 * 1000L).apply()
+                savedTarget?.let { savedChecks.finish(it) }
+            }
+            SktjfAutomaticCheckResult.Failed -> retryLater()
             SktjfAutomaticCheckResult.Stale -> Unit
         }
     }
-    LaunchedEffect(mode, profiles, transitions) {
+    LaunchedEffect(yearOffer, currentYear) {
+        if (yearOffer == currentYear) prefs.edit().putBoolean(currentAffiliationPromptedKey(currentYear), true).apply()
+    }
+    LaunchedEffect(mode, profiles, transitions, currentYear) {
         val key = offer?.key ?: selectionOffer?.key ?: review?.document?.let { SktjfUpdateKey(it.academicYear, it.term, it.classId) }
         if (mode?.mode != SchedulerUsageMode.NITTC.name || (key != null && profiles.none { it.academicYear == key.academicYear && it.classId == key.classId })) {
             offer = null; review = null; selectionOffer = null
         }
-        if (yearOffer?.let { nittcYearOfferStillNeeded(it, mode?.mode, profiles, transitions) } == false) yearOffer = null
+        if (yearOffer?.let { it in currentYear..currentYear + 1 && nittcYearOfferStillNeeded(it, mode?.mode, profiles, transitions) } == false) yearOffer = null
     }
     val current = offer
     if (current != null && mode?.mode == SchedulerUsageMode.NITTC.name && profiles.any {
@@ -274,9 +303,9 @@ internal fun SktjfAutomaticUpdatePrompt(
     }
     yearOffer?.takeIf { nittcYearOfferStillNeeded(it, mode?.mode, profiles, transitions) }?.let { year ->
         NittcYearTransitionDialog(year, mode, profiles, transitions, recordOutcome, completeOutcome, {
-                prefs.edit().putBoolean(affiliationPromptedKey(year), true)
+                if (year > currentYear) prefs.edit().putBoolean(affiliationPromptedKey(year), true)
                     .putLong("next:$scopeKey", System.currentTimeMillis() + 6 * 60 * 60 * 1000L).apply()
                 yearOffer = null
-            }, announced = true)
+            }, announced = year > currentYear && prefs.getBoolean(affiliationReminderKey(year), false))
     }
 }

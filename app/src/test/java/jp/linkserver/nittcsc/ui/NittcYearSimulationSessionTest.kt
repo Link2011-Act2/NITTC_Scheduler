@@ -4,6 +4,7 @@ import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.NittcYearOutcome
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UsageModeEntity
+import jp.linkserver.nittcsc.logic.nittcAffiliationOverview
 import jp.linkserver.nittcsc.logic.NittcYearSimulationScenario
 import jp.linkserver.nittcsc.logic.SchoolTermRef
 import jp.linkserver.nittcsc.logic.TimetableTerm
@@ -20,13 +21,16 @@ import java.time.LocalDate
 class NittcYearSimulationSessionTest {
     private val session = NittcYearSimulationSession
 
+    private val snapshot = nittcAffiliationOverview(
+        listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-3", true, false)), LocalDate.of(2026, 12, 1))
+
     @Before fun setUp() = session.end()
     @After fun tearDown() = session.end()
 
     @Test fun overlayReplacesOnlyAffiliation() {
         val real = SchedulerUiState(usageMode = UsageModeEntity(mode = SchedulerUsageMode.GENERIC.name), initialized = true)
         assertSame(real, real.withYearSimulation(null))
-        val simulation = NittcYearSimulationScenario.DEFERRED.initialState()
+        val simulation = NittcYearSimulationScenario.DEFERRED.initialState(snapshot)
         val shown = real.withYearSimulation(simulation)
         assertEquals(SchedulerUsageMode.NITTC.name, shown.usageMode?.mode)
         assertEquals(simulation.affiliation.profiles, shown.nittcProfiles)
@@ -36,7 +40,7 @@ class NittcYearSimulationSessionTest {
     }
 
     @Test fun savesGoToSessionThroughNormalPlanner() {
-        session.start(NittcYearSimulationScenario.NEW_YEAR_UNSET)
+        session.start(NittcYearSimulationScenario.NEW_YEAR_UNSET, snapshot)
         val state = session.state!!
         val mode = state.affiliation.mode
         assertTrue(session.record(2027, mode, null, null, NittcYearOutcome.DEFERRED))
@@ -53,7 +57,7 @@ class NittcYearSimulationSessionTest {
     }
 
     @Test fun dateAndPublicationChangesRequestFreshCheck() {
-        session.start(NittcYearSimulationScenario.ADVANCE_RELEASE)
+        session.start(NittcYearSimulationScenario.ADVANCE_RELEASE, snapshot)
         val prefs = session.preferences
         prefs.edit().putLong("next:S|2026:1-3", Long.MAX_VALUE).putBoolean(affiliationPromptedKey(2027), true).apply()
         val request = session.checkRequest
@@ -70,7 +74,7 @@ class NittcYearSimulationSessionTest {
     }
 
     @Test fun simulatedCheckUsesVirtualPublicationAndRecordsResult() = runBlocking {
-        session.start(NittcYearSimulationScenario.ADVANCE_RELEASE)
+        session.start(NittcYearSimulationScenario.ADVANCE_RELEASE, snapshot)
         val result = session.check(2026, "F", true)
         assertEquals(2027, (result as SktjfAutomaticCheckResult.NeedsAffiliation).year)
         assertEquals(jp.linkserver.nittcsc.R.string.year_simulation_check_needs_affiliation, session.lastCheck)
@@ -78,13 +82,35 @@ class NittcYearSimulationSessionTest {
         assertEquals(SktjfAutomaticCheckResult.NoUpdate, session.check(2026, "F", true))
     }
 
+    @Test fun savedChecksKeepRetryAcrossRecreationAndPrioritizeAnotherFreshSave() = runBlocking {
+        val prefs = InMemorySharedPreferences()
+        val checks = SavedAffiliationChecks(prefs)
+        val term = SchoolTermRef(2026, TimetableTerm.SECOND)
+        val current = snapshot.current!!
+        val next = current.copy(academicYear = 2027, grade = 2, classId = "2M")
+        val profiles = listOf(current, next)
+        assertTrue(checks.afterSave(profiles) { true })
+        val first = requireNotNull(checks.target(term, profiles))
+        val retryAt = System.currentTimeMillis() + 10 * 60 * 1000L
+        checks.retryLater(first, retryAt)
+        val restored = SavedAffiliationChecks(prefs)
+        val second = requireNotNull(restored.target(term, profiles))
+        assertEquals(2027, second.academicYear)
+        assertEquals("S", second.term)
+        restored.finish(second)
+        assertEquals(first, restored.target(term, profiles))
+        assertEquals(retryAt, restored.retryAt(first))
+        restored.finish(first)
+        assertNull(restored.target(term, profiles))
+    }
+
     @Test fun restartAndEndLeaveNoVirtualState() {
-        session.start(NittcYearSimulationScenario.GRADUATED)
+        session.start(NittcYearSimulationScenario.GRADUATED, snapshot)
         val firstPrefs = session.preferences
         firstPrefs.edit().putBoolean(affiliationReminderKey(2027), true).apply()
         val run = session.runId
         session.openPanel()
-        session.start(NittcYearSimulationScenario.GRADUATED)
+        session.start(NittcYearSimulationScenario.GRADUATED, snapshot)
         assertNotSame(firstPrefs, session.preferences)
         assertFalse(session.preferences.contains(affiliationReminderKey(2027)))
         assertTrue(session.runId > run)

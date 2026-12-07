@@ -426,13 +426,16 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
         })
         return
     }
+    val noticePrefs = rememberSktjfNoticePreferences()
+    val checks = remember(noticePrefs) { SavedAffiliationChecks(noticePrefs) }
+    val affiliationActions = rememberNittcAffiliationActions(viewModel, checks)
     // 初期設定済みの既存利用者や、利用モードを含まないバックアップから復元した場合だけ所属を尋ねる。
     if (realState.usageMode?.mode == null) {
         NittcConfigurationDialog(realState.usageMode, realState.nittcProfiles, rememberCurrentDate(),
             onSave = { expectedMode, expectedProfiles, mode, profiles ->
                 // Set before committing: the mode flow can remove this dialog as soon as Room commits.
                 showInitialSktjfImport = mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC
-                val saved = viewModel.saveNittcAffiliations(expectedMode, expectedProfiles, mode, profiles)
+                val saved = affiliationActions.save(expectedMode, expectedProfiles, mode, profiles)
                 if (!saved) showInitialSktjfImport = false
                 saved
             }, onDismiss = {}, required = true)
@@ -443,7 +446,7 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
             showInitialSktjfImport = false
     }
     // 休業期間の更新確認は実際の所属で行い、シミュレーションの状態を通信に使わない。
-    if (realState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) {
+    if (simulation == null && realState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) {
         SchoolVacationUpdateNotice(viewModel, resumeRequest)
     }
     androidx.compose.runtime.CompositionLocalProvider(
@@ -470,8 +473,9 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
             onOpenTerm = { term -> unsetDialogTerm = term }
         )
     ) {
-        NittcYearSimulationFrame(simulation) {
-            NittcSchedulerContent(viewModel, startOnTimetable, openTransferRequest)
+        var manualAffiliationYear by rememberSaveable(NittcYearSimulationSession.runId) { mutableStateOf<Int?>(null) }
+        NittcYearSimulationFrame(simulation, realState.nittcProfiles) {
+            NittcSchedulerContent(viewModel, startOnTimetable, openTransferRequest, affiliationActions) { manualAffiliationYear = it }
         }
         if (simulation == null && showInitialSktjfImport && realState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
             mode = realState.usageMode, profiles = realState.nittcProfiles,
@@ -504,16 +508,20 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
                 viewModel = viewModel, mode = state.usageMode, profiles = state.nittcProfiles,
                 transitions = state.nittcYearTransitions, settings = state.settings, resumeRequest = resumeRequest,
                 onApplied = {}, noticePreferences = session.preferences,
-                checkUpdates = { year, term, _ -> session.check(year, term, semestersEnabled) },
+                checkUpdates = { year, term, target, _ -> session.check(year, term, semestersEnabled, target) },
                 previewUpdate = { jp.linkserver.nittcsc.sktjf.SktjfPreviewResult.Blocked },
                 applyUpdate = { _, _, _ -> jp.linkserver.nittcsc.sktjf.SktjfApplyResult.Blocked },
                 previewTimedUpdate = { null },
-                recordOutcome = session::record, completeOutcome = session::complete,
+                recordOutcome = affiliationActions.record, completeOutcome = affiliationActions.complete,
+                savedChecks = checks, manualYear = manualAffiliationYear, onManualHandled = { manualAffiliationYear = null },
                 refreshKey = session.checkRequest
             )
-        } } else if (!NittcYearSimulationSession.panelOpen && !showInitialSktjfImport && !skipAutomaticUntilResume) SktjfAutomaticUpdatePrompt(
+        } } else if (!NittcYearSimulationSession.panelOpen && !showInitialSktjfImport) SktjfAutomaticUpdatePrompt(
             viewModel = viewModel, mode = state.usageMode, profiles = state.nittcProfiles,
             transitions = state.nittcYearTransitions, settings = state.settings, resumeRequest = resumeRequest,
+            recordOutcome = affiliationActions.record, completeOutcome = affiliationActions.complete,
+            savedChecks = checks, manualYear = manualAffiliationYear, onManualHandled = { manualAffiliationYear = null },
+            periodicEnabled = !skipAutomaticUntilResume,
             onApplied = {
                 rootScope.launch {
                     try {
@@ -576,16 +584,16 @@ private val LocalTimetableUnset = staticCompositionLocalOf { TimetableUnsetDispl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetable: Boolean, openTransferRequest: Long) {
+private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetable: Boolean, openTransferRequest: Long,
+    affiliationActions: NittcAffiliationActions, onConfigureAffiliation: (Int) -> Unit) {
     val rawUiState by viewModel.uiState.collectAsState()
     val uiState = rememberDisplayedUiState(rawUiState)
     val simulatingYear = NittcYearSimulationSession.activeState != null
-    val affiliationActions = rememberNittcAffiliationActions(viewModel)
     val context = LocalContext.current
     val resources = LocalResources.current
     val currentDate = rememberCurrentDate()
-    LaunchedEffect(uiState.initialized, currentDate) {
-        if (!uiState.initialized) return@LaunchedEffect
+    LaunchedEffect(uiState.initialized, currentDate, simulatingYear) {
+        if (!uiState.initialized || simulatingYear) return@LaunchedEffect
         viewModel.refreshAcademicYear()
     }
     val tutorialPreferences = remember(context) {
@@ -2539,8 +2547,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                         resolveLesson = ::resolveDisplayedLesson,
                                         resolveOriginalLesson = ::resolveOriginalLesson,
                                         onSaveSktjfExtra = viewModel::editSktjfExtraLesson,
-                                        onRecordNittcYearOutcome = affiliationActions.record,
-                                        onSaveNittcYearAffiliation = affiliationActions.complete,
+                                        onConfigureAffiliation = onConfigureAffiliation,
                                         changedLessonForDate = { date, slot -> uiState.changedLessons[date to slot] },
                                         lessonNotes = uiState.lessonNotes,
                                         onShiftDate = viewModel::shiftResultDate,
@@ -3635,8 +3642,7 @@ internal fun OutputScreen(
     resolveLesson: (LocalDate, Int) -> ResolvedLesson?,
     resolveOriginalLesson: (LocalDate, Int) -> ResolvedLesson?,
     onSaveSktjfExtra: (suspend (jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra, jp.linkserver.nittcsc.sktjf.SktjfExtraLessonDraft) -> Boolean)? = null,
-    onRecordNittcYearOutcome: (suspend (Int, jp.linkserver.nittcsc.data.UsageModeEntity?, jp.linkserver.nittcsc.data.NittcProfileEntity?, jp.linkserver.nittcsc.data.NittcYearTransitionEntity?, jp.linkserver.nittcsc.data.NittcYearOutcome) -> Boolean)? = null,
-    onSaveNittcYearAffiliation: (suspend (Int, jp.linkserver.nittcsc.data.UsageModeEntity?, jp.linkserver.nittcsc.data.NittcProfileEntity?, jp.linkserver.nittcsc.data.NittcYearTransitionEntity?, jp.linkserver.nittcsc.data.NittcProfileEntity?, jp.linkserver.nittcsc.data.NittcProfileEntity) -> Boolean)? = null,
+    onConfigureAffiliation: ((Int) -> Unit)? = null,
     changedLessonForDate: (LocalDate, Int) -> ChangedLessonEntity?,
     lessonNotes: List<LessonNoteEntity>,
     onShiftDate: (Long) -> Unit,
@@ -3696,13 +3702,6 @@ internal fun OutputScreen(
     val missingAffiliation = jp.linkserver.nittcsc.logic.missingNittcAffiliation(
         state.usageMode?.mode?.let { name -> jp.linkserver.nittcsc.data.SchedulerUsageMode.entries.firstOrNull { it.name == name } },
         state.nittcProfiles, affiliationDate, upcomingAnnounced, state.nittcYearTransitions)
-    var showAffiliationSettings by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(missingAffiliation) { if (missingAffiliation == null) showAffiliationSettings = false }
-    if (showAffiliationSettings && missingAffiliation != null && onRecordNittcYearOutcome != null && onSaveNittcYearAffiliation != null) {
-        NittcYearTransitionDialog(missingAffiliation, state.usageMode, state.nittcProfiles, state.nittcYearTransitions,
-            onRecordNittcYearOutcome, onSaveNittcYearAffiliation, { showAffiliationSettings = false },
-            announced = upcomingAnnounced && missingAffiliation == academicYearForDate(affiliationDate) + 1)
-    }
     val defaultWeekFocusDate = remember(today) {
         when (today.dayOfWeek) {
             DayOfWeek.SATURDAY -> today.plusDays(2)
@@ -3992,8 +3991,8 @@ internal fun OutputScreen(
                 }
                 }
             }
-        if (missingAffiliation != null && onRecordNittcYearOutcome != null && onSaveNittcYearAffiliation != null) item(key = "nittc-affiliation-reminder") {
-            NittcAffiliationReminder(missingAffiliation) { showAffiliationSettings = true }
+        if (missingAffiliation != null && onConfigureAffiliation != null) item(key = "nittc-affiliation-reminder") {
+            NittcAffiliationReminder(missingAffiliation) { onConfigureAffiliation(missingAffiliation) }
         }
         item {
                 val pagerPageCount = 51

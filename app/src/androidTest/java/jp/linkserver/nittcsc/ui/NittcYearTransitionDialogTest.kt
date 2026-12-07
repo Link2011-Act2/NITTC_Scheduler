@@ -4,7 +4,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.test.espresso.Espresso
+import android.view.KeyEvent
+import androidx.test.platform.app.InstrumentationRegistry
 import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.NittcYearOutcome
 import jp.linkserver.nittcsc.data.UsageModeEntity
@@ -108,7 +109,8 @@ class NittcYearTransitionDialogTest {
 
     @Test fun backDismissesWithoutRecordingOrSaving() {
         show()
-        Espresso.pressBack()
+        compose.onNodeWithText("2027年度の所属").assertExists()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.waitForIdle()
         assertTrue(dismissed)
         assertNull(recorded)

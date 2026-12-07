@@ -17,6 +17,7 @@ import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.logic.NittcAffiliationChange
+import jp.linkserver.nittcsc.logic.NittcAffiliationOverview
 import jp.linkserver.nittcsc.logic.NittcAffiliationPlanner
 import jp.linkserver.nittcsc.logic.NittcAffiliationState
 import jp.linkserver.nittcsc.logic.NittcYearSimulationScenario
@@ -25,6 +26,8 @@ import jp.linkserver.nittcsc.logic.SchoolTermRef
 import jp.linkserver.nittcsc.logic.TimetableTerm
 import jp.linkserver.nittcsc.logic.nittcYearSimulationAvailable
 import jp.linkserver.nittcsc.logic.timetableTermFromSktjfCode
+import jp.linkserver.nittcsc.logic.academicYearForDate
+import jp.linkserver.nittcsc.sktjf.SktjfUpdateKey
 import jp.linkserver.nittcsc.sktjf.SktjfAutomaticCheckResult
 import jp.linkserver.nittcsc.sktjf.checkSimulatedSktjfUpdates
 import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
@@ -61,9 +64,9 @@ internal object NittcYearSimulationSession {
     fun openPanel() { panelOpen = true }
     fun closePanel() { panelOpen = false }
 
-    fun start(scenario: NittcYearSimulationScenario) {
+    fun start(scenario: NittcYearSimulationScenario, real: NittcAffiliationOverview) {
         preferences = InMemorySharedPreferences()
-        state = scenario.initialState()
+        state = scenario.initialState(real)
         lastCheck = null
         runId++
         checkRequest++
@@ -96,21 +99,18 @@ internal object NittcYearSimulationSession {
     }
 
     /** 通常の自動確認と同じ判定を、仮想的な配信状況で行う。時間割の取得・適用は起きない。 */
-    suspend fun check(year: Int, term: String, semestersEnabled: Boolean): SktjfAutomaticCheckResult {
+    suspend fun check(year: Int, term: String, semestersEnabled: Boolean, savedTarget: SktjfUpdateKey? = null): SktjfAutomaticCheckResult {
         val current = state ?: return SktjfAutomaticCheckResult.NoUpdate
         val ref = SchoolTermRef(year, timetableTermFromSktjfCode(term) ?: TimetableTerm.FIRST)
-        val result = when (val checked = checkSimulatedSktjfUpdates(current, ref, semestersEnabled)) {
-            // シミュレーションでは取り込みに進ませない。
-            is SktjfAutomaticCheckResult.Available -> SktjfAutomaticCheckResult.NoUpdate
-            else -> checked
-        }
+        val result = checkSimulatedSktjfUpdates(current, ref, semestersEnabled, savedTarget)
         if (state === current) lastCheck = when (result) {
             is SktjfAutomaticCheckResult.NeedsAffiliation -> R.string.year_simulation_check_needs_affiliation
             is SktjfAutomaticCheckResult.Available -> R.string.year_simulation_check_available
             SktjfAutomaticCheckResult.NoUpdate -> R.string.year_simulation_check_none
             SktjfAutomaticCheckResult.Failed, SktjfAutomaticCheckResult.Stale -> R.string.year_simulation_check_failed
         }
-        return result
+        // 配信済みという確認結果だけを表示し、実際の取り込みは開始しない。
+        return if (result is SktjfAutomaticCheckResult.Available) SktjfAutomaticCheckResult.NoUpdate else result
     }
 
     /** 学校とクラスの設定の保存。通常と同じ判定で、シミュレーション内の状態にだけ反映する。 */
@@ -177,12 +177,19 @@ internal class NittcAffiliationActions(
 )
 
 @Composable
-internal fun rememberNittcAffiliationActions(viewModel: SchedulerViewModel): NittcAffiliationActions {
+internal fun rememberNittcAffiliationActions(viewModel: SchedulerViewModel, checks: SavedAffiliationChecks): NittcAffiliationActions {
     val simulating = NittcYearSimulationSession.activeState != null
-    return remember(viewModel, simulating) {
-        if (simulating) {
-            val session = NittcYearSimulationSession
-            NittcAffiliationActions(session::saveAffiliations, session::record, session::complete)
-        } else NittcAffiliationActions(viewModel::saveNittcAffiliations, viewModel::recordNittcYearOutcome, viewModel::saveNittcYearAffiliation)
+    val year = academicYearForDate(rememberAffiliationDate())
+    return remember(viewModel, simulating, checks, year) {
+        val session = NittcYearSimulationSession
+        val storage = if (simulating) NittcAffiliationActions(session::saveAffiliations, session::record, session::complete)
+            else NittcAffiliationActions(viewModel::saveNittcAffiliations, viewModel::recordNittcYearOutcome, viewModel::saveNittcYearAffiliation)
+        NittcAffiliationActions(save = { expectedMode, expectedProfiles, mode, profiles ->
+            val targets = profiles.filter { it.academicYear == year + 1 ||
+                (it.academicYear == year && expectedMode?.mode == SchedulerUsageMode.NITTC.name && expectedProfiles[it.academicYear] == null) }
+            checks.afterSave(targets) { storage.save(expectedMode, expectedProfiles, mode, profiles) }
+        }, record = storage.record, complete = { targetYear, mode, stored, transition, previous, profile ->
+            checks.afterSave(listOf(profile)) { storage.complete(targetYear, mode, stored, transition, previous, profile) }
+        })
     }
 }

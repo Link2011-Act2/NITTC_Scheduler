@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -46,13 +47,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import jp.linkserver.nittcsc.BuildConfig
 import jp.linkserver.nittcsc.R
+import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.NittcYearOutcome
+import jp.linkserver.nittcsc.logic.NittcAffiliationOverview
 import jp.linkserver.nittcsc.logic.NittcYearSimulationScenario
 import jp.linkserver.nittcsc.logic.NittcYearSimulationState
 import jp.linkserver.nittcsc.logic.SchoolTermRef
 import jp.linkserver.nittcsc.logic.TimetableTerm
 import jp.linkserver.nittcsc.logic.academicYearForDate
 import jp.linkserver.nittcsc.logic.missingNittcAffiliation
+import jp.linkserver.nittcsc.logic.nittcAffiliationOverview
 import jp.linkserver.nittcsc.logic.nittcYearSimulationAvailable
 import jp.linkserver.nittcsc.logic.nittcYearSimulationJumpDates
 import jp.linkserver.nittcsc.sktjf.sktjfAutomaticCheckRelevant
@@ -62,7 +66,8 @@ import jp.linkserver.nittcsc.sktjf.sktjfAutomaticCheckRelevant
  * どの画面からでも条件の変更や終了ができるようにする。アプリ本体の構成はシミュレーションの有無で変えない。
  */
 @Composable
-internal fun NittcYearSimulationFrame(simulation: NittcYearSimulationState?, content: @Composable () -> Unit) {
+internal fun NittcYearSimulationFrame(simulation: NittcYearSimulationState?, realProfiles: List<NittcProfileEntity>,
+    content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         if (simulation != null) NittcYearSimulationBar(simulation)
         Box(Modifier.weight(1f).fillMaxWidth()
@@ -70,7 +75,12 @@ internal fun NittcYearSimulationFrame(simulation: NittcYearSimulationState?, con
             content()
         }
     }
-    if (NittcYearSimulationSession.panelOpen && nittcYearSimulationAvailable(BuildConfig.VERSION_NAME)) NittcYearSimulationPanel()
+    val session = NittcYearSimulationSession
+    if (session.panelOpen && nittcYearSimulationAvailable(BuildConfig.VERSION_NAME)) {
+        val today = rememberCurrentDate()
+        val real = remember(today, realProfiles) { nittcAffiliationOverview(realProfiles, today) }
+        NittcYearSimulationPanel(real)
+    }
 }
 
 @Composable
@@ -100,7 +110,7 @@ private fun NittcYearSimulationBar(simulation: NittcYearSimulationState) {
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun NittcYearSimulationPanel() {
+private fun NittcYearSimulationPanel(real: NittcAffiliationOverview) {
     val session = NittcYearSimulationSession
     Dialog(onDismissRequest = session::closePanel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -118,10 +128,11 @@ internal fun NittcYearSimulationPanel() {
                             color = MaterialTheme.colorScheme.onTertiaryContainer)
                     }
                     SectionTitle(R.string.year_simulation_scenarios)
+                    if (real.current == null) Text(stringResource(R.string.year_simulation_missing_current, real.currentYear))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         NittcYearSimulationScenario.entries.forEach { scenario ->
                             // 選ぶと開始（やり直し）し、通常のアプリ画面へ戻る。
-                            FilterChip(selected = session.state?.scenario == scenario, onClick = { session.start(scenario); session.closePanel() },
+                            FilterChip(selected = session.state?.scenario == scenario, onClick = { session.start(scenario, real); session.closePanel() },
                                 label = { Text(stringResource(scenario.label)) })
                         }
                     }
@@ -129,7 +140,7 @@ internal fun NittcYearSimulationPanel() {
                     if (state == null) {
                         Text(stringResource(R.string.year_simulation_choose), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                        OutlinedButton(onClick = { session.start(state.scenario); session.closePanel() }) {
+                        OutlinedButton(onClick = { session.start(state.scenario, real); session.closePanel() }) {
                             Text(stringResource(R.string.year_simulation_restart))
                         }
                         HorizontalDivider()
@@ -168,7 +179,7 @@ private fun SimulationControls(state: NittcYearSimulationState) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         AssistChip(onClick = { session.update { it.withDate(today.minusDays(1)) } }, label = { Text(stringResource(R.string.year_simulation_previous_day)) })
         AssistChip(onClick = { session.update { it.withDate(today.plusDays(1)) } }, label = { Text(stringResource(R.string.year_simulation_next_day)) })
-        nittcYearSimulationJumpDates().forEach { date ->
+        nittcYearSimulationJumpDates(state.baseYear).forEach { date ->
             AssistChip(onClick = { session.update { it.withDate(date) } },
                 label = { Text(stringResource(R.string.year_simulation_jump, date.monthValue, date.dayOfMonth)) })
         }

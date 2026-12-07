@@ -102,6 +102,27 @@ class SktjfAutomaticUpdateCheckTest {
         assertEquals(listOf(2027 to "S"), calls)
     }
 
+    @Test fun savedAffiliationChecksOnlyRequestedYearAndClassEvenBeforePreparationWindow() = runBlocking {
+        val next = profile.copy(academicYear = 2027, grade = 3, classId = "3I")
+        val snapshot = base.copy(profiles = listOf(profile, next))
+        val key = SktjfUpdateKey(2027, "S", "3I")
+        val doc = document(revision = "2027.S.0").copy(academicYear = 2027, classId = "3I")
+        val discovered = mutableListOf<Pair<Int, String>>()
+        val fetched = mutableListOf<String>()
+        suspend fun check(result: SktjfDiscoveryResult, refused: Boolean = false, handled: String? = null) =
+            checkSktjfUpdates(2026, "S", { snapshot }, { handled },
+                { year, term -> discovered += year to term; result },
+                { _, id -> fetched += id; success(doc) }, savedTarget = key, declined = { refused })
+        val found = SktjfDiscoveryResult.Found(doc.revision)
+        assertEquals(key, (check(found) as SktjfAutomaticCheckResult.Available).offer.key)
+        assertEquals(SktjfAutomaticCheckResult.NoUpdate, check(found, handled = doc.revision))
+        assertEquals(SktjfAutomaticCheckResult.NoUpdate, check(SktjfDiscoveryResult.NotPublished))
+        assertEquals(SktjfAutomaticCheckResult.Failed, check(SktjfDiscoveryResult.NetworkFailure))
+        assertEquals(SktjfAutomaticCheckResult.NoUpdate, check(found, refused = true))
+        assertEquals(List(4) { 2027 to "S" }, discovered)
+        assertEquals(listOf("3I"), fetched)
+    }
+
     @Test fun nextYearWithoutProfileRequiresVerifiedManifest() = runBlocking {
         val nextManifest = SktjfManifest(2027, "S", "2027.S.0", Instant.parse("2027-02-01T00:00:00Z"), emptyList())
         suspend fun check(manifest: SktjfManifest?) = checkSktjfUpdates(2026, "F", { base }, { null },

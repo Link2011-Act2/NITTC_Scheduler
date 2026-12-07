@@ -262,11 +262,12 @@ class SchedulerViewModel(
     internal suspend fun checkSktjfUpdates(year: Int, term: String,
         acknowledged: (jp.linkserver.nittcsc.sktjf.SktjfUpdateKey) -> String?,
         semestersEnabled: Boolean = true,
+        savedTarget: jp.linkserver.nittcsc.sktjf.SktjfUpdateKey? = null,
         declined: (jp.linkserver.nittcsc.sktjf.SktjfUpdateKey) -> Boolean = { false }) =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             val result = jp.linkserver.nittcsc.sktjf.checkSktjfUpdates(year, term, repository::sktjfUpdateSnapshot,
                 acknowledged, sktjfDistribution::discover, sktjfDistribution::fetch, sktjfDistribution::verifiedManifest,
-                semestersEnabled, declined)
+                semestersEnabled, savedTarget, declined)
             val detectedYear = when (result) {
                 is SktjfAutomaticCheckResult.Available -> result.offer.key.academicYear
                 is SktjfAutomaticCheckResult.NeedsAffiliation -> result.year

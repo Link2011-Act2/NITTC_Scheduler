@@ -6,6 +6,8 @@ import jp.linkserver.nittcsc.data.SktjfSourceStateEntity
 import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
 import jp.linkserver.nittcsc.data.NittcYearOutcome
 import jp.linkserver.nittcsc.logic.SchoolTermRef
+import jp.linkserver.nittcsc.logic.SchoolTermTarget
+import jp.linkserver.nittcsc.logic.TimetableTerm
 import jp.linkserver.nittcsc.logic.automaticSchoolTermTargets
 import jp.linkserver.nittcsc.logic.nittcGraduatedForYear
 import jp.linkserver.nittcsc.logic.timetableTermFromSktjfCode
@@ -44,13 +46,21 @@ internal suspend fun checkSktjfUpdates(
     fetch: suspend (String, String) -> SktjfFetchResult,
     manifest: suspend (String) -> SktjfManifest? = { null },
     semestersEnabled: Boolean = true,
+    savedTarget: SktjfUpdateKey? = null,
     declined: (SktjfUpdateKey) -> Boolean = { false }
 ): SktjfAutomaticCheckResult {
     require(year in 1900..9997 && preferredTerm in setOf("S", "F"))
     val before = snapshot()
     if (before.mode != SchedulerUsageMode.NITTC) return SktjfAutomaticCheckResult.NoUpdate
     val current = SchoolTermRef(year, requireNotNull(timetableTermFromSktjfCode(preferredTerm)))
-    for (target in automaticSchoolTermTargets(current, semestersEnabled)) {
+    val targets = if (savedTarget == null) automaticSchoolTermTargets(current, semestersEnabled) else {
+        val term = if (savedTarget.academicYear == year) current else SchoolTermRef(year + 1, TimetableTerm.FIRST)
+        if (savedTarget.academicYear != term.academicYear || savedTarget.term != term.sktjfCode ||
+            before.profiles.none { it.academicYear == term.academicYear && it.classId == savedTarget.classId })
+            return SktjfAutomaticCheckResult.Stale
+        listOf(SchoolTermTarget(term, preparation = term != current))
+    }
+    for (target in targets) {
         val targetYear = target.ref.academicYear
         val term = target.ref.sktjfCode
         if (nittcGraduatedForYear(targetYear, before.profiles, before.yearTransitions)) continue

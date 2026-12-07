@@ -1,16 +1,11 @@
 package jp.linkserver.nittcsc.logic
 
-import jp.linkserver.nittcsc.data.NittcProfileEntity
-import jp.linkserver.nittcsc.data.NittcProgram
 import jp.linkserver.nittcsc.data.NittcYearOutcome
 import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.update.isIntDevBuild
 import java.time.LocalDate
-
-/** シミュレーションの基準年度。2026年度から2027年度への切り替えを再現する。 */
-internal const val NITTC_YEAR_SIMULATION_BASE_YEAR = 2026
 
 /**
  * 開発者向けの年度切り替えシミュレーションの状況。日付・所属・進路の記録・配信状況だけを用意し、
@@ -30,37 +25,34 @@ internal enum class NittcYearSimulationScenario {
     /** 先行配信を受けて進路を保留している。 */
     DEFERRED;
 
-    fun initialState(): NittcYearSimulationState {
-        val base = NITTC_YEAR_SIMULATION_BASE_YEAR
+    fun initialState(real: NittcAffiliationOverview): NittcYearSimulationState {
+        val base = real.currentYear
         val next = base + 1
-        val student = simulationProfile(base, 1, "1-3")
         val baseTerms = setOf(SchoolTermRef(base, TimetableTerm.FIRST), SchoolTermRef(base, TimetableTerm.SECOND))
-        val nextFirst = SchoolTermRef(next, TimetableTerm.FIRST)
-        val march = LocalDate.of(next, 3, 10)
-        val april = LocalDate.of(next, 4, 1)
-        return when (this) {
-            ADVANCE_RELEASE -> state(march, listOf(student), emptyList(), baseTerms + nextFirst)
-            NEW_YEAR_UNSET -> state(april, listOf(simulationProfile(base, 5, "5B")), emptyList(), baseTerms + nextFirst)
-            NEW_YEAR_SET -> state(april, listOf(student, simulationProfile(next, 2, "2M")), emptyList(), baseTerms + nextFirst)
-            NEXT_YEAR_PRESET -> state(LocalDate.of(next, 1, 1), listOf(student), emptyList(), baseTerms)
-            GRADUATED -> state(april, listOf(simulationProfile(base, 5, "5M")),
-                listOf(NittcYearTransitionEntity(next, NittcYearOutcome.GRADUATED.name)), baseTerms + nextFirst)
-            DEFERRED -> state(march, listOf(simulationProfile(base, 2, "2E")),
-                listOf(NittcYearTransitionEntity(next, NittcYearOutcome.DEFERRED.name)), baseTerms + nextFirst)
+        val today = when (this) {
+            ADVANCE_RELEASE, DEFERRED -> LocalDate.of(next, 3, 10)
+            NEXT_YEAR_PRESET -> LocalDate.of(next, 1, 1)
+            else -> LocalDate.of(next, 4, 1)
         }
+        val nextProfile = if (this == NEW_YEAR_SET) {
+            real.next ?: yearAffiliationDraft(next, null, real.current).toProfile(next, real.current)
+        } else null
+        val outcome = when (this) {
+            GRADUATED -> NittcYearOutcome.GRADUATED
+            DEFERRED -> NittcYearOutcome.DEFERRED
+            else -> null
+        }
+        val affiliation = NittcAffiliationState(UsageModeEntity(mode = SchedulerUsageMode.NITTC.name),
+            listOfNotNull(real.current, nextProfile), listOfNotNull(outcome?.let { NittcYearTransitionEntity(next, it.name) }))
+        val published = if (this == NEXT_YEAR_PRESET) baseTerms else baseTerms + SchoolTermRef(next, TimetableTerm.FIRST)
+        return NittcYearSimulationState(this, base, today, affiliation, published)
     }
-
-    private fun state(today: LocalDate, profiles: List<NittcProfileEntity>, transitions: List<NittcYearTransitionEntity>,
-        published: Set<SchoolTermRef>) = NittcYearSimulationState(this, today,
-        NittcAffiliationState(UsageModeEntity(mode = SchedulerUsageMode.NITTC.name), profiles, transitions), published)
 }
-
-private fun simulationProfile(year: Int, grade: Int, classId: String) =
-    NittcProfileEntity(year, NittcProgram.UNDERGRADUATE.name, grade, classId, isDd = false, isInternational = false)
 
 /** シミュレーション内だけの状態。永続化せず、端末の日付や実際の所属・時間割・履歴は変更しない。 */
 internal data class NittcYearSimulationState(
     val scenario: NittcYearSimulationScenario,
+    val baseYear: Int,
     val today: LocalDate,
     val affiliation: NittcAffiliationState,
     val published: Set<SchoolTermRef>
@@ -79,8 +71,7 @@ internal data class NittcYearSimulationState(
 }
 
 /** 年度の切り替えで確認しやすい日付。基準年度の年末・年始と年度末・年度始め。 */
-internal fun nittcYearSimulationJumpDates(): List<LocalDate> {
-    val base = NITTC_YEAR_SIMULATION_BASE_YEAR
+internal fun nittcYearSimulationJumpDates(base: Int): List<LocalDate> {
     return listOf(LocalDate.of(base, 12, 31), LocalDate.of(base + 1, 1, 1), LocalDate.of(base + 1, 3, 31), LocalDate.of(base + 1, 4, 1))
 }
 
