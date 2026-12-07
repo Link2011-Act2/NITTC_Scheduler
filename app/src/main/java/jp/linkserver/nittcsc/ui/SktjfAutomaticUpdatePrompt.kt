@@ -43,8 +43,8 @@ internal fun SktjfAutomaticUpdatePrompt(
     previewTimedUpdate: suspend (SktjfV2Candidate) -> SktjfV2ApplyPreview? = viewModel::previewTimedSktjf,
     recordOutcome: suspend (Int, UsageModeEntity?, NittcProfileEntity?, NittcYearTransitionEntity?, NittcYearOutcome) -> Boolean =
         viewModel::recordNittcYearOutcome,
-    completeOutcome: suspend (Int, UsageModeEntity?, NittcProfileEntity?, NittcYearTransitionEntity?, NittcYearOutcome, NittcProfileEntity) -> Boolean =
-        viewModel::completeNittcYearOutcome,
+    completeOutcome: suspend (Int, UsageModeEntity?, NittcProfileEntity?, NittcYearTransitionEntity?, NittcProfileEntity?, NittcProfileEntity) -> Boolean =
+        viewModel::saveNittcYearAffiliation,
     /** 変わると、確認間隔の記録に従ったうえで自動確認をやり直す。 */
     refreshKey: Int = 0
 ) {

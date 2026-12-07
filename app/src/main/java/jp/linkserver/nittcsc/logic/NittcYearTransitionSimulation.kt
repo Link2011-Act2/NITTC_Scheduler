@@ -40,12 +40,12 @@ internal enum class NittcYearSimulationScenario {
         val april = LocalDate.of(next, 4, 1)
         return when (this) {
             ADVANCE_RELEASE -> state(march, listOf(student), emptyList(), baseTerms + nextFirst)
-            NEW_YEAR_UNSET -> state(april, listOf(student), emptyList(), baseTerms + nextFirst)
+            NEW_YEAR_UNSET -> state(april, listOf(simulationProfile(base, 5, "5B")), emptyList(), baseTerms + nextFirst)
             NEW_YEAR_SET -> state(april, listOf(student, simulationProfile(next, 2, "2M")), emptyList(), baseTerms + nextFirst)
             NEXT_YEAR_PRESET -> state(LocalDate.of(next, 1, 1), listOf(student), emptyList(), baseTerms)
             GRADUATED -> state(april, listOf(simulationProfile(base, 5, "5M")),
                 listOf(NittcYearTransitionEntity(next, NittcYearOutcome.GRADUATED.name)), baseTerms + nextFirst)
-            DEFERRED -> state(march, listOf(student),
+            DEFERRED -> state(march, listOf(simulationProfile(base, 2, "2E")),
                 listOf(NittcYearTransitionEntity(next, NittcYearOutcome.DEFERRED.name)), baseTerms + nextFirst)
         }
     }

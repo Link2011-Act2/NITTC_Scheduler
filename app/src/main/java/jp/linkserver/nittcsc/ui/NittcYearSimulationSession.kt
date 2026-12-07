@@ -123,8 +123,8 @@ internal object NittcYearSimulationSession {
         apply { NittcAffiliationPlanner.record(it, year, expectedMode, expectedProfile, expectedTransition, outcome) }
 
     fun complete(year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
-        expectedTransition: NittcYearTransitionEntity?, outcome: NittcYearOutcome, profile: NittcProfileEntity): Boolean =
-        apply { NittcAffiliationPlanner.complete(it, year, expectedMode, expectedProfile, expectedTransition, outcome, profile) }
+        expectedTransition: NittcYearTransitionEntity?, expectedPrevious: NittcProfileEntity?, profile: NittcProfileEntity): Boolean =
+        apply { NittcAffiliationPlanner.saveYearAffiliation(it, year, expectedMode, expectedProfile, expectedTransition, expectedPrevious, profile) }
 
     private fun apply(plan: (NittcAffiliationState) -> NittcAffiliationChange?): Boolean {
         val current = state ?: return false
@@ -173,7 +173,7 @@ internal fun rememberSktjfNoticePreferences(): SharedPreferences {
 internal class NittcAffiliationActions(
     val save: suspend (UsageModeEntity?, Map<Int, NittcProfileEntity?>, SchedulerUsageMode, List<NittcProfileEntity>) -> Boolean,
     val record: suspend (Int, UsageModeEntity?, NittcProfileEntity?, NittcYearTransitionEntity?, NittcYearOutcome) -> Boolean,
-    val complete: suspend (Int, UsageModeEntity?, NittcProfileEntity?, NittcYearTransitionEntity?, NittcYearOutcome, NittcProfileEntity) -> Boolean
+    val complete: suspend (Int, UsageModeEntity?, NittcProfileEntity?, NittcYearTransitionEntity?, NittcProfileEntity?, NittcProfileEntity) -> Boolean
 )
 
 @Composable
@@ -183,6 +183,6 @@ internal fun rememberNittcAffiliationActions(viewModel: SchedulerViewModel): Nit
         if (simulating) {
             val session = NittcYearSimulationSession
             NittcAffiliationActions(session::saveAffiliations, session::record, session::complete)
-        } else NittcAffiliationActions(viewModel::saveNittcAffiliations, viewModel::recordNittcYearOutcome, viewModel::completeNittcYearOutcome)
+        } else NittcAffiliationActions(viewModel::saveNittcAffiliations, viewModel::recordNittcYearOutcome, viewModel::saveNittcYearAffiliation)
     }
 }

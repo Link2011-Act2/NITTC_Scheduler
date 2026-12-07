@@ -122,13 +122,25 @@ class NittcConfigurationDialogTest {
         assertEquals(mapOf(2025 to null, 2026 to first), result.expected)
     }
 
-    @Test fun nextYearIsHiddenBeforeJanuaryFirst() {
+    @Test fun nextYearIsGreyedOutBeforeJanuaryFirst() {
         val saved = show(nittc, listOf(first), LocalDate.of(2026, 12, 31))
-        // 1月1日より前で先行配信もなければ、来年度の導線そのものを出さない。
+        // 1月1日より前で先行配信もなければ、来年度はグレー表示のまま押せて、理由を案内する。
         compose.onNodeWithText("過去のクラス").assertExists()
-        compose.onNodeWithText("来年度").assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.nittc_next_year_unavailable)).assertDoesNotExist()
+        click("来年度")
+        compose.onNodeWithText(context.getString(R.string.nittc_next_year_unavailable)).assertExists()
+        compose.onNodeWithText("来年度の所属").assertDoesNotExist()
+        compose.onNodeWithText("現在の所属").assertExists()
         click("キャンセル")
         assertNull(saved())
+    }
+
+    @Test fun presetNextYearOpensBeforeJanuary() {
+        // 来年度の所属を設定済みなら、1月1日より前でも通常どおり開ける。
+        show(nittc, listOf(first, NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2M", false, false)), LocalDate.of(2026, 12, 31))
+        click("来年度")
+        compose.onNodeWithText("来年度の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_next_year_unavailable)).assertDoesNotExist()
     }
 
     @Test fun pagesRoundTripWithSystemBackAndBackButton() {

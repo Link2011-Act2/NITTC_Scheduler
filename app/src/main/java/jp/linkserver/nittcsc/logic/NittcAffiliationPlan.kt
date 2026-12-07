@@ -71,20 +71,47 @@ internal object NittcAffiliationPlanner {
         if (expectedMode?.mode != SchedulerUsageMode.NITTC.name || state.mode != expectedMode ||
             state.profiles.singleOrNull { it.academicYear == year } != expectedProfile ||
             state.transitions.singleOrNull { it.academicYear == year } != expectedTransition || expectedProfile != null) return null
+        if (outcome == NittcYearOutcome.GRADUATED) {
+            val previous = state.profiles.singleOrNull { it.academicYear == year - 1 }
+            if (previous.validUndergraduateFor(year - 1)?.grade != 5) return null
+        }
         return NittcAffiliationChange(transitions = listOf(NittcYearTransitionEntity(year, outcome.name)))
     }
 
-    /** 進級・留年・転科／転コース・専攻科進学を、その年度の所属と一緒に記録する。 */
+    /** 初期表示後に直前年度の所属が変更されていた場合も競合として扱う。 */
+    fun saveYearAffiliation(
+        state: NittcAffiliationState, year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
+        expectedTransition: NittcYearTransitionEntity?, expectedPrevious: NittcProfileEntity?, profile: NittcProfileEntity
+    ): NittcAffiliationChange? {
+        if (state.profiles.singleOrNull { it.academicYear == year - 1 } != expectedPrevious) return null
+        return complete(state, year, expectedMode, expectedProfile, expectedTransition, inferYearOutcome(expectedPrevious, profile), profile)
+    }
+
+    /** 判定できた進路と所属を一緒に保存する。進路が不明な場合も、その年度の保留は解除する。 */
     fun complete(
         state: NittcAffiliationState, year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
-        expectedTransition: NittcYearTransitionEntity?, outcome: NittcYearOutcome, profile: NittcProfileEntity
+        expectedTransition: NittcYearTransitionEntity?, outcome: NittcYearOutcome?, profile: NittcProfileEntity
     ): NittcAffiliationChange? {
-        require(outcome in setOf(NittcYearOutcome.PROMOTED, NittcYearOutcome.REPEATED, NittcYearOutcome.TRANSFERRED, NittcYearOutcome.ADVANCED))
+        require(outcome == null || outcome in setOf(NittcYearOutcome.PROMOTED, NittcYearOutcome.REPEATED, NittcYearOutcome.TRANSFERRED, NittcYearOutcome.ADVANCED))
         require(profile.academicYear == year && (outcome != NittcYearOutcome.ADVANCED || profile.program == NittcProgram.ADVANCED.name))
         profile.validateProfile()
         if (expectedMode?.mode != SchedulerUsageMode.NITTC.name || state.mode != expectedMode ||
             state.profiles.singleOrNull { it.academicYear == year } != expectedProfile ||
             state.transitions.singleOrNull { it.academicYear == year } != expectedTransition) return null
-        return NittcAffiliationChange(profiles = listOf(profile), transitions = listOf(NittcYearTransitionEntity(year, outcome.name)))
+        return NittcAffiliationChange(profiles = listOf(profile),
+            transitions = if (outcome == null) emptyList() else listOf(NittcYearTransitionEntity(year, outcome.name)),
+            deletedTransitionYears = if (outcome == null && expectedTransition?.outcome == NittcYearOutcome.DEFERRED.name) setOf(year) else emptySet())
+    }
+}
+
+internal fun inferYearOutcome(previous: NittcProfileEntity?, profile: NittcProfileEntity): NittcYearOutcome? {
+    val prior = previous.validUndergraduateFor(profile.academicYear - 1) ?: return null
+    if (profile.validUndergraduateFor(profile.academicYear) == null || profile.grade !in prior.grade..prior.grade + 1) return null
+    val before = NittcAffiliationSelection.fromProfile(prior.grade, prior.classId)
+    val after = NittcAffiliationSelection.fromProfile(profile.grade, profile.classId)
+    return when {
+        before.course != null && before.course != after.course -> NittcYearOutcome.TRANSFERRED
+        after.grade == before.grade -> NittcYearOutcome.REPEATED
+        else -> NittcYearOutcome.PROMOTED
     }
 }

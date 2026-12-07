@@ -204,7 +204,7 @@ class SktjfAutomaticUpdatePromptTest {
                     SettingsEntity(termStart = today, termEnd = today), 0, {}, fixture.prefs, check)
             }
         }
-        val title = fixture.context.getString(R.string.nittc_year_transition_title, nextYear)
+        val title = fixture.context.getString(R.string.nittc_year_affiliation_title, nextYear)
         compose.waitUntil(10_000) { compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(fixture.prefs.getBoolean(affiliationReminderKey(nextYear), false))
         assertFalse(fixture.prefs.getBoolean("affiliation-prompted:$nextYear", false))

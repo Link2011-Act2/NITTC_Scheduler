@@ -3,6 +3,7 @@ package jp.linkserver.nittcsc.ui
 import android.animation.ValueAnimator
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
@@ -11,6 +12,8 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -37,6 +40,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.NittcProfileEntity
+import jp.linkserver.nittcsc.data.NittcYearOutcome
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.logic.NittcAffiliationDraft
@@ -44,6 +48,8 @@ import jp.linkserver.nittcsc.logic.changedNittcProfiles
 import jp.linkserver.nittcsc.logic.nextYearAffiliationAvailable
 import jp.linkserver.nittcsc.logic.nittcAffiliationOverview
 import jp.linkserver.nittcsc.logic.pastAffiliationYearChoices
+import jp.linkserver.nittcsc.logic.validUndergraduateFor
+import jp.linkserver.nittcsc.logic.yearAffiliationDraft
 import jp.linkserver.nittcsc.ui.components.AffiliationPickerCollapseState
 import jp.linkserver.nittcsc.ui.components.NittcAffiliationPicker
 import jp.linkserver.nittcsc.ui.components.collapseAffiliationPickersOnOutsideTap
@@ -79,7 +85,7 @@ internal fun NittcConfigurationDialog(
     val stored = remember { profiles }
     val overview = remember { nittcAffiliationOverview(stored, today) }
     val currentYear = overview.currentYear
-    // 1月1日より前で先行配信もなければ、来年度の導線そのものを出さない。
+    // 1月1日より前で先行配信も事前設定もなければ、来年度はグレー表示にし、押すと理由を案内する。
     val nextAvailable = remember(nextYearAnnounced) { nextYearAffiliationAvailable(today, nextYearAnnounced, stored) }
     val nextYear = overview.nextYear?.takeIf { nextAvailable }
     var selection by remember { mutableStateOf(mode?.mode?.let { name -> SchedulerUsageMode.entries.firstOrNull { it.name == name } }) }
@@ -88,6 +94,7 @@ internal fun NittcConfigurationDialog(
     // 過去のクラスと来年度の画面で編集中の内容。完了で drafts へ移す。
     var editing by remember { mutableStateOf(NittcAffiliationDraft()) }
     var editingYear by remember { mutableStateOf<Int?>(null) }
+    var showNextUnavailable by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -191,8 +198,18 @@ internal fun NittcConfigurationDialog(
                                         Text(stringResource(R.string.nittc_year_missing, currentYear), style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     NittcAffiliationFields(current, { drafts = drafts + (currentYear to it) }, !saving, pickerCollapse)
-                                    AffiliationNavigationRow(showNext = nextYear != null, enabled = !saving,
-                                        onPast = { open(ConfigPage.PastList) }, onNext = { open(ConfigPage.Next) })
+                                    AffiliationNavigationRow(nextEnabled = nextYear != null, enabled = !saving,
+                                        onPast = { showNextUnavailable = false; open(ConfigPage.PastList) },
+                                        onNext = {
+                                            if (nextYear != null) { showNextUnavailable = false; open(ConfigPage.Next) }
+                                            else showNextUnavailable = true
+                                        })
+                                    AnimatedVisibility(showNextUnavailable,
+                                        enter = if (reducedMotion) EnterTransition.None else expandVertically() + fadeIn(),
+                                        exit = if (reducedMotion) ExitTransition.None else shrinkVertically() + fadeOut()) {
+                                        Text(stringResource(R.string.nittc_next_year_unavailable), style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                                 if (error) Text(stringResource(R.string.nittc_save_failed), color = MaterialTheme.colorScheme.error)
                             }
@@ -262,46 +279,74 @@ private fun ConfigPageLayout(title: String, buttons: @Composable () -> Unit, bod
     }
 }
 
-/**
- * 年度の進路確認から開く、特定の年度だけの所属設定。年度は確認のために表示するだけで変更できない。
- * 学年や組・コースはあらかじめ確定せず、利用者が選ぶまで保存できない。
- */
+/** 内容の高さが変わってもウィンドウを再配置しないよう、全画面の中央にカードを置く。 */
+@Composable
+private fun AffiliationDialogSurface(
+    onDismiss: () -> Unit, pickerCollapse: AffiliationPickerCollapseState,
+    content: @Composable () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(dismissOnClickOutside = false, usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            // カードの外側を押したときだけ閉じる（兄弟要素なので、カード内の操作はここへ届かない）。
+            Box(Modifier.matchParentSize().clickable(interactionSource = null, indication = null, onClick = onDismiss))
+            Surface(shape = AlertDialogDefaults.shape, color = AlertDialogDefaults.containerColor,
+                tonalElevation = AlertDialogDefaults.TonalElevation,
+                modifier = Modifier.padding(24.dp).widthIn(min = 280.dp, max = 560.dp).collapseAffiliationPickersOnOutsideTap(pickerCollapse)) {
+                content()
+            }
+        }
+    }
+}
+
 @Composable
 internal fun NittcYearAffiliationDialog(
-    year: Int, profiles: List<NittcProfileEntity>,
-    onSave: suspend (NittcProfileEntity) -> Boolean,
+    year: Int, stored: NittcProfileEntity?, previous: NittcProfileEntity?, announced: Boolean,
+    onSave: suspend (NittcProfileEntity) -> Boolean, onRecord: suspend (NittcYearOutcome) -> Boolean,
     onDismiss: () -> Unit
 ) {
-    val stored = remember(year) { profiles.singleOrNull { it.academicYear == year } }
-    var draft by remember(year) { mutableStateOf(NittcAffiliationDraft.of(stored)) }
+    val initial = remember { yearAffiliationDraft(year, stored, previous) }
+    val canGraduate = remember { stored == null && previous.validUndergraduateFor(year - 1)?.grade == 5 }
+    var draft by remember { mutableStateOf(initial) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val pickerCollapse = rememberAffiliationPickerCollapseState()
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        modifier = Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse),
-        title = { Text(stringResource(R.string.nittc_year_affiliation_title, year)) },
-        text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                NittcAffiliationFields(draft, { draft = it }, !saving, pickerCollapse)
-                if (error) Text(stringResource(R.string.nittc_save_failed), color = MaterialTheme.colorScheme.error)
+
+    fun submit(action: suspend () -> Boolean) {
+        if (saving) return
+        saving = true
+        error = false
+        scope.launch {
+            try { if (action()) onDismiss() else error = true }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = true }
+            finally { saving = false }
+        }
+    }
+
+    AffiliationDialogSurface({ if (!saving) onDismiss() }, pickerCollapse) {
+        ConfigPageLayout(stringResource(R.string.nittc_year_affiliation_title, year), buttons = {
+            TextButton(enabled = !saving, onClick = {
+                if (stored == null) submit { onRecord(NittcYearOutcome.DEFERRED) } else onDismiss()
+            }) {
+                Text(stringResource(R.string.nittc_year_later))
             }
-        },
-        confirmButton = {
             TextButton(enabled = !saving && draft.complete, onClick = {
                 val profile = draft.toProfile(year, stored) ?: return@TextButton
-                saving = true; error = false
-                scope.launch {
-                    try { if (onSave(profile)) onDismiss() else error = true }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { error = true }
-                    finally { saving = false }
-                }
+                submit { onSave(profile) }
             }) { Text(stringResource(R.string.nittc_save)) }
-        },
-        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text(stringResource(R.string.nittc_cancel)) } }
-    )
+        }) {
+            if (announced) Text(stringResource(R.string.nittc_year_release_available, year))
+            Text(stringResource(R.string.nittc_year_affiliation_prompt))
+            NittcAffiliationFields(draft, { draft = it }, !saving, pickerCollapse)
+            if (canGraduate) {
+                TextButton(enabled = !saving, onClick = { submit { onRecord(NittcYearOutcome.GRADUATED) } }) {
+                    Text(stringResource(R.string.nittc_year_graduated))
+                }
+            }
+            if (error) Text(stringResource(R.string.nittc_save_failed), color = MaterialTheme.colorScheme.error)
+        }
+    }
 }
 
 /** 学年・組／コース・DD生・留学生。既存の所属ピッカーとチェックボックスをそのまま使う。 */
@@ -313,16 +358,19 @@ private fun NittcAffiliationFields(draft: NittcAffiliationDraft, onChange: (Nitt
     Row { Checkbox(draft.international, { onChange(draft.copy(international = it)) }, enabled = enabled); Text(stringResource(R.string.nittc_international), modifier = Modifier.padding(top = 12.dp)) }
 }
 
-/** 左に「← 過去のクラス」、右に「来年度 →」。来年度がまだ設定できない時期は、来年度の導線を出さない。 */
+/** 左に「← 過去のクラス」、右に「来年度 →」。来年度がまだ使えないときはグレー表示のまま押せるようにし、案内を出す。 */
 @Composable
-private fun AffiliationNavigationRow(showNext: Boolean, enabled: Boolean, onPast: () -> Unit, onNext: () -> Unit) {
+private fun AffiliationNavigationRow(nextEnabled: Boolean, enabled: Boolean, onPast: () -> Unit, onNext: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = onPast, enabled = enabled, contentPadding = ButtonDefaults.TextButtonWithIconContentPadding) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null)
             Text(stringResource(R.string.nittc_past_classes))
         }
         Spacer(Modifier.weight(1f))
-        if (showNext) TextButton(onClick = onNext, enabled = enabled, contentPadding = ButtonDefaults.TextButtonWithIconContentPadding) {
+        val disabledColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        TextButton(onClick = onNext, enabled = enabled, contentPadding = ButtonDefaults.TextButtonWithIconContentPadding,
+            colors = if (nextEnabled) ButtonDefaults.textButtonColors()
+                else ButtonDefaults.textButtonColors(contentColor = disabledColor)) {
             Text(stringResource(R.string.nittc_next_year))
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
         }

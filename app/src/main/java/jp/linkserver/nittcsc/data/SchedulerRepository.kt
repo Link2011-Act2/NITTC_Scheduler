@@ -140,10 +140,10 @@ class SchedulerRepository(
             expectedTransition, outcome))
     }
 
-    internal suspend fun completeNittcYearOutcome(year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
-        expectedTransition: NittcYearTransitionEntity?, outcome: NittcYearOutcome, profile: NittcProfileEntity): Boolean = db.withTransaction {
-        applyNittcAffiliationChange(NittcAffiliationPlanner.complete(readNittcAffiliationState(), year, expectedMode, expectedProfile,
-            expectedTransition, outcome, profile))
+    internal suspend fun saveNittcYearAffiliation(year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
+        expectedTransition: NittcYearTransitionEntity?, expectedPrevious: NittcProfileEntity?, profile: NittcProfileEntity): Boolean = db.withTransaction {
+        applyNittcAffiliationChange(NittcAffiliationPlanner.saveYearAffiliation(readNittcAffiliationState(), year, expectedMode, expectedProfile,
+            expectedTransition, expectedPrevious, profile))
     }
 
     private suspend fun readNittcAffiliationState() =

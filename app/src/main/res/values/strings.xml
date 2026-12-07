@@ -49,9 +49,9 @@
     <string name="nittc_select">選択</string>
     <string name="nittc_year_missing">%1$d年度の所属が未設定です</string>
     <string name="nittc_configure_affiliation">所属を設定</string>
-    <string name="nittc_year_transition_title">%1$d年度の進路</string>
-    <string name="nittc_year_transition_question">新年度の状況を選んでください</string>
-    <string name="nittc_year_release_available">%1$d年度の時間割が配信されました</string>
+    <string name="nittc_year_affiliation_prompt">新年度の所属を設定してください</string>
+    <string name="nittc_year_later">後で</string>
+    <string name="nittc_year_release_available">%1$d年度の時間割が先行配信されました</string>
     <string name="nittc_year_promoted">進級</string>
     <string name="nittc_year_repeated">留年</string>
     <string name="nittc_year_transferred">転科・転コース</string>
@@ -67,6 +67,7 @@
     <string name="nittc_next_year_affiliation">来年度の所属</string>
     <string name="nittc_next_year_target">対象：%1$d年度</string>
     <string name="nittc_next_year_description">新年度から使う所属を先に設定します。現在の所属や今の時間割は変わりません。</string>
+    <string name="nittc_next_year_unavailable">来年度の所属は1月1日から設定できます。次年度の時間割が先に配信された場合は、それより前でも設定できます。</string>
     <string name="nittc_year_value">%1$d年度</string>
     <string name="nittc_year_affiliation_title">%1$d年度の所属</string>
     <string name="nittc_attribute_separator">・</string>
@@ -110,7 +111,7 @@
     <string name="cd_next_year">次の年度</string>
     <string name="sktjf_simulation_done">閉じる</string>
     <string name="year_simulation_title">年度切り替えシミュレーション</string>
-    <string name="year_simulation_description">仮想的な日付・所属・配信状況で、進路確認と所属設定の流れを確認します</string>
+    <string name="year_simulation_description">仮想的な日付・所属・配信状況で、新年度の所属設定を試せます</string>
     <string name="year_simulation_banner">シミュレーション中は、通常のアプリ画面が仮想的な日付・所属・配信状況で動きます。所属の設定や進路の選択はシミュレーション内だけに保存され、実際の所属・時間割・課題・履歴・卒業状態は変更されません。配信の取得・時間割の取り込み・通知・ウィジェット・カレンダーにも反映しません。仮想的な日付は所属と年度の切り替えの判定だけに使い、時間割や課題の日付は実際の日付のままです。</string>
     <string name="year_simulation_scenarios">シナリオ</string>
     <string name="year_simulation_choose">シナリオを選ぶと開始し、通常のアプリ画面に戻ります。シミュレーション中は画面上端の表示から、いつでもこの画面を開いたり終了したりできます。</string>
@@ -126,7 +127,7 @@
     <string name="year_simulation_scenario_set">4月1日・新年度の所属が設定済み</string>
     <string name="year_simulation_scenario_preset">1月1日・来年度を事前設定</string>
     <string name="year_simulation_scenario_graduated">卒業済み</string>
-    <string name="year_simulation_scenario_deferred">進路を保留中</string>
+    <string name="year_simulation_scenario_deferred">所属設定を保留中</string>
     <string name="year_simulation_date">仮想的な日付</string>
     <string name="year_simulation_date_value">%1$d年%2$d月%3$d日（%4$d年度）</string>
     <string name="year_simulation_previous_day">前日</string>

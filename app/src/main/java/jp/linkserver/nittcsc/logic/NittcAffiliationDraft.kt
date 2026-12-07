@@ -2,6 +2,7 @@ package jp.linkserver.nittcsc.logic
 
 import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.NittcProgram
+import jp.linkserver.nittcsc.data.validateProfile
 
 /** 学校と所属の設定で編集中の1年度分の所属。学年・組／コース・属性の選択は既存の所属ピッカーと同じ。 */
 internal data class NittcAffiliationDraft(
@@ -24,6 +25,18 @@ internal data class NittcAffiliationDraft(
                 profile?.isDd ?: false, profile?.isInternational ?: false)
         }
     }
+}
+
+internal fun NittcProfileEntity?.validUndergraduateFor(year: Int): NittcProfileEntity? =
+    this?.takeIf { it.academicYear == year && it.program == NittcProgram.UNDERGRADUATE.name &&
+        runCatching { it.validateProfile() }.isSuccess }
+
+/** 対象年度に所属があればその値を使い、未設定のときだけ直前年度から進級後の入力値を作る。 */
+internal fun yearAffiliationDraft(year: Int, stored: NittcProfileEntity?, previous: NittcProfileEntity?): NittcAffiliationDraft {
+    if (stored != null) return NittcAffiliationDraft.of(stored.validUndergraduateFor(year))
+    val prior = previous.validUndergraduateFor(year - 1) ?: return NittcAffiliationDraft()
+    val draft = NittcAffiliationDraft.of(prior)
+    return draft.copy(selection = draft.selection.withGrade((prior.grade + 1).coerceAtMost(5)))
 }
 
 /**

@@ -193,9 +193,9 @@ class SchedulerViewModel(
         expectedTransition: NittcYearTransitionEntity?, outcome: NittcYearOutcome): Boolean =
         kotlinx.coroutines.withContext(Dispatchers.IO) { repository.recordNittcYearOutcome(year, expectedMode, expectedProfile, expectedTransition, outcome) }
 
-    internal suspend fun completeNittcYearOutcome(year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
-        expectedTransition: NittcYearTransitionEntity?, outcome: NittcYearOutcome, profile: NittcProfileEntity): Boolean =
-        kotlinx.coroutines.withContext(Dispatchers.IO) { repository.completeNittcYearOutcome(year, expectedMode, expectedProfile, expectedTransition, outcome, profile) }
+    internal suspend fun saveNittcYearAffiliation(year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
+        expectedTransition: NittcYearTransitionEntity?, expectedPrevious: NittcProfileEntity?, profile: NittcProfileEntity): Boolean =
+        kotlinx.coroutines.withContext(Dispatchers.IO) { repository.saveNittcYearAffiliation(year, expectedMode, expectedProfile, expectedTransition, expectedPrevious, profile) }
 
     private val sktjfDistribution by lazy { jp.linkserver.nittcsc.sktjf.SktjfDistributionClient(jp.linkserver.nittcsc.sktjf.SKTJF_DISTRIBUTION_REPOSITORY,
         beta = jp.linkserver.nittcsc.BuildConfig.VERSION_NAME.contains('-')) }

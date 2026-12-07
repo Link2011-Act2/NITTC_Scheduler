@@ -94,7 +94,7 @@ class NittcYearSimulationAppTest {
         waitFor("2027年度の所属が未設定です")
         compose.onNodeWithText(barDate(LocalDate.of(2027, 4, 1), 2027)).assertExists()
         click("所属を設定")
-        compose.onNodeWithText("2027年度の進路").assertExists()
+        compose.onNodeWithText("2027年度の所属").assertExists()
         click("卒業")
         // 卒業を選ぶと案内は消え、シミュレーション内の記録だけが変わる。
         waitGone("2027年度の所属が未設定です")
@@ -111,16 +111,16 @@ class NittcYearSimulationAppTest {
     @Test fun realAutomaticCheckOffersPathAndSavedAffiliationReachesSettings() {
         session { start(NittcYearSimulationScenario.ADVANCE_RELEASE) }
         // 通常の配信の自動確認が、仮想的な先行配信を検出して進路確認を出す。
-        waitFor("2027年度の時間割が配信されました")
-        click("進級")
+        waitFor(text(R.string.nittc_year_release_available, 2027))
         compose.onNodeWithText("2027年度の所属").assertExists()
-        compose.onNode(hasContentDescription("組")).performClick()
+        compose.onNode(hasContentDescription("コース")).performClick()
         compose.waitForIdle()
-        compose.onNode(hasContentDescription("2")).performClick()
+        compose.onNode(hasContentDescription("E")).performClick()
         compose.waitForIdle()
         click("保存")
         compose.waitUntil(15_000) { NittcYearSimulationSession.state!!.affiliation.profiles.any { it.academicYear == 2027 } }
-        assertEquals("1-2", NittcYearSimulationSession.state!!.affiliation.profiles.single { it.academicYear == 2027 }.classId)
+        assertEquals("2E", NittcYearSimulationSession.state!!.affiliation.profiles.single { it.academicYear == 2027 }.classId)
+        assertEquals("PROMOTED", NittcYearSimulationSession.state!!.affiliation.transitions.single().outcome)
         // 4月1日へ進めると、保存した所属が通常の設定画面の「現在の所属」になる。
         session { update { it.withDate(LocalDate.of(2027, 4, 1)) } }
         waitFor(barDate(LocalDate.of(2027, 4, 1), 2027))
@@ -129,10 +129,22 @@ class NittcYearSimulationAppTest {
         waitFor(text(R.string.nittc_settings_title))
         compose.onAllNodesWithText(text(R.string.nittc_settings_title))[0].performClick()
         compose.waitUntil(15_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(hasContentDescription("組") and hasStateDescription("1-2")).assertExists()
+        compose.onNode(hasContentDescription("コース") and hasStateDescription("2E")).assertExists()
         click("過去のクラス")
         compose.onNodeWithText("1-3").assertExists()
         assertEquals(realBefore, real())
+    }
+
+    @Test fun deferredStudentCanSavePrefilledPromotionFromReminder() {
+        session { start(NittcYearSimulationScenario.DEFERRED) }
+        waitFor("2027年度の所属が未設定です")
+        click("所属を設定")
+        compose.onNode(hasContentDescription("コース") and hasStateDescription("3E")).assertExists()
+        click("保存")
+        waitGone("2027年度の所属が未設定です")
+        val saved = NittcYearSimulationSession.state!!.affiliation
+        assertEquals("3E", saved.profiles.single { it.academicYear == 2027 }.classId)
+        assertEquals("PROMOTED", saved.transitions.single().outcome)
     }
 
     @Test fun movingFromMarchThirtyFirstToAprilFirstUpdatesRealTimetable() {

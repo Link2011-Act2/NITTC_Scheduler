@@ -2540,7 +2540,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                         resolveOriginalLesson = ::resolveOriginalLesson,
                                         onSaveSktjfExtra = viewModel::editSktjfExtraLesson,
                                         onRecordNittcYearOutcome = affiliationActions.record,
-                                        onCompleteNittcYearOutcome = affiliationActions.complete,
+                                        onSaveNittcYearAffiliation = affiliationActions.complete,
                                         changedLessonForDate = { date, slot -> uiState.changedLessons[date to slot] },
                                         lessonNotes = uiState.lessonNotes,
                                         onShiftDate = viewModel::shiftResultDate,
@@ -3636,7 +3636,7 @@ internal fun OutputScreen(
     resolveOriginalLesson: (LocalDate, Int) -> ResolvedLesson?,
     onSaveSktjfExtra: (suspend (jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra, jp.linkserver.nittcsc.sktjf.SktjfExtraLessonDraft) -> Boolean)? = null,
     onRecordNittcYearOutcome: (suspend (Int, jp.linkserver.nittcsc.data.UsageModeEntity?, jp.linkserver.nittcsc.data.NittcProfileEntity?, jp.linkserver.nittcsc.data.NittcYearTransitionEntity?, jp.linkserver.nittcsc.data.NittcYearOutcome) -> Boolean)? = null,
-    onCompleteNittcYearOutcome: (suspend (Int, jp.linkserver.nittcsc.data.UsageModeEntity?, jp.linkserver.nittcsc.data.NittcProfileEntity?, jp.linkserver.nittcsc.data.NittcYearTransitionEntity?, jp.linkserver.nittcsc.data.NittcYearOutcome, jp.linkserver.nittcsc.data.NittcProfileEntity) -> Boolean)? = null,
+    onSaveNittcYearAffiliation: (suspend (Int, jp.linkserver.nittcsc.data.UsageModeEntity?, jp.linkserver.nittcsc.data.NittcProfileEntity?, jp.linkserver.nittcsc.data.NittcYearTransitionEntity?, jp.linkserver.nittcsc.data.NittcProfileEntity?, jp.linkserver.nittcsc.data.NittcProfileEntity) -> Boolean)? = null,
     changedLessonForDate: (LocalDate, Int) -> ChangedLessonEntity?,
     lessonNotes: List<LessonNoteEntity>,
     onShiftDate: (Long) -> Unit,
@@ -3692,14 +3692,16 @@ internal fun OutputScreen(
     }
     // 所属の案内は年度の切り替えを判定する日付（シミュレーション中は仮想的な日付）で決める。
     val affiliationDate = rememberAffiliationDate()
+    val upcomingAnnounced = rememberUpcomingAffiliationAnnounced(affiliationDate)
     val missingAffiliation = jp.linkserver.nittcsc.logic.missingNittcAffiliation(
         state.usageMode?.mode?.let { name -> jp.linkserver.nittcsc.data.SchedulerUsageMode.entries.firstOrNull { it.name == name } },
-        state.nittcProfiles, affiliationDate, rememberUpcomingAffiliationAnnounced(affiliationDate), state.nittcYearTransitions)
+        state.nittcProfiles, affiliationDate, upcomingAnnounced, state.nittcYearTransitions)
     var showAffiliationSettings by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(missingAffiliation) { if (missingAffiliation == null) showAffiliationSettings = false }
-    if (showAffiliationSettings && missingAffiliation != null && onRecordNittcYearOutcome != null && onCompleteNittcYearOutcome != null) {
+    if (showAffiliationSettings && missingAffiliation != null && onRecordNittcYearOutcome != null && onSaveNittcYearAffiliation != null) {
         NittcYearTransitionDialog(missingAffiliation, state.usageMode, state.nittcProfiles, state.nittcYearTransitions,
-            onRecordNittcYearOutcome, onCompleteNittcYearOutcome, { showAffiliationSettings = false })
+            onRecordNittcYearOutcome, onSaveNittcYearAffiliation, { showAffiliationSettings = false },
+            announced = upcomingAnnounced && missingAffiliation == academicYearForDate(affiliationDate) + 1)
     }
     val defaultWeekFocusDate = remember(today) {
         when (today.dayOfWeek) {
@@ -3990,7 +3992,7 @@ internal fun OutputScreen(
                 }
                 }
             }
-        if (missingAffiliation != null && onRecordNittcYearOutcome != null && onCompleteNittcYearOutcome != null) item(key = "nittc-affiliation-reminder") {
+        if (missingAffiliation != null && onRecordNittcYearOutcome != null && onSaveNittcYearAffiliation != null) item(key = "nittc-affiliation-reminder") {
             NittcAffiliationReminder(missingAffiliation) { showAffiliationSettings = true }
         }
         item {

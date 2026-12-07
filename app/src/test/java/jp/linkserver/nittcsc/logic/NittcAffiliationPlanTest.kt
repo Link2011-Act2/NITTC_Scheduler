@@ -82,8 +82,10 @@ class NittcAffiliationPlanTest {
     }
 
     @Test fun graduationAndDeferralRecordOnlyOutcome() {
-        val graduated = state.applying(requireNotNull(NittcAffiliationPlanner.record(state, 2027, mode, null, null, NittcYearOutcome.GRADUATED)))
-        assertEquals(listOf(current), graduated.profiles)
+        assertNull(NittcAffiliationPlanner.record(state, 2027, mode, null, null, NittcYearOutcome.GRADUATED))
+        val fifth = state.copy(profiles = listOf(current.copy(grade = 5, classId = "5M")))
+        val graduated = fifth.applying(requireNotNull(NittcAffiliationPlanner.record(fifth, 2027, mode, null, null, NittcYearOutcome.GRADUATED)))
+        assertEquals(fifth.profiles, graduated.profiles)
         assertTrue(nittcGraduatedForYear(2027, graduated.profiles, graduated.transitions))
         val deferred = state.applying(requireNotNull(NittcAffiliationPlanner.record(state, 2027, mode, null, null, NittcYearOutcome.DEFERRED)))
         assertEquals(listOf(NittcYearTransitionEntity(2027, "DEFERRED")), deferred.transitions)
@@ -95,6 +97,70 @@ class NittcAffiliationPlanTest {
         // 所属が設定済みの年度には卒業・保留を記録しない。
         assertNull(NittcAffiliationPlanner.record(state, 2026, mode, null, null, NittcYearOutcome.GRADUATED))
         assertNull(NittcAffiliationPlanner.record(state, 2027, UsageModeEntity(mode = "GENERIC"), null, null, NittcYearOutcome.DEFERRED))
+    }
+
+    @Test fun yearDraftUsesOnlyTheAdjacentUndergraduateProfile() {
+        for (group in 1..4) {
+            val first = current.copy(classId = "1-$group", isDd = true, isInternational = true)
+            val draft = yearAffiliationDraft(2027, null, first)
+            assertEquals(2, draft.selection.grade)
+            assertNull(draft.selection.course)
+            assertNull(draft.toProfile(2027, null))
+            assertTrue(draft.dd)
+            assertTrue(draft.international)
+        }
+        for (grade in 2..5) for (course in NittcCourse.entries) {
+            val prior = current.copy(grade = grade, classId = "$grade$course", isInternational = true)
+            val nextGrade = if (grade == 5) 5 else grade + 1
+            val next = yearAffiliationDraft(2027, null, prior).toProfile(2027, null)!!
+            assertEquals(nextGrade, next.grade)
+            assertEquals("$nextGrade$course", next.classId)
+            assertTrue(next.isInternational)
+            assertFalse(next.isDd)
+        }
+        val stored = current.copy(academicYear = 2027, classId = "1-2")
+        assertEquals(stored, yearAffiliationDraft(2027, stored, current).toProfile(2027, stored))
+        listOf(null, current.copy(academicYear = 2025), current.copy(grade = 3),
+            current.copy(program = "ADVANCED"), current.copy(additionalAttributesJson = "invalid")).forEach { prior ->
+            assertEquals(NittcAffiliationDraft(), yearAffiliationDraft(2027, null, prior))
+        }
+    }
+
+    @Test fun finalGradeAndCourseDetermineOutcomeIndependentlyOfAttributes() {
+        fun check(prior: NittcProfileEntity, grade: Int, classId: String, expected: NittcYearOutcome?) {
+            val profile = current.copy(academicYear = 2027, grade = grade, classId = classId, isDd = true)
+            val before = state.copy(profiles = listOf(prior))
+            val change = requireNotNull(NittcAffiliationPlanner.saveYearAffiliation(before, 2027, mode, null, null, prior, profile))
+            assertEquals(listOf(profile), change.profiles)
+            assertEquals(expected?.name, change.transitions.singleOrNull()?.outcome)
+        }
+        val second = current.copy(grade = 2, classId = "2E")
+        check(current.copy(classId = "1-4"), 2, "2E", NittcYearOutcome.PROMOTED)
+        check(current, 1, "1-2", NittcYearOutcome.REPEATED)
+        check(second, 3, "3E", NittcYearOutcome.PROMOTED)
+        check(second, 2, "2E", NittcYearOutcome.REPEATED)
+        check(second, 3, "3I", NittcYearOutcome.TRANSFERRED)
+        check(second, 2, "2I", NittcYearOutcome.TRANSFERRED)
+        check(second, 4, "4I", null)
+        check(second, 1, "1-2", null)
+        check(second.copy(grade = 5, classId = "5E"), 5, "5E", NittcYearOutcome.REPEATED)
+    }
+
+    @Test fun unclassifiedAffiliationClearsOnlyDeferralAndStillChecksForConflicts() {
+        val next = current.copy(academicYear = 2027, grade = 3, classId = "3E")
+        val deferred = NittcYearTransitionEntity(2027, "DEFERRED")
+        val old = NittcYearTransitionEntity(2025, "PROMOTED")
+        val before = state.copy(profiles = emptyList(), transitions = listOf(old, deferred))
+        val change = requireNotNull(NittcAffiliationPlanner.saveYearAffiliation(before, 2027, mode, null, deferred, null, next))
+        assertEquals(listOf(next), before.applying(change).profiles)
+        assertEquals(listOf(old), before.applying(change).transitions)
+        val previousRecord = NittcYearTransitionEntity(2027, "ADVANCED")
+        val historical = before.copy(transitions = listOf(previousRecord))
+        val edit = requireNotNull(NittcAffiliationPlanner.saveYearAffiliation(historical, 2027, mode, null, previousRecord, null, next))
+        assertEquals(listOf(previousRecord), historical.applying(edit).transitions)
+        assertNull(NittcAffiliationPlanner.saveYearAffiliation(before, 2027, mode, null, null, null, next))
+        assertNull(NittcAffiliationPlanner.saveYearAffiliation(before, 2027, mode, null, deferred, current, next))
+        assertNull(NittcAffiliationPlanner.saveYearAffiliation(before.applying(change), 2027, mode, null, null, null, next))
     }
 
     @Test fun genericModeSavesNoProfilesAndKeepsExistingOnes() {
