@@ -14,17 +14,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Interceptor
-import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
-import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 sealed class DownloadState {
     data object Idle : DownloadState()
@@ -33,44 +28,28 @@ sealed class DownloadState {
     data class Error(val exception: Throwable) : DownloadState()
 }
 
-class ModelDownloadManager(private val context: Context) {
-    private val client = buildOkHttpClient(authToken = null)
-    private val incompleteSuffix = ".partial"
+internal fun newModelDownloadClient(): OkHttpClient = OkHttpClient.Builder()
+    .followSslRedirects(false)
+    .connectTimeout(30, TimeUnit.SECONDS)
+    .readTimeout(5, TimeUnit.MINUTES)
+    .writeTimeout(5, TimeUnit.MINUTES)
+    .callTimeout(60, TimeUnit.MINUTES)
+    .build()
 
-    private fun buildOkHttpClient(authToken: String?): OkHttpClient {
-        try {
-            val trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
-                override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
-                override fun getAcceptedIssuers(): Array<X509Certificate> = arrayOf()
-            })
-
-            val sslContext = SSLContext.getInstance("SSL")
-            sslContext.init(null, trustAllCerts, java.security.SecureRandom())
-
-            val builder = OkHttpClient.Builder()
-                .sslSocketFactory(sslContext.socketFactory, trustAllCerts[0] as X509TrustManager)
-                .hostnameVerifier { _, _ -> true }
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(5, TimeUnit.MINUTES)
-                .writeTimeout(5, TimeUnit.MINUTES)
-                .callTimeout(60, TimeUnit.MINUTES)
-
-            // リダイレクト先（CDNドメイン）にもAuthorizationヘッダーを引き継ぐ
-            if (!authToken.isNullOrBlank()) {
-                builder.addNetworkInterceptor(Interceptor { chain ->
-                    val req = chain.request().newBuilder()
-                        .header("Authorization", "Bearer $authToken")
-                        .build()
-                    chain.proceed(req)
-                })
-            }
-
-            return builder.build()
-        } catch (e: Exception) {
-            return OkHttpClient()
-        }
+internal fun modelDownloadRequest(modelUrl: String, authToken: String?): Request {
+    val url = modelUrl.toHttpUrl()
+    require(url.isHttps && url.username.isEmpty() && url.password.isEmpty())
+    val request = Request.Builder().url(url)
+    // トークンは配信元へのリクエストにだけ付ける。異なるオリジンへの転送はOkHttpの既定処理に従う。
+    if (url.host == "huggingface.co" && url.port == 443 && !authToken.isNullOrBlank()) {
+        request.header("Authorization", "Bearer $authToken")
     }
+    return request.build()
+}
+
+class ModelDownloadManager(private val context: Context) {
+    private val client = newModelDownloadClient()
+    private val incompleteSuffix = ".partial"
 
     /**
      * Downloads a model file from the specified URL into internal storage.
@@ -79,89 +58,85 @@ class ModelDownloadManager(private val context: Context) {
         try {
             emit(DownloadState.Downloading(0f, 0f))
             
-            // トークンがある場合はNetworkInterceptorでリダイレクト先にも認証ヘッダーを付けるクライアントを使用
-            val httpClient = if (!authToken.isNullOrBlank()) buildOkHttpClient(authToken) else client
-            val request = Request.Builder().url(modelUrl).build()
-            val call = httpClient.newCall(request)
-            
-            val response = call.execute()
-            
-            if (!response.isSuccessful) {
-                val msg = when (response.code) {
-                    401 -> "認証エラー (401): アクセストークンが無効か未設定です"
-                    403 -> "アクセス拒否 (403): HuggingFaceでモデルの利用規約に同意してください"
-                    else -> "ダウンロード失敗: HTTP ${response.code}"
+            val call = client.newCall(modelDownloadRequest(modelUrl, authToken))
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    val msg = when (response.code) {
+                        401 -> "認証エラー (401): アクセストークンが無効か未設定です"
+                        403 -> "アクセス拒否 (403): HuggingFaceでモデルの利用規約に同意してください"
+                        else -> "ダウンロード失敗: HTTP ${response.code}"
+                    }
+                    throw Exception(msg)
                 }
-                throw Exception(msg)
-            }
-            
-            val body = response.body ?: throw Exception("Empty response body")
-            val totalBytes = body.contentLength()
-            var bytesDownloaded = 0L
-            
-            val dir = File(context.filesDir, "models")
-            if (!dir.exists()) dir.mkdirs()
-            
-            val file = File(dir, fileName)
-            val tempFile = File(dir, "$fileName$incompleteSuffix")
-            if (tempFile.exists()) tempFile.delete()
-            val startTime = System.currentTimeMillis()
-            var lastUpdateTime = startTime
 
-            body.byteStream().use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var bytesRead = 0
-                    while (currentCoroutineContext().isActive && input.read(buffer).also { bytesRead = it } != -1) {
-                        output.write(buffer, 0, bytesRead)
-                        bytesDownloaded += bytesRead
-                        
-                        val currentTime = System.currentTimeMillis()
-                        val elapsedSeconds = (currentTime - startTime) / 1000f
-                        
-                        if (currentTime - lastUpdateTime > 500) { // Update every 500ms
-                            val speedMbps = if (elapsedSeconds > 0) {
-                                (bytesDownloaded * 8f) / (1024f * 1024f * elapsedSeconds)
-                            } else 0f
-                            
-                            val progress = if (totalBytes > 0) {
-                                (bytesDownloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                            } else 0f
-                            
-                            // タイムアウト条件：2時間（7200秒）経過＆平均速度が0.1Mbps以下
-                            if (elapsedSeconds > 7200 && speedMbps < 0.1f) {
-                                call.cancel()
-                                tempFile.delete()
-                                throw Exception("ダウンロードがタイムアウトしました: 2時間以上経っており、回線速度が0.1Mbps以下です")
+                val body = response.body ?: throw Exception("Empty response body")
+                val totalBytes = body.contentLength()
+                var bytesDownloaded = 0L
+
+                val dir = File(context.filesDir, "models")
+                if (!dir.exists()) dir.mkdirs()
+
+                val file = File(dir, fileName)
+                val tempFile = File(dir, "$fileName$incompleteSuffix")
+                if (tempFile.exists()) tempFile.delete()
+                val startTime = System.currentTimeMillis()
+                var lastUpdateTime = startTime
+
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var bytesRead = 0
+                        while (currentCoroutineContext().isActive && input.read(buffer).also { bytesRead = it } != -1) {
+                            output.write(buffer, 0, bytesRead)
+                            bytesDownloaded += bytesRead
+
+                            val currentTime = System.currentTimeMillis()
+                            val elapsedSeconds = (currentTime - startTime) / 1000f
+
+                            if (currentTime - lastUpdateTime > 500) { // Update every 500ms
+                                val speedMbps = if (elapsedSeconds > 0) {
+                                    (bytesDownloaded * 8f) / (1024f * 1024f * elapsedSeconds)
+                                } else 0f
+
+                                val progress = if (totalBytes > 0) {
+                                    (bytesDownloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                } else 0f
+
+                                // タイムアウト条件：2時間（7200秒）経過＆平均速度が0.1Mbps以下
+                                if (elapsedSeconds > 7200 && speedMbps < 0.1f) {
+                                    call.cancel()
+                                    tempFile.delete()
+                                    throw Exception("ダウンロードがタイムアウトしました: 2時間以上経っており、回線速度が0.1Mbps以下です")
+                                }
+
+                                emit(DownloadState.Downloading(progress, speedMbps))
+                                lastUpdateTime = currentTime
                             }
-                            
-                            emit(DownloadState.Downloading(progress, speedMbps))
-                            lastUpdateTime = currentTime
+                        }
+
+                        if (!currentCoroutineContext().isActive) {
+                            call.cancel()
+                            tempFile.delete()
+                            throw CancellationException("Download cancelled")
                         }
                     }
-                    
-                    if (!currentCoroutineContext().isActive) {
-                        call.cancel()
-                        tempFile.delete()
-                        throw CancellationException("Download cancelled")
-                    }
+                }
+
+                if (totalBytes > 0 && bytesDownloaded != totalBytes) {
+                    tempFile.delete()
+                    throw Exception("Downloaded file is incomplete")
+                }
+
+                if (file.exists() && !file.delete()) {
+                    tempFile.delete()
+                    throw Exception("Failed to replace existing model file")
+                }
+                if (!tempFile.renameTo(file)) {
+                    tempFile.delete()
+                    throw Exception("Failed to finalize downloaded model")
                 }
             }
 
-            if (totalBytes > 0 && bytesDownloaded != totalBytes) {
-                tempFile.delete()
-                throw Exception("Downloaded file is incomplete")
-            }
-
-            if (file.exists() && !file.delete()) {
-                tempFile.delete()
-                throw Exception("Failed to replace existing model file")
-            }
-            if (!tempFile.renameTo(file)) {
-                tempFile.delete()
-                throw Exception("Failed to finalize downloaded model")
-            }
-            
             emit(DownloadState.Success)
         } catch (e: CancellationException) {
             cleanupIncompleteFile(fileName)
