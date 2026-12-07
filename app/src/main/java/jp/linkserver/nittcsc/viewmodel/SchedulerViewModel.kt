@@ -86,13 +86,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
 
-private data class CoreDataState(
+private data class TimetableData(
     val settings: SettingsEntity?,
     val dayTypeEntities: Map<LocalDate, DayTypeEntity>,
     val dayTypeMap: Map<LocalDate, DayType>,
@@ -100,13 +102,17 @@ private data class CoreDataState(
     val changedLessons: Map<Pair<LocalDate, Int>, ChangedLessonEntity>,
     val lessonNotificationExclusions: List<LessonNotificationExclusionEntity>,
     val lessons: Map<LessonKey, LessonEntity>,
+    val examDaySchedules: Map<LocalDate, ExamDayScheduleEntity>,
+    val examLessons: Map<Pair<LocalDate, Int>, ExamLessonEntity>
+)
+
+private data class CoreDataState(
+    val timetable: TimetableData,
     val tasks: List<TaskEntity>,
     val incompleteTasks: List<TaskEntity>,
     val plans: List<PlanEntity>,
     val incompletePlans: List<PlanEntity>,
-    val lessonNotes: List<LessonNoteEntity>,
-    val examDaySchedules: Map<LocalDate, ExamDayScheduleEntity>,
-    val examLessons: Map<Pair<LocalDate, Int>, ExamLessonEntity>
+    val lessonNotes: List<LessonNoteEntity>
 )
 
 private data class SettingsBundle(
@@ -128,7 +134,7 @@ private data class SyncAndDesignState(
 )
 
 private data class ExtraLessonState(val resolver: SktjfExtraLessonResolver?, val invalid: Boolean,
-    val mode: UsageModeEntity?, val profiles: List<NittcProfileEntity>, val transitions: List<NittcYearTransitionEntity>,
+    val mode: UsageModeEntity?, val profiles: List<NittcProfileEntity>,
     val lessons: List<SktjfExtraLessonEntity>, val sources: List<SktjfSourceStateEntity>, val timed: SktjfTimedSchedule? = null,
     val groups: List<SktjfSelectionGroupEntity> = emptyList(), val elective: jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule? = null)
 
@@ -359,66 +365,54 @@ class SchedulerViewModel(
         ExamDataBundle(schedules, lessons)
     }
 
-    private val extraLessonFlow = combine(repository.usageModeFlow, repository.nittcProfilesFlow, repository.sktjfExtraLessonsFlow,
-        repository.nittcYearTransitionsFlow, repository.sktjfSourceStatesFlow) { mode, profiles, lessons, transitions, sources ->
+    private val lessonRows = repository.lessonsFlow.distinctUntilChanged()
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1)
+
+    private val extraLessonFlow = combine(
+        repository.usageModeFlow.distinctUntilChanged(),
+        repository.nittcProfilesFlow.distinctUntilChanged(),
+        repository.sktjfExtraLessonsFlow.distinctUntilChanged(),
+        repository.sktjfSourceStatesFlow.distinctUntilChanged(),
+        repository.sktjfSelectionGroupsFlow.distinctUntilChanged()
+    ) { storedMode, profiles, lessons, sources, groups ->
+        val mode = storedMode?.mode?.let { value -> SchedulerUsageMode.entries.firstOrNull { it.name == value } }
         val result = runCatching {
-            val usageMode = mode?.mode?.let(SchedulerUsageMode::valueOf)
-            SktjfExtraLessonResolver.create(usageMode, profiles, lessons)
+            SktjfExtraLessonResolver.create(mode, profiles, lessons, groups, sources) to
+                jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule.create(mode, profiles, groups, lessons, sources)
         }
-        ExtraLessonState(result.getOrNull(), result.isFailure, mode, profiles, transitions, lessons, sources)
-    }.combine(repository.sktjfSelectionGroupsFlow) { extra, groups ->
-        val mode = extra.mode?.mode?.let { value -> SchedulerUsageMode.entries.firstOrNull { it.name == value } }
-        val result=runCatching {
-            SktjfExtraLessonResolver.create(mode, extra.profiles, extra.lessons, groups, extra.sources) to
-                jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule.create(mode, extra.profiles, groups, extra.lessons, extra.sources)
-        }
-        extra.copy(resolver=result.getOrNull()?.first, elective=result.getOrNull()?.second,
-            invalid=extra.invalid || result.isFailure,groups=groups)
-    }.combine(repository.lessonsFlow) { extra, rows ->
+        ExtraLessonState(result.getOrNull()?.first, result.isFailure || (mode == null && storedMode?.mode != null),
+            storedMode, profiles, lessons, sources, groups = groups, elective = result.getOrNull()?.second)
+    }.combine(lessonRows) { extra, rows ->
         val mode = extra.mode?.mode?.let { value -> SchedulerUsageMode.entries.firstOrNull { it.name == value } }
         extra.copy(timed = SktjfTimedSchedule.create(mode, extra.profiles, extra.sources, rows, extra.lessons))
     }.flowOn(Dispatchers.Default)
 
-    private val coreDataFlow: kotlinx.coroutines.flow.Flow<CoreDataState> = combine(
-        combine(
-            combine(
-                repository.settingsFlow,
-                repository.dayTypesFlow,
-                repository.longBreaksFlow,
-                repository.changedLessonsFlow,
-                repository.lessonNotificationExclusionsFlow
-            ) { settings: SettingsEntity?, dayTypes: List<DayTypeEntity>, longBreaks: List<LongBreakEntity>, changedLessons: List<ChangedLessonEntity>, exclusions: List<LessonNotificationExclusionEntity> ->
-                SettingsBundle(settings, dayTypes, longBreaks, changedLessons, exclusions)
-            },
-            repository.lessonsFlow,
-            repository.tasksFlow,
-            repository.incompleteTasksFlow
-        ) { baseData, lessons: List<LessonEntity>, tasks: List<TaskEntity>, incompleteTasks: List<TaskEntity> ->
-            Pair(baseData, Triple(lessons, tasks, incompleteTasks))
-        },
-        repository.plansFlow,
-        repository.incompletePlansFlow,
-        repository.lessonNotesFlow,
+    private val timetableDataFlow = combine(
+        combine(repository.settingsFlow, repository.dayTypesFlow, repository.longBreaksFlow,
+            repository.changedLessonsFlow, repository.lessonNotificationExclusionsFlow, ::SettingsBundle),
+        lessonRows,
         examDataFlow
-    ) { base, plans: List<PlanEntity>, incompletePlans: List<PlanEntity>, lessonNotes: List<LessonNoteEntity>, examData: ExamDataBundle ->
-        val (baseData, taskPart) = base
-        val (lessons, tasks, incompleteTasks) = taskPart
-        CoreDataState(
-            settings = baseData.settings,
-            dayTypeEntities = baseData.dayTypes.map { it.forTimetable(baseData.settings?.enableAbTimetable != false) }.associateBy { it.date },
-            dayTypeMap = baseData.dayTypes.map { it.forTimetable(baseData.settings?.enableAbTimetable != false) }.associate { it.date to it.dayType },
-            longBreaks = baseData.longBreaks,
-            changedLessons = baseData.changedLessons.associateBy { it.date to it.slotIndex },
-            lessonNotificationExclusions = baseData.lessonNotificationExclusions,
-            lessons = lessons.map { it.forTimetable(baseData.settings?.enableAbTimetable != false) }.associateBy { it.lessonKey() },
-            tasks = tasks,
-            incompleteTasks = incompleteTasks,
-            plans = plans,
-            incompletePlans = incompletePlans,
-            lessonNotes = lessonNotes,
-            examDaySchedules = examData.daySchedules.filter { baseData.settings?.enableExamTimetable != false }.associateBy { it.date },
-            examLessons = examData.lessons.filter { baseData.settings?.enableExamTimetable != false }.associateBy { it.date to it.slotIndex }
+    ) { base, lessons, examData ->
+        val abEnabled = base.settings?.enableAbTimetable != false
+        val days = base.dayTypes.map { it.forTimetable(abEnabled) }.associateBy { it.date }
+        TimetableData(
+            settings = base.settings,
+            dayTypeEntities = days,
+            dayTypeMap = days.mapValues { it.value.dayType },
+            longBreaks = base.longBreaks,
+            changedLessons = base.changedLessons.associateBy { it.date to it.slotIndex },
+            lessonNotificationExclusions = base.lessonNotificationExclusions,
+            lessons = lessons.map { it.forTimetable(abEnabled) }.associateBy { it.lessonKey() },
+            examDaySchedules = examData.daySchedules.filter { base.settings?.enableExamTimetable != false }.associateBy { it.date },
+            examLessons = examData.lessons.filter { base.settings?.enableExamTimetable != false }.associateBy { it.date to it.slotIndex }
         )
+    }.flowOn(Dispatchers.Default)
+
+    private val coreDataFlow = combine(
+        combine(timetableDataFlow, repository.tasksFlow, repository.incompleteTasksFlow, ::Triple),
+        repository.plansFlow, repository.incompletePlansFlow, repository.lessonNotesFlow
+    ) { (timetable, tasks, incompleteTasks), plans, incompletePlans, notes ->
+        CoreDataState(timetable, tasks, incompleteTasks, plans, incompletePlans, notes)
     }
 
     val uiState: StateFlow<SchedulerUiState> = combine(
@@ -429,20 +423,20 @@ class SchedulerViewModel(
             initialized
         ) { core, dayOfWeek, resultDate, isInitialized ->
             SchedulerUiState(
-                settings = core.settings,
-                dayTypeEntities = core.dayTypeEntities,
-                dayTypeMap = core.dayTypeMap,
-                longBreaks = core.longBreaks,
-                changedLessons = core.changedLessons,
-                lessonNotificationExclusions = core.lessonNotificationExclusions,
-                lessons = core.lessons,
+                settings = core.timetable.settings,
+                dayTypeEntities = core.timetable.dayTypeEntities,
+                dayTypeMap = core.timetable.dayTypeMap,
+                longBreaks = core.timetable.longBreaks,
+                changedLessons = core.timetable.changedLessons,
+                lessonNotificationExclusions = core.timetable.lessonNotificationExclusions,
+                lessons = core.timetable.lessons,
                 tasks = core.tasks,
                 incompleteTasks = core.incompleteTasks,
                 plans = core.plans,
                 incompletePlans = core.incompletePlans,
                 lessonNotes = core.lessonNotes,
-                examDaySchedules = core.examDaySchedules,
-                examLessons = core.examLessons,
+                examDaySchedules = core.timetable.examDaySchedules,
+                examLessons = core.timetable.examLessons,
                 selectedDayOfWeek = dayOfWeek,
                 selectedResultDate = resultDate,
                 initialized = isInitialized
@@ -464,7 +458,9 @@ class SchedulerViewModel(
         state.copy(sktjfExtraResolver = extra.resolver, sktjfTimedSchedule = extra.timed, sktjfElectiveSchedule = extra.elective,
             sktjfSelectionGroups = extra.groups, sktjfExtraDataError = extra.invalid, sktjfExtraLessons = extra.lessons,
             sktjfSourceStates = extra.sources,
-            usageMode = extra.mode, nittcProfiles = extra.profiles, nittcYearTransitions = extra.transitions)
+            usageMode = extra.mode, nittcProfiles = extra.profiles)
+    }.combine(repository.nittcYearTransitionsFlow) { state, transitions ->
+        state.copy(nittcYearTransitions = transitions)
     }.combine(appUpdates?.state ?: MutableStateFlow(GoldyState())) { state, update ->
         state.copy(appUpdate = update)
     }.stateIn(

@@ -23,7 +23,7 @@ import jp.linkserver.nittcsc.logic.academicYearStart
 import jp.linkserver.nittcsc.logic.applyChangedLesson
 import jp.linkserver.nittcsc.logic.firstSemesterRange
 import jp.linkserver.nittcsc.logic.formatExamPeriodLabel
-import jp.linkserver.nittcsc.logic.generateClassSlots
+import jp.linkserver.nittcsc.logic.ClassSlot
 import jp.linkserver.nittcsc.logic.rebuildDayType
 import jp.linkserver.nittcsc.logic.shouldAdvanceAcademicYear
 import jp.linkserver.nittcsc.logic.timetableTermForDate
@@ -1174,6 +1174,9 @@ class SchedulerRepository(
 
         if (dateBounds.start > dateBounds.endInclusive) return emptyList()
 
+        val slots = settings.basicClassSlots()
+        val changedLessons = dao.getChangedLessonsInRange(dateBounds.start, dateBounds.endInclusive)
+            .associateBy { it.date to it.slotIndex }
         val regular = buildList {
             for (date in dateBounds.start.toDateRange(dateBounds.endInclusive)) {
                 if (date in examScheduleDates) {
@@ -1207,32 +1210,27 @@ class SchedulerRepository(
 
                 val dayKey = dayTypeEntity?.overrideLessonDayOfWeek ?: date.dayOfWeek.value
                 val lessonDayType = dayTypeEntity?.overrideLessonDayType ?: dayType
-                val slots = generateClassSlots(
-                    settings.periodsPerDay, settings.periodDurationMin, settings.breakBetweenPeriodsMin,
-                    settings.lunchBreakMin, settings.firstPeriodStartHour, settings.firstPeriodStartMinute,
-                    settings.periodLabelStyle, settings.lunchAfterPeriod
+                val year = academicYearForDate(date)
+                val timetableTerm = timetableTermForDate(
+                    date, settings.enableSemesterTimetables, settings.secondTermStartMonth, settings.secondTermStartDay
                 )
+                val cycle = if (lessonDayType == DayType.B) SktjfCycle.B else SktjfCycle.A
                 for (slot in slots) {
                     if ((date to slot.index) in cancelledLessons) continue
-                    val timetableTerm = timetableTermForDate(
-                        date, settings.enableSemesterTimetables,
-                        settings.secondTermStartMonth, settings.secondTermStartDay
-                    )
                     val lesson = lessons[
-                        LessonKey(academicYearForDate(date), timetableTerm, dayKey, slot.index)
+                        LessonKey(year, timetableTerm, dayKey, slot.index)
                     ]
-                    val cycle = if (lessonDayType == DayType.B) SktjfCycle.B else SktjfCycle.A
-                    val timed = timedSchedule.resolve(academicYearForDate(date), timetableTerm, dayKey, slot.index + 1, date, cycle)
+                    val timed = timedSchedule.resolve(year, timetableTerm, dayKey, slot.index + 1, date, cycle)
                     val timedBase = when (timed) {
                         SktjfTimedSlotResult.Unmanaged -> lesson?.let { resolveLesson(lessonDayType, it) }
                         is SktjfTimedSlotResult.Managed -> (timed.selection as? SktjfWeekSelection.Selected)?.value?.resolvedLesson()
                     }
-                    val base = when (val elective = electiveSchedule.resolve(academicYearForDate(date), timetableTerm, dayKey, slot.index + 1, date, cycle)) {
+                    val base = when (val elective = electiveSchedule.resolve(year, timetableTerm, dayKey, slot.index + 1, date, cycle)) {
                         jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult.Unmanaged -> timedBase
                         jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult.Unconfirmed -> null
                         is jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult.Managed -> elective.selectedLesson()
                     }
-                    val resolved = applyChangedLesson(base, dao.getChangedLesson(date, slot.index)) ?: continue
+                    val resolved = applyChangedLesson(base, changedLessons[date to slot.index]) ?: continue
                     if (resolved.subject.isBlank()) continue
 
                     add(
@@ -1248,7 +1246,6 @@ class SchedulerRepository(
                 }
             }
         }
-        val slots = settings.basicClassSlots()
         val extras = jp.linkserver.nittcsc.sktjf.additionalCalendarLessons(dateBounds, settings, slots,
             dayTypeMap, cancelledLessons, examScheduleDates, extraResolver).filterNot { item ->
             val day = dayTypeMap[item.date]
@@ -1636,47 +1633,8 @@ class SchedulerRepository(
         fromTime: LocalTime = LocalTime.now()
     ): Pair<LocalDate, LocalTime>? {
         val settings = dao.getSettings() ?: return null
-        val strictTeacherMatching = useTeacherMatching && !teacher.isNullOrBlank()
-
-        val slots = generateClassSlots(
-            periodsPerDay = settings.periodsPerDay,
-            periodDurationMin = settings.periodDurationMin,
-            breakBetweenPeriodsMin = settings.breakBetweenPeriodsMin,
-            lunchBreakMin = settings.lunchBreakMin,
-            firstPeriodStartHour = settings.firstPeriodStartHour,
-            firstPeriodStartMinute = settings.firstPeriodStartMinute,
-            periodLabelStyle = settings.periodLabelStyle,
-            lunchAfterPeriod = settings.lunchAfterPeriod
-        )
-
-        suspend fun search(requireTeacherMatch: Boolean): Pair<LocalDate, LocalTime>? {
-            for (date in fromDate.toDateRange(settings.termEnd)) {
-                if (date.dayOfWeek.value !in 1..5) continue
-
-                val dayTypeEntity = dao.getEffectiveDayType(date)
-                val dayType = dayTypeEntity?.dayType ?: DayType.A
-                if (dayType == DayType.HOLIDAY) continue
-
-                for (slot in slots) {
-                    if (date == fromDate && slot.start < fromTime) continue
-                    val slotIndex = slot.index
-                    if (dao.getCancelledLesson(date, slotIndex) != null) continue
-                    val resolved = resolveEffectiveLessonForDate(date, slotIndex) ?: continue
-
-                    val matches = lessonMatchesSearch(
-                        resolved = resolved,
-                        subject = subject,
-                        teacher = teacher,
-                        requireTeacherMatch = requireTeacherMatch
-                    )
-
-                    if (matches) return date to slot.start
-                }
-            }
-            return null
-        }
-
-        return search(strictTeacherMatching) ?: if (strictTeacherMatching) search(false) else null
+        return findLessonDateTime(subject, teacher.takeIf { useTeacherMatching }, fromDate.toDateRange(settings.termEnd),
+            settings.basicClassSlots()) { date, time -> date != fromDate || time >= fromTime }
     }
 
     suspend fun calculatePreviousLessonDateTime(
@@ -1687,57 +1645,9 @@ class SchedulerRepository(
         currentTime: LocalTime = LocalTime.now()
     ): Pair<LocalDate, LocalTime>? {
         val settings = dao.getSettings() ?: return null
-        val strictTeacherMatching = useTeacherMatching && !teacher.isNullOrBlank()
-
-        val slots = generateClassSlots(
-            periodsPerDay = settings.periodsPerDay,
-            periodDurationMin = settings.periodDurationMin,
-            breakBetweenPeriodsMin = settings.breakBetweenPeriodsMin,
-            lunchBreakMin = settings.lunchBreakMin,
-            firstPeriodStartHour = settings.firstPeriodStartHour,
-            firstPeriodStartMinute = settings.firstPeriodStartMinute,
-            periodLabelStyle = settings.periodLabelStyle,
-            lunchAfterPeriod = settings.lunchAfterPeriod
-        )
-
-        suspend fun search(requireTeacherMatch: Boolean): Pair<LocalDate, LocalTime>? {
-            var date = fromDate
-            while (date >= settings.termStart) {
-                if (date.dayOfWeek.value !in 1..5) {
-                    date = date.minusDays(1)
-                    continue
-                }
-
-                val dayTypeEntity = dao.getEffectiveDayType(date)
-                val dayType = dayTypeEntity?.dayType ?: DayType.A
-                if (dayType == DayType.HOLIDAY) {
-                    date = date.minusDays(1)
-                    continue
-                }
-
-                for (slot in slots.sortedByDescending { it.index }) {
-                    if (date == fromDate && slot.start >= currentTime) continue
-                    val slotIndex = slot.index
-                    if (dao.getCancelledLesson(date, slotIndex) != null) continue
-                    val resolved = resolveEffectiveLessonForDate(date, slotIndex) ?: continue
-
-                    val matches = lessonMatchesSearch(
-                        resolved = resolved,
-                        subject = subject,
-                        teacher = teacher,
-                        requireTeacherMatch = requireTeacherMatch
-                    )
-
-                    if (matches) return date to slot.start
-                }
-
-                date = date.minusDays(1)
-            }
-
-            return null
-        }
-
-        return search(strictTeacherMatching) ?: if (strictTeacherMatching) search(false) else null
+        val dates = generateSequence(fromDate) { it.minusDays(1) }.takeWhile { it >= settings.termStart }
+        return findLessonDateTime(subject, teacher.takeIf { useTeacherMatching }, dates,
+            settings.basicClassSlots().sortedByDescending { it.index }) { date, time -> date != fromDate || time < currentTime }
     }
 
     suspend fun calculateNextLessonDateTimeSkipCurrent(
@@ -1748,84 +1658,36 @@ class SchedulerRepository(
         currentTime: LocalTime = LocalTime.now()
     ): Pair<LocalDate, LocalTime>? {
         val settings = dao.getSettings() ?: return null
-        val strictTeacherMatching = useTeacherMatching && !teacher.isNullOrBlank()
+        // 当日の次の時限を優先し、翌日からは期間末までを調べる。
+        val dates = sequence {
+            yield(fromDate)
+            yieldAll(fromDate.plusDays(1).toDateRange(settings.termEnd))
+        }
+        return findLessonDateTime(subject, teacher.takeIf { useTeacherMatching }, dates,
+            settings.basicClassSlots()) { date, time -> date != fromDate || time > currentTime }
+    }
 
-        val slots = generateClassSlots(
-            periodsPerDay = settings.periodsPerDay,
-            periodDurationMin = settings.periodDurationMin,
-            breakBetweenPeriodsMin = settings.breakBetweenPeriodsMin,
-            lunchBreakMin = settings.lunchBreakMin,
-            firstPeriodStartHour = settings.firstPeriodStartHour,
-            firstPeriodStartMinute = settings.firstPeriodStartMinute,
-            periodLabelStyle = settings.periodLabelStyle,
-            lunchAfterPeriod = settings.lunchAfterPeriod
-        )
-        
-        val startDate = fromDate
-
-        suspend fun searchToday(requireTeacherMatch: Boolean): Pair<LocalDate, LocalTime>? {
-            val dayTypeEntity = dao.getEffectiveDayType(startDate)
-            val dayType = dayTypeEntity?.dayType ?: DayType.A
-            if (startDate.dayOfWeek.value in 1..5 && dayType != DayType.HOLIDAY) {
-                for (slot in slots) {
-                    if (slot.start <= currentTime) continue
-
-                    val slotIndex = slot.index
-                    if (dao.getCancelledLesson(startDate, slotIndex) != null) continue
-                    val resolved = resolveEffectiveLessonForDate(startDate, slotIndex) ?: continue
-
-                    val matches = lessonMatchesSearch(
-                        resolved = resolved,
-                        subject = subject,
-                        teacher = teacher,
-                        requireTeacherMatch = requireTeacherMatch
-                    )
-
-                    if (matches) {
-                        return startDate to slot.start
-                    }
-                }
+    private suspend fun findLessonDateTime(
+        subject: String,
+        teacher: String?,
+        dates: Sequence<LocalDate>,
+        slots: List<ClassSlot>,
+        include: (LocalDate, LocalTime) -> Boolean
+    ): Pair<LocalDate, LocalTime>? {
+        var subjectMatch: Pair<LocalDate, LocalTime>? = null
+        for (date in dates) {
+            if (date.dayOfWeek.value !in 1..5 || dao.getEffectiveDayType(date)?.dayType == DayType.HOLIDAY) continue
+            for (slot in slots) {
+                if (!include(date, slot.start) || dao.getCancelledLesson(date, slot.index) != null) continue
+                val resolved = resolveEffectiveLessonForDate(date, slot.index) ?: continue
+                if (!lessonMatchesSearch(resolved, subject, teacher, requireTeacherMatch = false)) continue
+                val match = date to slot.start
+                if (teacher.isNullOrBlank() || lessonMatchesSearch(resolved, subject, teacher, requireTeacherMatch = true))
+                    return match
+                if (subjectMatch == null) subjectMatch = match
             }
-            return null
         }
-
-        suspend fun searchAfterToday(requireTeacherMatch: Boolean): Pair<LocalDate, LocalTime>? {
-            for (date in startDate.plusDays(1).toDateRange(settings.termEnd)) {
-                if (date.dayOfWeek.value !in 1..5) continue
-
-                val dayTypeEntity = dao.getEffectiveDayType(date)
-                val dayType = dayTypeEntity?.dayType ?: DayType.A
-                if (dayType == DayType.HOLIDAY) continue
-
-                for (slot in slots) {
-                    val slotIndex = slot.index
-                    if (dao.getCancelledLesson(date, slotIndex) != null) continue
-                    val resolved = resolveEffectiveLessonForDate(date, slotIndex) ?: continue
-
-                    val matches = lessonMatchesSearch(
-                        resolved = resolved,
-                        subject = subject,
-                        teacher = teacher,
-                        requireTeacherMatch = requireTeacherMatch
-                    )
-
-                    if (matches) {
-                        return date to slot.start
-                    }
-                }
-            }
-            return null
-        }
-
-        searchToday(strictTeacherMatching)?.let { return it }
-        searchAfterToday(strictTeacherMatching)?.let { return it }
-
-        if (strictTeacherMatching) {
-            searchToday(false)?.let { return it }
-            return searchAfterToday(false)
-        }
-
-        return null
+        return subjectMatch
     }
 
     private fun lessonMatchesSearch(

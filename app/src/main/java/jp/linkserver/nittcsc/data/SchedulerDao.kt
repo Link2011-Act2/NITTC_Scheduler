@@ -160,6 +160,9 @@ interface SchedulerDao {
     @Query("SELECT * FROM changed_lessons ORDER BY date, slotIndex")
     suspend fun getChangedLessonsOnce(): List<ChangedLessonEntity>
 
+    @Query("SELECT * FROM changed_lessons WHERE date BETWEEN :start AND :end")
+    suspend fun getChangedLessonsInRange(start: LocalDate, end: LocalDate): List<ChangedLessonEntity>
+
     @Query("SELECT * FROM changed_lessons WHERE date = :date AND slotIndex = :slotIndex LIMIT 1")
     suspend fun getChangedLesson(date: LocalDate, slotIndex: Int): ChangedLessonEntity?
 

@@ -39,6 +39,24 @@ class AcademicYearRepositoryTest {
     }
 
     @Test
+    fun lessonSearchKeepsTimeBoundariesAndTeacherFallbackOrder() = runBlocking {
+        val monday = LocalDate.of(2026, 4, 6)
+        repository.initialize(monday)
+        val first = dao.getSettings()!!.basicClassSlots().first().start
+        val tuesday = monday.plusDays(1)
+        for ((date, teacher) in listOf(monday to "佐藤", tuesday to "山田、鈴木")) {
+            repository.upsertLesson(2026, TimetableTerm.FIRST, date.dayOfWeek.value, 0,
+                LessonDraft(weeklySubject = "数学", weeklyTeacher = teacher))
+        }
+
+        assertEquals(monday to first, repository.calculateNextLessonDateTime("数学", null, false, monday, first))
+        assertEquals(tuesday to first, repository.calculateNextLessonDateTimeSkipCurrent("数学", null, false, monday, first))
+        assertEquals(monday to first, repository.calculatePreviousLessonDateTime("数学", null, false, tuesday, first))
+        assertEquals(tuesday to first, repository.calculateNextLessonDateTime("数学", "鈴木", true, monday, first))
+        assertEquals(monday to first, repository.calculateNextLessonDateTime("数学", "未登録", true, monday, first))
+    }
+
+    @Test
     fun preparingNextAcademicYearTwicePreservesEnteredLessons() = runBlocking {
         val preparationDate = LocalDate.of(2027, 2, 1)
         repository.initialize(preparationDate)
