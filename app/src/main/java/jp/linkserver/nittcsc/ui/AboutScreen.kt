@@ -1,5 +1,7 @@
 package jp.linkserver.nittcsc.ui
 
+import jp.linkserver.goldy.compose.notificationStatus
+
 import jp.linkserver.nittcsc.TrickuildMetadata
 
 import android.content.Context
@@ -65,7 +67,7 @@ fun AboutScreen(
     onCheckForUpdates: suspend () -> CheckOutcome,
     onOssLicenses: () -> Unit = {},
     onUpdateAvailable: (UpdateCandidate) -> Unit = {},
-    availableUpdate: UpdateCandidate? = null,
+    updateState: jp.linkserver.goldy.GoldyState = jp.linkserver.goldy.GoldyState(),
     onOpenUpdateCenter: () -> Unit = {},
     hasSavedUpdate: Boolean = false
 ) {
@@ -96,21 +98,18 @@ fun AboutScreen(
     var showChannelDialog by remember { mutableStateOf(false) }
     var showVersionDetailsDialog by remember { mutableStateOf(false) }
     var checkingUpdates by remember { mutableStateOf(false) }
-    var updateStatus by remember { mutableStateOf<String?>(null) }
+    val availableUpdate = updateState.availableUpdate
+    val checking = checkingUpdates || updateState.checking
+    val labels = goldyNotificationStrings()
+    val updateStatus = notificationStatus(updateState.copy(checking = checking), labels.copy(
+        available = availableUpdate?.let { stringResource(R.string.about_update_available, it.release.tag) } ?: labels.available
+    ))
 
     fun startUpdateCheck() {
-        if (checkingUpdates) return
+        if (checking) return
         checkingUpdates = true
-        updateStatus = resources.getString(R.string.about_update_checking)
         scope.launch {
-            val result = onCheckForUpdates()
-            checkingUpdates = false
-            updateStatus = when(result) {
-                is CheckOutcome.Available -> resources.getString(R.string.about_update_available,result.update.release.tag)
-                is CheckOutcome.Failure, is CheckOutcome.Throttled -> resources.getString(R.string.goldy_update_failed)
-                is CheckOutcome.Incomplete -> resources.getString(R.string.goldy_update_incomplete)
-                else -> resources.getString(R.string.about_update_latest)
-            }
+            try { onCheckForUpdates() } finally { checkingUpdates = false }
         }
     }
 
@@ -148,17 +147,14 @@ fun AboutScreen(
                         val canOpenUpdate = availableUpdate != null || hasSavedUpdate
                         AboutUpdateCard(
                             description = stringResource(R.string.about_update_section_help),
-                            status = when {
-                                hasSavedUpdate -> stringResource(R.string.about_update_saved)
-                                availableUpdate != null -> stringResource(R.string.about_update_available, availableUpdate.release.tag)
-                                else -> updateStatus ?: stringResource(R.string.goldy_update_idle)
-                            },
+                            status = if (hasSavedUpdate && availableUpdate == null && updateState.lastOutcome == null)
+                                stringResource(R.string.about_update_saved) else updateStatus,
                             actionLabel = stringResource(if (canOpenUpdate) R.string.goldy_update_view else R.string.about_update_check_button),
                             onCheck = {
                                 if (hasSavedUpdate) onOpenUpdateCenter()
                                 else availableUpdate?.let(onUpdateAvailable) ?: startUpdateCheck()
-                            }, checking = checkingUpdates && !canOpenUpdate,
-                            hasResult = updateStatus != null || canOpenUpdate
+                            }, checking = checking && !canOpenUpdate,
+                            hasResult = updateState.lastOutcome != null || canOpenUpdate
                         )
                     }
                     AboutActionGroup(

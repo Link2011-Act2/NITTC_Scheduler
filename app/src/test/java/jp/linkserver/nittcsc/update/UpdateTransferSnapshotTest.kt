@@ -12,6 +12,10 @@ class UpdateTransferSnapshotTest {
     @Test fun catalogSnapshotRoundTripsWithoutSerializingInstallAuthority() {
         val raw=UpdateTransferSnapshot.encode(candidate)
         assertEquals(candidate,UpdateTransferSnapshot.decode(raw))
+        val incomplete = candidate.copy(catalogComplete = false)
+        assertEquals(incomplete, UpdateTransferSnapshot.decode(UpdateTransferSnapshot.encode(incomplete)))
+        val legacy = JSONObject(raw).apply { remove("catalogComplete") }
+        assertEquals(incomplete, UpdateTransferSnapshot.decode(legacy.toString()))
         assertFalse(raw.contains("InstallRequest")); assertFalse(raw.contains("VerifiedApk"))
     }
     @Test fun changedAssetCannotReuseTheSamePresentationIdentity() {

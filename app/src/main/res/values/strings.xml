@@ -924,8 +924,12 @@
     <string name="warning_advanced_time_lunch_first_not_connected">昼休みを先頭に置く場合は、1つ目の授業の直前につながるようにしてください。</string>
     <string name="warning_advanced_time_lunch_last_not_connected">昼休みを最後に置く場合は、最後の授業の直後につながるようにしてください。</string>
     <string name="warning_advanced_time_lunch_middle_not_connected">昼休みは前後の授業の間にぴったり入るようにしてください。</string>
-    <string name="label_update_show_latest_for_testing">最新ビルドを常にアップデートとして扱う</string>
-    <string name="desc_update_show_latest_for_testing">IntDev 用のデバッグ設定です。自分より新しいバージョンでなくても、GitHub の最新 Release を更新ありとして扱います。</string>
+    <string name="label_update_show_latest_for_testing">バージョン比較を無視</string>
+    <string name="desc_update_show_latest_for_testing">IntDev 用のデバッグ設定です。同じまたは古いバージョンでも条件を満たす最高バージョンの Release を更新候補にします。</string>
+    <string name="label_update_ignore_check_interval_for_testing">自動確認の間隔を無視</string>
+    <string name="desc_update_ignore_check_interval_for_testing">IntDev 用のデバッグ設定です。自動確認時のキャッシュ有効期間を無視します（レート制限は維持されます）。</string>
+    <string name="label_update_ignore_ignored_versions_for_testing">無視済みバージョンも通知</string>
+    <string name="desc_update_ignore_ignored_versions_for_testing">IntDev 用のデバッグ設定です。無視設定されたバージョンも更新通知の対象にします。</string>
     <string name="label_disable_tutorial_first_time_check_for_testing">チュートリアルの初回判定を無効化</string>
     <string name="desc_disable_tutorial_first_time_check_for_testing">IntDev 用の一時設定です。オンの間は表示済みの案内も、画面へ入り直した時などに再表示します。アプリを再起動するとオフに戻ります。</string>
     <string name="label_update_current_version_override_for_testing">アップデート確認用の現在バージョン</string>
@@ -1432,4 +1436,6 @@
     <string name="sktjf_elective_confirm">選択を確定</string>
     <string name="sktjf_elective_acknowledge">確認</string>
     <string name="sktjf_elective_removed">選択していた授業が配信から削除されました。時間割を確認してください。</string>
+    <string name="about_update_no_releases">公開されたリリースはありません</string>
+    <string name="about_update_no_eligible">このチャンネルの更新はありません</string>
 </resources>

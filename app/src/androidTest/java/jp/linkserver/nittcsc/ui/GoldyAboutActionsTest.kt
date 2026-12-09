@@ -23,7 +23,7 @@ class GoldyAboutActionsTest(private val mode: UiDesignMode) {
         var saved by mutableStateOf(false)
         var checks=0;var opens=0;var savedOpens=0
         val check: suspend () -> CheckOutcome={checks++;available=candidate;CheckOutcome.Available(candidate)}
-        compose.setContent { AppTheme(mode, darkTheme=false, dynamicColor=false) { AboutScreen(onBack={}, availableUpdate=available, hasSavedUpdate=saved,
+        compose.setContent { AppTheme(mode, darkTheme=false, dynamicColor=false) { AboutScreen(onBack={}, updateState = jp.linkserver.goldy.GoldyState(availableUpdate = available), hasSavedUpdate=saved,
             onOpenUpdateCenter={savedOpens++}, onUpdateAvailable={opens++}, onCheckForUpdates=check) } }
         fun label(id:Int)=compose.activity.getString(id)
         compose.onAllNodesWithText(label(R.string.about_update_check_button)).assertCountEquals(1)

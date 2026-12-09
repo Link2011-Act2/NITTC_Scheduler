@@ -1913,7 +1913,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                         },
                         onOssLicenses = { showOssLicenses = true },
                         onUpdateAvailable = { openUpdateOverview() },
-                        availableUpdate = uiState.appUpdate.availableUpdate,
+                        updateState = uiState.appUpdate,
                         onOpenUpdateCenter = { openUpdateOverview() },
                         hasSavedUpdate = updateTransferState.hasTransfer || updateTransferState.restoring
                     )

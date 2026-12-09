@@ -80,9 +80,13 @@ import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.logic.PeriodLabelStyle
 import jp.linkserver.nittcsc.update.clearDismissedUpdateNotification
 import jp.linkserver.nittcsc.update.getUpdateCurrentVersionOverrideForTesting
+import jp.linkserver.nittcsc.update.isIgnoredVersionsBypassedForTesting
 import jp.linkserver.nittcsc.update.isIntDevBuild
 import jp.linkserver.nittcsc.update.isShowLatestReleaseForTestingEnabled
+import jp.linkserver.nittcsc.update.isUpdateCheckIntervalIgnoredForTesting
+import jp.linkserver.nittcsc.update.setIgnoredVersionsBypassedForTesting
 import jp.linkserver.nittcsc.update.setShowLatestReleaseForTestingEnabled
+import jp.linkserver.nittcsc.update.setUpdateCheckIntervalIgnoredForTesting
 import jp.linkserver.nittcsc.update.setUpdateCurrentVersionOverrideForTesting
 import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
 import jp.linkserver.nittcsc.ui.components.SettingsSection
@@ -268,6 +272,12 @@ fun SettingsScreen(
     if (showSktjfSimulation && isIntDev) SktjfTimelineSimulationDialog(onDismiss = { showSktjfSimulation = false })
     var showLatestReleaseForTesting by remember {
         mutableStateOf(isShowLatestReleaseForTestingEnabled(context, currentVersionName))
+    }
+    var ignoreCheckIntervalForTesting by remember {
+        mutableStateOf(isUpdateCheckIntervalIgnoredForTesting(context, currentVersionName))
+    }
+    var ignoreIgnoredVersionsForTesting by remember {
+        mutableStateOf(isIgnoredVersionsBypassedForTesting(context, currentVersionName))
     }
     var updateCurrentVersionOverrideForTesting by remember {
         mutableStateOf(getUpdateCurrentVersionOverrideForTesting(context, currentVersionName))
@@ -726,6 +736,28 @@ fun SettingsScreen(
                             onCheckedChange = { enabled ->
                                 showLatestReleaseForTesting = enabled
                                 setShowLatestReleaseForTestingEnabled(context, currentVersionName, enabled)
+                            }
+                        )
+                    }
+                    item("label_update_ignore_check_interval_for_testing") {
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.label_update_ignore_check_interval_for_testing),
+                            description = stringResource(R.string.desc_update_ignore_check_interval_for_testing),
+                            checked = ignoreCheckIntervalForTesting,
+                            onCheckedChange = { enabled ->
+                                ignoreCheckIntervalForTesting = enabled
+                                setUpdateCheckIntervalIgnoredForTesting(context, currentVersionName, enabled)
+                            }
+                        )
+                    }
+                    item("label_update_ignore_ignored_versions_for_testing") {
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.label_update_ignore_ignored_versions_for_testing),
+                            description = stringResource(R.string.desc_update_ignore_ignored_versions_for_testing),
+                            checked = ignoreIgnoredVersionsForTesting,
+                            onCheckedChange = { enabled ->
+                                ignoreIgnoredVersionsForTesting = enabled
+                                setIgnoredVersionsBypassedForTesting(context, currentVersionName, enabled)
                             }
                         )
                     }

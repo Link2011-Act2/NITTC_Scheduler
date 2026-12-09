@@ -49,6 +49,7 @@ class PyriteAboutMigrationTest(
         var oss = 0
         var checks = 0
         var cardColor = 0
+        val updateState = androidx.compose.runtime.mutableStateOf(jp.linkserver.goldy.GoldyState())
         var densityScale = 1f
         compose.setContent {
             val density = LocalDensity.current
@@ -64,8 +65,8 @@ class PyriteAboutMigrationTest(
                     }
                     AboutScreen(onBack = { backs++ }, onCheckForUpdates = {
                         checks++
-                        jp.linkserver.goldy.CheckOutcome.UpToDate
-                    }, onOssLicenses = { oss++ })
+                        jp.linkserver.goldy.CheckOutcome.UpToDate.also { updateState.value = jp.linkserver.goldy.GoldyState(lastOutcome = it) }
+                    }, updateState = updateState.value, onOssLicenses = { oss++ })
                 }
             }
         }

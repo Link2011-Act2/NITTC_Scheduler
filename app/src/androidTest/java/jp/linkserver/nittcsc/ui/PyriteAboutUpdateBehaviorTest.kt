@@ -24,11 +24,12 @@ class PyriteAboutUpdateBehaviorTest(private val mode: UiDesignMode) {
         val responses = Channel<CheckOutcome>(Channel.UNLIMITED)
         var checks = 0
         var available = 0
+        var lastOutcome by mutableStateOf<CheckOutcome?>(null)
         var candidate by mutableStateOf<UpdateCandidate?>(null)
         compose.setContent {
             AppTheme(mode, darkTheme = false, dynamicColor = false) {
-                AboutScreen({}, onCheckForUpdates = { checks++; responses.receive().also { if(it is CheckOutcome.Available) candidate=it.update } },
-                    onUpdateAvailable = { available++ }, availableUpdate = candidate)
+                AboutScreen({}, onCheckForUpdates = { checks++; responses.receive().also { lastOutcome=it; if(it is CheckOutcome.Available) candidate=it.update } },
+                    onUpdateAvailable = { available++ }, updateState = jp.linkserver.goldy.GoldyState(availableUpdate = candidate, lastOutcome = lastOutcome))
             }
         }
         val check = compose.onNodeWithText(text(R.string.about_update_check_button))
