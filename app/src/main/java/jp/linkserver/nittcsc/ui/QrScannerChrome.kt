@@ -31,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -54,6 +55,9 @@ import jp.linkserver.nittcsc.logic.QrScannerVisualState
 @Composable
 internal fun QrScannerChrome(
     visual: QrScannerVisualState,
+    largeFrame: Int? = null,
+    firstMissing: Int = 0,
+    onCancelLarge: () -> Unit = {},
     preview: PreviewView?,
     active: Boolean,
     fragmentSession: Any,
@@ -90,7 +94,10 @@ internal fun QrScannerChrome(
                     Text(stringResource(R.string.qr_title), style = MaterialTheme.typography.titleLarge,
                         color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = titleMaxWidth))
-                    if (visual.total > 0) {
+                    if (largeFrame != null && visual.total > 0) {
+                        Text(stringResource(R.string.qrf_received, visual.received, visual.total,
+                            100 * visual.received / visual.total), style = MaterialTheme.typography.labelMedium)
+                    } else if (visual.total > 0) {
                         key(fragmentSession) {
                             QrFragmentDotIndicator(visual.total, receivedFragmentIndices, fragmentReceiptTimes, active,
                                 visual.phase == QrScannerPhase.Completed, Modifier.weight(1f).padding(start = 8.dp))
@@ -114,6 +121,15 @@ internal fun QrScannerChrome(
                 modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(start = 24.dp, end = 96.dp, bottom = 38.dp)
                     .background(colors.surface.copy(alpha = 0.75f), MaterialTheme.shapes.large).padding(12.dp))
+        }
+        if (largeFrame != null && largeFrame >= 0 && visual.received < visual.total) {
+            Surface(modifier = Modifier.align(Alignment.BottomStart).windowInsetsPadding(WindowInsets.navigationBars).padding(12.dp),
+                shape = MaterialTheme.shapes.medium) {
+                Column(Modifier.padding(8.dp)) {
+                    Text(stringResource(R.string.qrf_missing, largeFrame + 1, firstMissing + 1))
+                    androidx.compose.material3.TextButton(onClick = onCancelLarge) { Text(stringResource(R.string.btn_cancel)) }
+                }
+            }
         }
         val galleryDescription = stringResource(R.string.qr_read_image)
         FilledTonalIconButton(onClick = onGallery, enabled = galleryEnabled,

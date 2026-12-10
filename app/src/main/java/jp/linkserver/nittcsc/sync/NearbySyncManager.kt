@@ -16,6 +16,7 @@ import com.google.android.gms.nearby.connection.PayloadTransferUpdate
 import com.google.android.gms.nearby.connection.Strategy
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.CURRENT_SYNC_PROTOCOL_VERSION
+import jp.linkserver.nittcsc.data.ownerDigests
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SYNC_PROTOCOL_VERSION_KEY
 import jp.linkserver.nittcsc.data.requireCompatibleSyncProtocols
@@ -28,7 +29,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,8 +81,10 @@ class NearbySyncManager(
 
     private var localName: String = Build.MODEL
     var conflictAutoNewerFirst: Boolean = false
-    private var receivedPayloadChannel = Channel<JSONObject>(Channel.BUFFERED)
-    private val payloadBuffer = mutableMapOf<Long, ByteArray>()
+    private var connection: NearbyAttachmentWire? = null
+
+    private fun wire(endpointId: String) = checkNotNull(connection?.takeIf { it.endpoint == endpointId })
+    private fun closeConnection() { connection?.close(); connection = null }
     private var standbyActive = false
     private val requestedConnectionIds = mutableSetOf<String>()
     private val endpointInitiatorMap = mutableMapOf<String, Boolean>()
@@ -124,9 +126,7 @@ class NearbySyncManager(
             )
             return
         }
-        receivedPayloadChannel.close()
-        receivedPayloadChannel = Channel(Channel.BUFFERED)
-        payloadBuffer.clear()
+        closeConnection()
 
         _state.value = NearbyState(phase = NearbyPhase.SEARCHING, message = "近くのデバイスを検索中...")
 
@@ -179,6 +179,12 @@ class NearbySyncManager(
 
     fun acceptConnection() {
         val endpointId = _state.value.pendingEndpointId ?: return
+        if (connection?.endpoint == endpointId) return
+        closeConnection()
+        connection = NearbyAttachmentWire(appContext, connectionsClient, endpointId) { percent ->
+            if (_state.value.phase == NearbyPhase.SYNCING) _state.value = _state.value.copy(
+                message = appContext.getString(R.string.sync_file_percent, percent))
+        }
         connectionsClient.acceptConnection(endpointId, payloadCallback)
         _state.value = _state.value.copy(
             pendingAuthCode = null,
@@ -206,8 +212,7 @@ class NearbySyncManager(
         connectionsClient.stopAdvertising()
         connectionsClient.stopDiscovery()
         connectionsClient.stopAllEndpoints()
-        receivedPayloadChannel.close()
-        payloadBuffer.clear()
+        closeConnection()
         requestedConnectionIds.clear()
         endpointInitiatorMap.clear()
         scope.cancel()
@@ -218,6 +223,10 @@ class NearbySyncManager(
 
     private val connectionLifecycleCallback = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
+            if (connection != null || (_state.value.pendingAuthCode != null && _state.value.pendingEndpointId != endpointId)) {
+                connectionsClient.rejectConnection(endpointId)
+                return
+            }
             endpointInitiatorMap[endpointId] = requestedConnectionIds.contains(endpointId)
             _state.value = _state.value.copy(
                 phase = NearbyPhase.AUTH_CONFIRM,
@@ -231,10 +240,7 @@ class NearbySyncManager(
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
             if (result.status.isSuccess) {
                 endpointInitiatorMap[endpointId] = endpointInitiatorMap[endpointId] ?: requestedConnectionIds.contains(endpointId)
-                // チャンネルをリセット（stopAll や前回の同期で閉じられている可能性があるため）
-                receivedPayloadChannel.close()
-                receivedPayloadChannel = Channel(Channel.BUFFERED)
-                payloadBuffer.clear()
+                if (connection?.endpoint != endpointId) { connectionsClient.disconnectFromEndpoint(endpointId); return }
                 _state.value = _state.value.copy(
                     phase = NearbyPhase.SYNCING,
                     pendingEndpointId = endpointId,
@@ -250,12 +256,15 @@ class NearbySyncManager(
                     message = "接続失敗: ${result.status.statusMessage ?: "不明なエラー"}",
                     isError = true
                 )
+                if (connection?.endpoint == endpointId) closeConnection()
                 requestedConnectionIds -= endpointId
                 endpointInitiatorMap.remove(endpointId)
             }
         }
 
         override fun onDisconnected(endpointId: String) {
+            if (connection?.endpoint != endpointId) return
+            closeConnection()
             requestedConnectionIds -= endpointId
             endpointInitiatorMap.remove(endpointId)
             val current = _state.value
@@ -286,18 +295,11 @@ class NearbySyncManager(
 
     private val payloadCallback = object : PayloadCallback() {
         override fun onPayloadReceived(endpointId: String, payload: Payload) {
-            if (payload.type == Payload.Type.BYTES) {
-                payloadBuffer[payload.id] = payload.asBytes() ?: return
-            }
+            connection?.takeIf { it.endpoint == endpointId }?.received(payload)
         }
 
         override fun onPayloadTransferUpdate(endpointId: String, update: PayloadTransferUpdate) {
-            if (update.status == PayloadTransferUpdate.Status.SUCCESS) {
-                val bytes = payloadBuffer.remove(update.payloadId) ?: return
-                val text = String(bytes, Charsets.UTF_8)
-                val json = runCatching { JSONObject(text) }.getOrNull() ?: return
-                receivedPayloadChannel.trySend(json)
-            }
+            connection?.takeIf { it.endpoint == endpointId }?.update(update)
         }
     }
 
@@ -307,13 +309,10 @@ class NearbySyncManager(
             val handshakeOutgoing = JSONObject()
                 .put("type", MESSAGE_TYPE_HANDSHAKE)
                 .put(SYNC_PROTOCOL_VERSION_KEY, CURRENT_SYNC_PROTOCOL_VERSION)
-            connectionsClient.sendPayload(
-                endpointId,
-                Payload.fromBytes(handshakeOutgoing.toString().toByteArray(Charsets.UTF_8))
-            )
+            wire(endpointId).sendControl(handshakeOutgoing)
 
-            val handshakeIncoming = withTimeoutOrNull(20_000L) {
-                receivedPayloadChannel.receive()
+            val handshakeIncoming = withTimeoutOrNull(15 * 60_000L) {
+                wire(endpointId).readControl()
             } ?: throw Exception("タイムアウト: 相手の同期バージョンを確認できませんでした。")
             requireCurrentSyncProtocol(handshakeIncoming)
             if (handshakeIncoming.optString("type") != MESSAGE_TYPE_HANDSHAKE) {
@@ -324,13 +323,10 @@ class NearbySyncManager(
             val outgoing = JSONObject()
                 .put("type", MESSAGE_TYPE_SYNC)
                 .put("payload", localPayload)
-            connectionsClient.sendPayload(
-                endpointId,
-                Payload.fromBytes(outgoing.toString().toByteArray(Charsets.UTF_8))
-            )
+            wire(endpointId).sendControl(outgoing)
 
-            val incoming = withTimeoutOrNull(20_000L) {
-                receivedPayloadChannel.receive()
+            val incoming = withTimeoutOrNull(15 * 60_000L) {
+                wire(endpointId).readControl()
             } ?: throw Exception("タイムアウト: 相手からのデータを受信できませんでした。")
 
             if (incoming.optString("type") != MESSAGE_TYPE_SYNC) {
@@ -361,36 +357,40 @@ class NearbySyncManager(
                         phase = NearbyPhase.SYNCING,
                         message = "相手端末の競合解決を待っています..."
                     )
-                    applyMergedFromPeerAndVerify(endpointId)
+                    applyMergedFromPeerAndVerify(endpointId, localPayload)
                 }
             } else {
-                applySyncAndVerify(endpointId, localPayload, remotePayload, emptyMap(), sendMergedToPeer = false)
+                if (isInitiator) applySyncAndVerify(endpointId, localPayload, remotePayload, emptyMap())
+                else applyMergedFromPeerAndVerify(endpointId, localPayload)
             }
-        } catch (e: Exception) {
-            _state.value = _state.value.copy(
-                phase = NearbyPhase.ERROR,
-                message = "同期失敗: ${e.message}",
-                isError = true
-            )
-        }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) { syncFailed(endpointId, e) }
+          catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (e: Exception) { syncFailed(endpointId, e) }
+    }
+
+    private fun syncFailed(endpointId: String, error: Exception) {
+        if (connection?.endpoint != endpointId) return
+        closeConnection()
+        connectionsClient.disconnectFromEndpoint(endpointId)
+        _state.value = _state.value.copy(phase = NearbyPhase.ERROR, isError = true,
+            message = if (error is jp.linkserver.nittcsc.data.SyncProtocolMismatchException) error.message.orEmpty()
+                      else appContext.getString(R.string.sync_files_failed))
     }
 
     fun applyConflictResolutions(resolutions: Map<String, SyncChoice>) {
+        if (_state.value.phase != NearbyPhase.CONFLICT) return
         val localStr = _state.value.pendingLocalPayload ?: return
         val remoteStr = _state.value.pendingRemotePayload ?: return
         val endpointId = _state.value.pendingEndpointId ?: return
+        _state.value = _state.value.copy(phase = NearbyPhase.SYNCING)
         scope.launch {
             try {
                 val local = JSONObject(localStr)
                 val remote = JSONObject(remoteStr)
-                applySyncAndVerify(endpointId, local, remote, resolutions, sendMergedToPeer = true)
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(
-                    phase = NearbyPhase.ERROR,
-                    message = "同期失敗: ${e.message}",
-                    isError = true
-                )
-            }
+                applySyncAndVerify(endpointId, local, remote, resolutions)
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) { syncFailed(endpointId, e) }
+          catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (e: Exception) { syncFailed(endpointId, e) }
         }
     }
 
@@ -398,31 +398,25 @@ class NearbySyncManager(
         endpointId: String,
         localPayload: JSONObject,
         remotePayload: JSONObject,
-        resolutions: Map<String, SyncChoice>,
-        sendMergedToPeer: Boolean
+        resolutions: Map<String, SyncChoice>
     ) {
-        val merged = withContext(Dispatchers.IO) {
-            val merged = buildMergeWithResolutions(localPayload, remotePayload, resolutions)
-            repository.applySyncPayload(merged)
-            merged
-        }
-
-        if (sendMergedToPeer) {
-            val mergedOutgoing = JSONObject()
-                .put("type", MESSAGE_TYPE_MERGED)
-                .put("payload", merged)
-            connectionsClient.sendPayload(
-                endpointId,
-                Payload.fromBytes(mergedOutgoing.toString().toByteArray(Charsets.UTF_8))
-            )
-        }
-
+        val merged = withContext(Dispatchers.IO) { buildMergeWithResolutions(localPayload, remotePayload, resolutions) }
+        wire(endpointId).sendControl(JSONObject().put("type", MESSAGE_TYPE_MERGED).put("payload", merged))
+        transferAndApply(endpointId, localPayload, merged, true)
         verifyConsistency(endpointId)
     }
 
-    private suspend fun applyMergedFromPeerAndVerify(endpointId: String) {
+    private suspend fun transferAndApply(endpointId: String, local: JSONObject, merged: JSONObject, initiator: Boolean) {
+        requireCurrentSyncProtocol(merged)
+        _state.value = _state.value.copy(phase = NearbyPhase.SYNCING)
+        exchangeSyncAttachments(repository, local, merged, initiator, wire(endpointId), { done, total ->
+            _state.value = _state.value.copy(message = appContext.getString(R.string.sync_file_count, done, total))
+        }) { withContext(Dispatchers.IO) { repository.applySyncPayload(merged, local.ownerDigests(merged)) } }
+    }
+
+    private suspend fun applyMergedFromPeerAndVerify(endpointId: String, local: JSONObject) {
         val mergedIncoming = withTimeoutOrNull(MERGED_WAIT_TIMEOUT_MS) {
-            receivedPayloadChannel.receive()
+            wire(endpointId).readControl()
         } ?: throw Exception("タイムアウト: 相手の競合解決結果を受信できませんでした。")
 
         if (mergedIncoming.optString("type") != MESSAGE_TYPE_MERGED) {
@@ -430,9 +424,7 @@ class NearbySyncManager(
         }
         val mergedPayload = mergedIncoming.getJSONObject("payload")
 
-        withContext(Dispatchers.IO) {
-            repository.applySyncPayload(mergedPayload)
-        }
+        transferAndApply(endpointId, local, mergedPayload, false)
 
         verifyConsistency(endpointId)
     }
@@ -443,13 +435,10 @@ class NearbySyncManager(
         val verifyOutgoing = JSONObject()
             .put("type", MESSAGE_TYPE_VERIFY)
             .put("payload", verifyLocalPayload)
-        connectionsClient.sendPayload(
-            endpointId,
-            Payload.fromBytes(verifyOutgoing.toString().toByteArray(Charsets.UTF_8))
-        )
+        wire(endpointId).sendControl(verifyOutgoing)
 
-        val verifyIncoming = withTimeoutOrNull(20_000L) {
-            receivedPayloadChannel.receive()
+        val verifyIncoming = withTimeoutOrNull(15 * 60_000L) {
+            wire(endpointId).readControl()
         } ?: throw Exception("タイムアウト: 整合性確認データを受信できませんでした。")
 
         if (verifyIncoming.optString("type") != MESSAGE_TYPE_VERIFY) {

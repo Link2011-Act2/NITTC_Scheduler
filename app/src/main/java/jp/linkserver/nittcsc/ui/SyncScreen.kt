@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -801,6 +802,12 @@ fun SyncScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    state.syncDiagnostics.attachmentProgress?.let { (done, total) ->
+                        Text(stringResource(R.string.sync_file_count, done, total))
+                        state.syncDiagnostics.attachmentPercent?.let { percent ->
+                            LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
                     when (activeSyncStatus.phase) {
                         WifiSyncPhase.PREPARING,
                         WifiSyncPhase.APPLYING,

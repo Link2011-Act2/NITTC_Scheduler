@@ -56,10 +56,10 @@ internal class QrShareTransfer(private val repository: SchedulerRepository, priv
             longBreaks = if (QrShareSection.DAY_TYPES in sections) dao.getLongBreaksOnce().filter { it.overlaps(daysRange) } else emptyList(),
             notes = if (QrShareSection.NOTES in sections) dao.getLessonNotesOnce().filter { (it.date to it.slotIndex) in selection.noteKeys } else emptyList(),
             plans = if (QrShareSection.PLANS in sections) dao.getPlansOnce().filter { it.id in selection.planIds }.map {
-                QrSharedItem(it.subject, it.teacher, it.title, it.description, it.dueDate, it.dueHour, it.dueMinute, it.isCompleted, it.completedDate, it.createdDate, it.priority, it.useTeacherMatching, referenceFor(it.lessonId), extraReferenceFor(it.extraLessonId))
+                QrSharedItem(it.subject, it.teacher, it.title, it.description, it.dueDate, it.dueHour, it.dueMinute, it.isCompleted, it.completedDate, it.createdDate, it.priority, it.useTeacherMatching, referenceFor(it.lessonId), extraReferenceFor(it.extraLessonId), it.submissionUrl, it.attachments)
             } else emptyList(),
             tasks = if (QrShareSection.TASKS in sections) dao.getTasksOnce().filter { it.id in selection.taskIds }.map {
-                QrSharedItem(it.subject, it.teacher, it.title, it.description, it.dueDate, it.dueHour, it.dueMinute, it.isCompleted, it.completedDate, it.createdDate, it.priority, it.useTeacherMatching, referenceFor(it.lessonId), extraReferenceFor(it.extraLessonId))
+                QrSharedItem(it.subject, it.teacher, it.title, it.description, it.dueDate, it.dueHour, it.dueMinute, it.isCompleted, it.completedDate, it.createdDate, it.priority, it.useTeacherMatching, referenceFor(it.lessonId), extraReferenceFor(it.extraLessonId), it.submissionUrl, it.attachments)
             } else emptyList(),
             examDays = if (QrShareSection.EXAMS in sections) dao.getDayTypesOnce().filter {
                 academicYearForDate(it.date) == selection.academicYear && it.holidaySpecialLabel?.usesExamTimetable == true
@@ -71,19 +71,26 @@ internal class QrShareTransfer(private val repository: SchedulerRepository, priv
                 academicYearForDate(it.date) == selection.academicYear
             } else emptyList()
         ).let { data ->
-            data.copy(formatVersion = if ((data.tasks + data.plans).any { it.extraLessonReference != null }) 4 else 3)
+            val items = data.tasks + data.plans
+            data.copy(formatVersion = when {
+                items.any { it.attachments.isNotEmpty() } -> 6
+                items.any { it.submissionUrl != null } -> 5
+                items.any { it.extraLessonReference != null } -> 4
+                else -> 3
+            })
         }.also { data ->
             // 選択したデータが生成直前に削除された場合、空の共有として配布しない。
             require(listOf(QrShareSection.NOTES, QrShareSection.PLANS, QrShareSection.TASKS)
                 .all { it !in data.sections || data.count(it) > 0 })
-            QrShareJson.decode(QrShareJson.encode(data))
+            QrShareJson.decode(QrShareJson.encode(data), packed = data.formatVersion == 6)
         }
     }
 
     suspend fun import(payload: QrSharePayload, approvedNoteReplacements: Set<LessonNoteEntity>): QrShareImportedData = db.withTransaction {
         check(InternalFeatureFlags.QR_SHARE_BETA)
         // 確認済みDTOでも、保存前に全行を検証して部分的な取り込みを防ぐ。
-        val data = QrShareJson.decode(QrShareJson.encode(payload))
+        val data = QrShareJson.decode(QrShareJson.encode(payload), packed = payload.formatVersion == 6)
+        (data.tasks + data.plans).forEach { repository.verifyAttachmentFiles(it.attachments) }
         val settings = checkNotNull(dao.getSettings())
         qrCheckScheduleCompatibility(data, settings)
         // DBの最新状態で再判定する。確認中の追加・編集と競合しても既存データを守る。

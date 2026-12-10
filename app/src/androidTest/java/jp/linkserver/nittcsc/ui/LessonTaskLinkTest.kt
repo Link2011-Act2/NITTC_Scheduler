@@ -2,6 +2,8 @@ package jp.linkserver.nittcsc.ui
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
@@ -24,6 +26,36 @@ class LessonTaskLinkTest {
         compose.onNodeWithText("英語II").performTextReplacement("英語Ⅱ")
         compose.onNodeWithText("保存").performClick()
         compose.runOnIdle { assertEquals(71L, saved?.lessonId) }
+    }
+
+    @Test fun submissionUrlCanBeCorrectedAndRemoved() {
+        var saved: TaskEntity? = null
+        val date = LocalDate.of(2026, 4, 6)
+        val draft = TaskEntity(subject = "数学", title = "課題", dueDate = date, createdDate = date)
+        compose.setContent { MaterialTheme { AddTaskScreen(task = draft, onSave = { saved = it }, onBack = {}) } }
+        val field = compose.onNodeWithText("提出先URL")
+        field.performScrollTo().performTextReplacement("file:///private")
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        field.performTextReplacement(" https://example.edu/?x=%20#fine ")
+        compose.onNodeWithText("保存").performClick()
+        compose.runOnIdle { assertEquals("https://example.edu/?x=%20#fine", saved?.submissionUrl) }
+        field.performTextReplacement("")
+        compose.onNodeWithText("保存").performClick()
+        compose.runOnIdle { assertNull(saved!!.submissionUrl) }
+    }
+
+    @Test fun duplicateUsesCurrentDraftWithoutSavingTheSource() {
+        var duplicate: TaskEntity? = null
+        val date = LocalDate.of(2026, 4, 6)
+        val original = TaskEntity(id = 17, subject = "数学", title = "課題", dueDate = date, createdDate = date)
+        compose.setContent { MaterialTheme { AddTaskScreen(task = original, onDuplicate = { duplicate = it },
+            onSave = { error("複製で元の課題が更新された") }, onBack = {}) } }
+        compose.onNodeWithText("課題", substring = false).performTextReplacement("変更中")
+        compose.onNodeWithText("複製").performClick()
+        compose.runOnIdle {
+            assertEquals("変更中", duplicate?.title)
+            assertEquals("課題", original.title)
+        }
     }
 
     @Test fun selectingAnotherSubjectRemovesTheLessonLink() {

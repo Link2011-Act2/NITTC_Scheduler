@@ -1117,6 +1117,16 @@ class SchedulerViewModel(
         return repository.getPlansInRange(fromDate, toDate)
     }
 
+    internal suspend fun exportBackup(context: android.content.Context): java.io.File =
+        repository.backup().export(java.io.File(context.cacheDir, "backups"))
+
+    internal suspend fun restoreBackup(context: android.content.Context, uri: android.net.Uri, requireSettings: Boolean = false) =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                repository.backup().restore(input, java.io.File(context.cacheDir, "backups"), requireSettings)
+            } ?: error("Cannot open backup")
+        }
+
     suspend fun exportAllData(): String = repository.exportAllData()
 
     suspend fun exportQrShare(selection: jp.linkserver.nittcsc.data.QrShareSelection) =

@@ -151,8 +151,8 @@ fun SettingsScreen(
     onToggleTutorialFirstTimeCheckDisabledForTesting: (Boolean) -> Unit = {},
     onUpdateScheduleSettings: (periodsPerDay: Int, periodDurationMin: Int, breakBetweenPeriodsMin: Int, lunchBreakMin: Int, lunchAfterPeriod: Int, startHour: Int, startMinute: Int, periodLabelStyle: PeriodLabelStyle, arrivalHour: Int, arrivalMinute: Int, departureHour: Int, departureMinute: Int) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onUpdateExamTimetableSettings: (periodsPerDay: Int, periodDurationMin: Int, breakBetweenPeriodsMin: Int, lunchBreakMin: Int, lunchAfterPeriod: Int, startHour: Int, startMinute: Int, arrivalHour: Int, arrivalMinute: Int) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
-    onExportAllAsJson: suspend () -> String = { "{}" },
-    onImportAllFromJson: (String) -> Unit = {},
+    onExportBackup: suspend () -> File = { error("Backup unavailable") },
+    onRestoreBackup: suspend (android.net.Uri) -> Unit = {},
     onSaveNittcConfiguration: suspend (UsageModeEntity?, Map<Int, NittcProfileEntity?>, SchedulerUsageMode, List<NittcProfileEntity>) -> Boolean = { _, _, _, _ -> false }
 ) {
     var showNittcConfiguration by remember { mutableStateOf(false) }
@@ -197,8 +197,8 @@ fun SettingsScreen(
             onToggleTutorialFirstTimeCheckDisabledForTesting = onToggleTutorialFirstTimeCheckDisabledForTesting,
             onUpdateScheduleSettings = onUpdateScheduleSettings,
             onUpdateExamTimetableSettings = onUpdateExamTimetableSettings,
-            onExportAllAsJson = onExportAllAsJson,
-            onImportAllFromJson = onImportAllFromJson
+            onExportBackup = onExportBackup,
+            onRestoreBackup = onRestoreBackup
         )
         return
     }
@@ -251,8 +251,6 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val settingsScrollState = rememberScrollState()
     var showLessonNotificationSettings by rememberSaveable { mutableStateOf(false) }
-    var showImportConfirmDialog by remember { mutableStateOf(false) }
-    var pendingImportJson by remember { mutableStateOf<String?>(null) }
     val currentVersionName = remember {
         runCatching {
             val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -285,10 +283,7 @@ fun SettingsScreen(
     SaveNotificationMinutesAfterEditing(lessonStartNotificationMinutesBefore, s?.lessonStartNotificationMinutesBefore,
         onUpdateLessonStartNotificationMinutesBefore)
 
-    val importJsonLauncher = rememberSettingsJsonImportLauncher { json ->
-        pendingImportJson = json
-        showImportConfirmDialog = true
-    }
+
 
     lessonCalendarDatePickerTarget?.let { target ->
         val initialDate = when (target) {
@@ -802,60 +797,7 @@ fun SettingsScreen(
                     )
                 }
                 item("btn_export_json", contentPadding = PaddingValues(20.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    runCatching {
-                                        val stamp = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
-                                            .format(LocalDateTime.now())
-                                        val filename = "nittcsc_settings_${stamp}.json"
-                                        val json = onExportAllAsJson()
-                                        val exportFile = withContext(Dispatchers.IO) {
-                                            File(context.cacheDir, filename).apply {
-                                                writeText(json)
-                                            }
-                                        }
-                                        val uri = FileProvider.getUriForFile(
-                                            context,
-                                            "${context.packageName}.provider",
-                                            exportFile
-                                        )
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "application/json"
-                                            putExtra(Intent.EXTRA_STREAM, uri)
-                                            putExtra(Intent.EXTRA_SUBJECT, filename)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(
-                                            Intent.createChooser(
-                                                shareIntent,
-                                                resources.getString(R.string.btn_export_json)
-                                            )
-                                        )
-                                    }.onSuccess {
-                                        Toast.makeText(context, resources.getString(R.string.msg_export_success), Toast.LENGTH_SHORT).show()
-                                    }.onFailure {
-                                        Toast.makeText(context, resources.getString(R.string.msg_export_failed), Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(R.string.btn_export_json))
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                importJsonLauncher.launch(arrayOf("application/json", "text/plain"))
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(R.string.btn_import_json))
-                        }
-                    }
+                    BackupActions(onExportBackup, onRestoreBackup)
                 }
 
             }
@@ -896,37 +838,7 @@ fun SettingsScreen(
         )
     }
 
-    if (showImportConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = {
-                showImportConfirmDialog = false
-                pendingImportJson = null
-            },
-            title = { Text(stringResource(R.string.dialog_import_confirm_title)) },
-            text = { Text(stringResource(R.string.dialog_import_confirm_message)) },
-            confirmButton = {
-                Button(onClick = {
-                    val json = pendingImportJson
-                    showImportConfirmDialog = false
-                    pendingImportJson = null
-                    if (!json.isNullOrBlank()) {
-                        onImportAllFromJson(json)
-                        Toast.makeText(context, resources.getString(R.string.msg_import_started), Toast.LENGTH_SHORT).show()
-                    }
-                }) {
-                    Text(stringResource(R.string.dialog_import_confirm_action))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showImportConfirmDialog = false
-                    pendingImportJson = null
-                }) {
-                    Text(stringResource(R.string.btn_cancel))
-                }
-            }
-        )
-    }
+
 }
 
 @Composable

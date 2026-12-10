@@ -50,10 +50,19 @@ import java.time.temporal.TemporalAdjusters
 
 class SchedulerRepository(
     private val db: AppDatabase,
-    private val uiDesignPreferences: UiDesignPreferences
+    private val uiDesignPreferences: UiDesignPreferences,
+    attachmentContext: android.content.Context? = null
 ) {
 
     private val dao: SchedulerDao = db.schedulerDao()
+    internal val attachmentStore = attachmentContext?.let(::AttachmentStore)
+
+    internal fun verifyAttachmentFiles(refs: List<TaskAttachment>) {
+        if (refs.isEmpty()) return
+        val store = requireNotNull(attachmentStore)
+        require(refs.all { ref -> store.file(ref).let { it.isFile && it.length() == ref.size } })
+    }
+
     private val dataTransfer = SchedulerDataTransfer(this, db)
 
     companion object {
@@ -1375,6 +1384,7 @@ class SchedulerRepository(
 
     suspend fun upsertTask(task: TaskEntity): TaskEntity {
         return db.withTransaction {
+            verifyAttachmentFiles(task.attachments)
             val persistedTask = task.copy(updatedAt = System.currentTimeMillis())
             val rowId = dao.upsertTask(persistedTask)
             touchSyncDatasetMeta(DATASET_TASKS)
@@ -1390,6 +1400,7 @@ class SchedulerRepository(
         if (tasks.isEmpty()) return
         db.withTransaction {
             val now = System.currentTimeMillis()
+            tasks.forEach { verifyAttachmentFiles(it.attachments) }
             dao.upsertTasks(tasks.map { it.copy(updatedAt = now) })
             touchSyncDatasetMeta(DATASET_TASKS)
         }
@@ -1449,6 +1460,7 @@ class SchedulerRepository(
 
     suspend fun upsertPlan(plan: PlanEntity): PlanEntity {
         return db.withTransaction {
+            verifyAttachmentFiles(plan.attachments)
             val persistedPlan = plan.copy(updatedAt = System.currentTimeMillis())
             val rowId = dao.upsertPlan(persistedPlan)
             touchSyncDatasetMeta(DATASET_PLANS)
@@ -1464,6 +1476,7 @@ class SchedulerRepository(
         if (plans.isEmpty()) return
         db.withTransaction {
             val now = System.currentTimeMillis()
+            plans.forEach { verifyAttachmentFiles(it.attachments) }
             dao.upsertPlans(plans.map { it.copy(updatedAt = now) })
             touchSyncDatasetMeta(DATASET_PLANS)
         }
@@ -1685,6 +1698,10 @@ class SchedulerRepository(
         return resolvedTeacherCandidates.any { it.equals(normalizedTeacher, ignoreCase = true) }
     }
 
+    internal suspend fun collectUnusedAttachments() = attachmentStore?.collectGarbage(db)
+
+    internal fun backup() = SchedulerBackup(db, dataTransfer, requireNotNull(attachmentStore))
+
     suspend fun exportAllData(): String = dataTransfer.exportAllData()
 
     suspend fun exportQrShare(selection: QrShareSelection): QrSharePayload =
@@ -1695,8 +1712,14 @@ class SchedulerRepository(
 
     suspend fun exportSyncPayload(): org.json.JSONObject = dataTransfer.exportSyncPayload()
 
-    suspend fun applySyncPayload(payload: org.json.JSONObject) {
-        db.withTransaction { dataTransfer.applySyncPayload(payload) }
+    suspend fun applySyncPayload(payload: org.json.JSONObject, expectedOwners: org.json.JSONObject? = null) {
+        db.withTransaction {
+            if (expectedOwners != null) {
+                val current = dataTransfer.exportSyncPayload().ownerDigests(payload)
+                require(current.matchesOwnerDigests(expectedOwners)) { "課題または予定が変更されました。もう一度同期してください" }
+            }
+            dataTransfer.applySyncPayload(payload)
+        }
     }
 
     suspend fun importAllData(json: String, requireSettings: Boolean = false) {

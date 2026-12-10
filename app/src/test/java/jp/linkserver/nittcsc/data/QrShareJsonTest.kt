@@ -43,6 +43,20 @@ class QrShareJsonTest {
         assertFalse(json.contains("calendarEventId"))
     }
 
+    @Test fun versionFivePreservesSubmissionUrlsAndRejectsInvalidSchemes() {
+        val url = "https://example.edu/work?q=%2F#submit"
+        val item = payload().tasks.single().copy(submissionUrl = url)
+        val data = payload().copy(formatVersion = 5, sections = setOf(QrShareSection.TASKS, QrShareSection.PLANS),
+            tasks = listOf(item), plans = listOf(item))
+        val root = JSONObject(QrShareJson.encode(data))
+        val read = QrShareJson.decode(root.toString())
+        assertEquals(url, read.tasks.single().asTask().submissionUrl)
+        assertEquals(url, read.plans.single().asPlan().submissionUrl)
+        assertThrows(IllegalArgumentException::class.java) { QrShareJson.encode(data.copy(formatVersion = 4)) }
+        root.getJSONArray("plans").getJSONArray(0).put(14, "file:///private")
+        invalid(root)
+    }
+
     @Test fun distinguishesUnselectedFromSelectedEmptyDataset() {
         val json = QrShareJson.encode(payload().copy(sections = setOf(QrShareSection.NOTES), notes = emptyList()))
         val root = JSONObject(json)

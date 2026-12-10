@@ -28,7 +28,7 @@ class SettingsDataTransferTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val json = "{\"version\":1,\"tasks\":[]}"
-        val fixture = File(context.cacheDir, "settings-transfer-test.json").apply { writeText(json) }
+        val fixture = File(context.cacheDir, "nittcsc_settings_20261211_000000.json").apply { writeText(json) }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", fixture)
         var shared: Intent? = null
         var selectedTypes: Array<String>? = null
@@ -57,8 +57,8 @@ class SettingsDataTransferTest {
                     onBack = {}, onAbout = {}, onToggleLocalAi = {}, onToggleDrawerNavigation = {},
                     onToggleAddTasksToCalendar = {}, onToggleCurrentTimeMarker = {},
                     onToggleUnifyTaskPlanView = {}, onToggleShowWeekdayOnDates = {},
-                    onToggleAdvancedTimeSettingsUi = {}, onExportAllAsJson = { json },
-                    onImportAllFromJson = { imported = it }
+                    onToggleAdvancedTimeSettingsUi = {}, onExportBackup = { fixture },
+                    onRestoreBackup = { selected -> imported = context.contentResolver.openInputStream(selected)!!.bufferedReader().use { it.readText() } }
                 )
             }
         }
@@ -79,7 +79,7 @@ class SettingsDataTransferTest {
                 compose.onNodeWithText(context.getString(R.string.btn_import_json)).performClick()
                 compose.onNodeWithText(context.getString(R.string.dialog_import_confirm_title)).assertIsDisplayed()
                 assertNull(imported)
-                assertArrayEquals(arrayOf("application/json", "text/plain"), selectedTypes)
+                assertArrayEquals(backupMimeTypes, selectedTypes)
                 compose.onNodeWithText(context.getString(R.string.dialog_import_confirm_action)).performClick()
                 compose.waitUntil(10_000) { imported != null }
                 assertEquals(json, imported)

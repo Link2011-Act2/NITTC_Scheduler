@@ -3,7 +3,7 @@ package jp.linkserver.nittcsc.data
 import org.json.JSONObject
 
 internal const val LEGACY_SYNC_PROTOCOL_VERSION = 0
-internal const val CURRENT_SYNC_PROTOCOL_VERSION = 13
+internal const val CURRENT_SYNC_PROTOCOL_VERSION = 14
 internal const val SYNC_PROTOCOL_VERSION_KEY = "syncProtocolVersion"
 
 internal fun JSONObject.putCurrentSyncProtocolVersion(): JSONObject {
@@ -23,11 +23,13 @@ internal fun requireCurrentSyncProtocol(payload: JSONObject) {
     )
 }
 
+internal class SyncProtocolMismatchException(message: String) : IllegalArgumentException(message)
+
 internal fun requireCompatibleSyncProtocolVersions(localVersion: Int, remoteVersion: Int) {
-    require(localVersion == remoteVersion && localVersion == CURRENT_SYNC_PROTOCOL_VERSION) {
+    if (localVersion != remoteVersion || localVersion != CURRENT_SYNC_PROTOCOL_VERSION) throw SyncProtocolMismatchException(
         "同期プロトコルのバージョンが異なります。両方の端末でアプリを最新版に更新してください。" +
             " (SKTTP/$remoteVersion / SKTTP/$localVersion)"
-    }
+    )
 }
 
 internal fun requireCompatibleSyncProtocols(local: JSONObject, remote: JSONObject) {

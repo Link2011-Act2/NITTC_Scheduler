@@ -7,7 +7,8 @@ internal class QrMonochromeGif(
     private val output: OutputStream,
     private val width: Int,
     private val height: Int,
-    private val intervalMs: Long
+    private val intervalMs: Long,
+    marker: ByteArray? = null
 ) {
     private var finished = false
 
@@ -17,6 +18,7 @@ internal class QrMonochromeGif(
         word(width); word(height)
         // グローバル色表は黒・白の2色。背景は白。
         output.write(byteArrayOf(0x80.toByte(), 1, 0, 0, 0, 0, -1, -1, -1))
+        marker?.let(output::write)
         output.write(byteArrayOf(0x21, -1, 11))
         output.write("NETSCAPE2.0".toByteArray(Charsets.US_ASCII))
         output.write(byteArrayOf(3, 1, 0, 0, 0)) // 無限ループ

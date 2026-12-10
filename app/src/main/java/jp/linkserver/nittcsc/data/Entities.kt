@@ -269,7 +269,9 @@ data class TaskEntity(
     val reminderHour: Int = 20,
     val reminderMinute: Int = 0,
     val reminderCalendarEventId: Long? = null,
-    val extraLessonId: String? = null
+    val extraLessonId: String? = null,
+    val submissionUrl: String? = null,
+    @ColumnInfo(defaultValue = "'[]'") val attachments: List<TaskAttachment> = emptyList()
 )
 
 @Entity(
@@ -298,7 +300,9 @@ data class PlanEntity(
     val reminderHour: Int = 20,
     val reminderMinute: Int = 0,
     val reminderCalendarEventId: Long? = null,
-    val extraLessonId: String? = null
+    val extraLessonId: String? = null,
+    val submissionUrl: String? = null,
+    @ColumnInfo(defaultValue = "'[]'") val attachments: List<TaskAttachment> = emptyList()
 )
 
 @Entity(tableName = "sync_dataset_meta")

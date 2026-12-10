@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: SchedulerViewModel by viewModels {
         val database = AppDatabase.getInstance(this)
-        val repository = SchedulerRepository(database, UiDesignPreferences(this))
+        val repository = SchedulerRepository(database, UiDesignPreferences(this), applicationContext)
         val syncManager = LocalSyncManager(this, repository, database)
         val nearbySyncManager = NearbySyncManager(this, repository)
         SchedulerViewModelFactory(repository, syncManager, nearbySyncManager, createAppUpdates(this))
@@ -54,6 +54,13 @@ class MainActivity : ComponentActivity() {
                 val request by transferOpen.collectAsStateWithLifecycle()
                 val resumed by resumeRequests.collectAsStateWithLifecycle()
                 NittcSchedulerApp(viewModel = viewModel, openTransferRequest = request, resumeRequest = resumed)
+            }
+        }
+        lifecycleScope.launch {
+            val database = AppDatabase.getInstance(this@MainActivity)
+            val store = jp.linkserver.nittcsc.data.AttachmentStore(this@MainActivity)
+            database.invalidationTracker.createFlow("tasks", "plans").collect {
+                store.collectGarbage(database)
             }
         }
         // WorkManager による定期ウィジェット更新をスケジュール

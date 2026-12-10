@@ -1,5 +1,12 @@
 package jp.linkserver.nittcsc.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.foundation.layout.sizeIn
+import jp.linkserver.nittcsc.logic.validSubmissionUrl
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
@@ -31,6 +38,8 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -68,6 +77,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -109,6 +120,7 @@ fun TaskScreen(
     onFocusHandled: () -> Unit = {},
     onOpenTaskEditor: (TaskEntity?) -> Unit,
     onDeleteTask: (TaskEntity) -> Unit,
+    onDuplicateTask: (TaskEntity) -> Unit,
     onMarkComplete: (TaskEntity) -> Unit,
     onMarkIncomplete: (TaskEntity) -> Unit,
     showNaturalLanguageTaskAdd: Boolean = false,
@@ -229,6 +241,7 @@ fun TaskScreen(
                         showWeekdayOnDates = showWeekdayOnDates,
                         onEdit = { onOpenTaskEditor(it) },
                         onDelete = { deletingTask = it },
+                        onDuplicate = onDuplicateTask,
                         onMarkComplete = { onMarkComplete(it) },
                         showMarkComplete = true
                     )
@@ -245,6 +258,7 @@ fun TaskScreen(
                         showWeekdayOnDates = showWeekdayOnDates,
                         onEdit = { onOpenTaskEditor(it) },
                         onDelete = { deletingTask = it },
+                        onDuplicate = onDuplicateTask,
                         onMarkComplete = { onMarkComplete(it) },
                         showMarkComplete = true
                     )
@@ -261,6 +275,7 @@ fun TaskScreen(
                         showWeekdayOnDates = showWeekdayOnDates,
                         onEdit = { onOpenTaskEditor(it) },
                         onDelete = { deletingTask = it },
+                        onDuplicate = onDuplicateTask,
                         onMarkComplete = { onMarkComplete(it) },
                         showMarkComplete = true
                     )
@@ -285,6 +300,7 @@ fun TaskScreen(
                             showWeekdayOnDates = showWeekdayOnDates,
                             onEdit = { onOpenTaskEditor(it) },
                             onDelete = { deletingTask = it },
+                            onDuplicate = onDuplicateTask,
                             onMarkIncomplete = { onMarkIncomplete(it) },
                             showMarkIncomplete = true,
                             isCompleted = true
@@ -501,6 +517,7 @@ private fun ExpressiveTaskDeadlineHero(
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
+                SubmissionAction(task.submissionUrl)
                 FilledIconButton(
                     onClick = {
                         if (!completionPending) {
@@ -577,6 +594,32 @@ private fun ExpressiveTaskDeadlineHero(
 }
 
 @Composable
+private fun SubmissionAction(rawUrl: String?) {
+    val url = remember(rawUrl) { validSubmissionUrl(rawUrl) } ?: return
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(role = Role.Button) {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url).normalizeScheme())
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                try {
+                    context.startActivity(intent)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    Toast.makeText(context, R.string.submission_url_open_error, Toast.LENGTH_SHORT).show()
+                } catch (_: SecurityException) {
+                    Toast.makeText(context, R.string.submission_url_open_error, Toast.LENGTH_SHORT).show()
+                }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+        Text(stringResource(R.string.submission_action), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
 private fun TaskSubHeader(text: String) {
     Text(
         text = text,
@@ -593,6 +636,7 @@ private fun TaskCard(
     showWeekdayOnDates: Boolean,
     onEdit: (TaskEntity) -> Unit,
     onDelete: (TaskEntity) -> Unit,
+    onDuplicate: (TaskEntity) -> Unit,
     onMarkComplete: ((TaskEntity) -> Unit)? = null,
     onMarkIncomplete: ((TaskEntity) -> Unit)? = null,
     showMarkComplete: Boolean = false,
@@ -704,31 +748,16 @@ private fun TaskCard(
         modifier = Modifier
             .fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.CenterEnd),
-            horizontalArrangement = Arrangement.End
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(actionWidth)
-                    .fillMaxHeight(),
-                contentAlignment = Alignment.Center
+        if (dragOffsetPx < 0f || animatedOffsetPx < -1f) {
+            Column(
+                modifier = Modifier.align(Alignment.CenterEnd).width(actionWidth),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                IconButton(
-                    onClick = {
-                        scope.launch {
-                            dragOffsetPx = 0f
-                            onDelete(task)
-                        }
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = stringResource(R.string.btn_delete),
-                        tint = MaterialTheme.colorScheme.error
-                    )
+                IconButton(onClick = { dragOffsetPx = 0f; onDelete(task) }) {
+                    Icon(Icons.Filled.Delete, stringResource(R.string.btn_delete), tint = MaterialTheme.colorScheme.error)
+                }
+                IconButton(onClick = { dragOffsetPx = 0f; onDuplicate(task) }) {
+                    Icon(Icons.Filled.ContentCopy, stringResource(R.string.task_duplicate))
                 }
             }
         }
@@ -736,6 +765,7 @@ private fun TaskCard(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 96.dp)
                 .offset { IntOffset(animatedOffsetPx.roundToInt(), 0) }
                 .alpha(cardAlpha)
                 .pointerInput(task.id) {
@@ -761,11 +791,10 @@ private fun TaskCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(56.dp)
-                        .fillMaxHeight(),
-                    contentAlignment = Alignment.Center
+                Column(
+                    modifier = Modifier.width(56.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     val toggleComplete: () -> Unit = {
                         if (isCompleted) {
@@ -784,10 +813,12 @@ private fun TaskCard(
                         }
                         Unit
                     }
+                    val markLabel = stringResource(if (showMarkIncomplete) R.string.btn_mark_incomplete else R.string.btn_mark_complete)
                     Box(
                         modifier = Modifier
                             .size(28.dp)
-                            .clickable(enabled = !pendingComplete, onClick = toggleComplete),
+                            .semantics { contentDescription = markLabel }
+                            .clickable(enabled = !pendingComplete, role = Role.Checkbox, onClick = toggleComplete),
                         contentAlignment = Alignment.Center
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -807,12 +838,13 @@ private fun TaskCard(
                         if (isCompleted || pendingComplete) {
                             Icon(
                                 imageVector = Icons.Filled.Check,
-                                contentDescription = if (showMarkIncomplete) stringResource(R.string.btn_mark_incomplete) else stringResource(R.string.btn_mark_complete),
+                                contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
                     }
+                    SubmissionAction(task.submissionUrl)
                 }
 
                 HorizontalDivider(

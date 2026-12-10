@@ -13,7 +13,7 @@ class QrShareException(val failure: QrShareFailure) : IllegalArgumentException(f
 
 /** 同期プロトコルとは独立した、一方向のQR転送形式。 */
 object QrShareCodec {
-    const val VERSION = 4
+    const val VERSION = 5
     const val LEGACY_VERSION = 1
     const val MIN_CHUNK_BYTES = 100
     const val SCREEN_CHUNK_BYTES = 200
@@ -83,7 +83,7 @@ object QrShareCodec {
         }
     }
 
-    fun isShareFrame(text: String): Boolean = text.startsWith("$PREFIX:")
+    fun isShareFrame(text: String): Boolean = text.startsWith("$PREFIX:") || text.startsWith(LargeQrFrames.PREFIX)
 }
 
 /** 順不同・重複を許容する。表示用と画像用で分割数が異なるQRは混在させない。 */

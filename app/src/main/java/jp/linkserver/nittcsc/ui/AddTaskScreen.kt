@@ -1,5 +1,13 @@
 package jp.linkserver.nittcsc.ui
 
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import jp.linkserver.nittcsc.logic.validSubmissionUrl
+import androidx.compose.ui.platform.LocalContext
+import jp.linkserver.nittcsc.InternalFeatureFlags
+import jp.linkserver.nittcsc.data.AttachmentStore
+import jp.linkserver.nittcsc.data.readAttachments
+import jp.linkserver.nittcsc.data.toAttachmentJson
 import jp.linkserver.nittcsc.logic.sameSubject
 import jp.linkserver.nittcsc.logic.subjectContains
 import jp.linkserver.nittcsc.logic.subjectIdentityKey
@@ -89,12 +97,24 @@ fun AddTaskScreen(
     onResolveNextLessonDateTime: suspend (subject: String, teacher: String?, fromDate: LocalDate, fromTime: LocalTime) -> Pair<LocalDate, LocalTime>? = { _, _, _, _ -> null },
     onResolvePreviousLessonDateTime: suspend (subject: String, teacher: String?, fromDate: LocalDate, fromTime: LocalTime) -> Pair<LocalDate, LocalTime>? = { _, _, _, _ -> null },
     onResolveNextLessonDateTimeSkipCurrent: suspend (subject: String, teacher: String?, fromDate: LocalDate, fromTime: LocalTime) -> Pair<LocalDate, LocalTime>? = { _, _, _, _ -> null },
+    attachmentSessionId: String? = null,
+    saving: Boolean = false,
+    onDuplicate: ((TaskEntity) -> Unit)? = null,
     onSave: (TaskEntity) -> Unit,
     onBack: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     val editorStateKey = "${if (isPlan) "plan" else "task"}:${task?.id ?: 0L}"
+
+    val context = LocalContext.current
+    val attachmentSession = attachmentSessionId ?: rememberSaveable(editorStateKey) { java.util.UUID.randomUUID().toString() }
+    var attachmentsJson by rememberSaveable(editorStateKey) {
+        mutableStateOf(task?.attachments.orEmpty().toAttachmentJson().toString())
+    }
+    val attachments = remember(attachmentsJson) { org.json.JSONArray(attachmentsJson).readAttachments() }
+    var attachmentsBusy by remember(editorStateKey) { mutableStateOf(false) }
+    var previewAttachment by rememberSaveable(editorStateKey) { mutableStateOf<Int?>(null) }
 
     var title by rememberSaveable(editorStateKey) { mutableStateOf(task?.title ?: "") }
     var description by rememberSaveable(editorStateKey) { mutableStateOf(task?.description ?: "") }
@@ -114,6 +134,9 @@ fun AddTaskScreen(
     var dueHour by rememberSaveable(editorStateKey) { mutableStateOf(task?.dueHour ?: defaultDueHour) }
     var dueMinute by rememberSaveable(editorStateKey) { mutableStateOf(task?.dueMinute ?: defaultDueMinute) }
     var dueEditedManually by rememberSaveable(editorStateKey) { mutableStateOf(false) }
+    var submissionUrl by rememberSaveable(editorStateKey) { mutableStateOf(task?.submissionUrl.orEmpty()) }
+    val normalizedUrl = remember(submissionUrl) { validSubmissionUrl(submissionUrl) }
+    val invalidUrl = submissionUrl.isNotBlank() && normalizedUrl == null
     var priority by rememberSaveable(editorStateKey) { mutableStateOf(task?.priority ?: 0) }
     val defaultReminderDateTime = remember(task?.id) {
         val now = LocalDateTime.now()
@@ -145,6 +168,7 @@ fun AddTaskScreen(
         val dueDate: LocalDate,
         val dueHour: Int,
         val dueMinute: Int,
+        val submissionUrl: String,
         val priority: Int,
         val reminderEnabled: Boolean,
         val reminderDate: LocalDate,
@@ -160,6 +184,7 @@ fun AddTaskScreen(
         dueDate = dueDate,
         dueHour = dueHour,
         dueMinute = dueMinute,
+        submissionUrl = submissionUrl,
         priority = priority,
         reminderEnabled = reminderEnabled,
         reminderDate = reminderDate,
@@ -176,6 +201,7 @@ fun AddTaskScreen(
             dueDate = task?.dueDate ?: LocalDate.now(),
             dueHour = task?.dueHour ?: defaultDueHour,
             dueMinute = task?.dueMinute ?: defaultDueMinute,
+            submissionUrl = task?.submissionUrl.orEmpty(),
             priority = task?.priority ?: 0,
             reminderEnabled = task?.reminderEnabled ?: false,
             reminderDate = task?.reminderDate ?: defaultReminderDateTime.first,
@@ -183,7 +209,8 @@ fun AddTaskScreen(
             reminderMinute = if (task?.reminderEnabled == true) task.reminderMinute else defaultReminderDateTime.second.minute
         )
     }
-    val hasUnsavedChanges = currentSnapshot() != initialSnapshot
+    val initialAttachments = remember(editorStateKey) { task?.attachments.orEmpty() }
+    val hasUnsavedChanges = currentSnapshot() != initialSnapshot || attachments != initialAttachments
 
     val teacherCandidatesForSubject = remember(subject, subjectTeacherCandidates) {
         val key = subject.trim()
@@ -247,16 +274,17 @@ fun AddTaskScreen(
         autoFilledSubject = subject.trim()
     }
 
-    val canSave = title.isNotBlank() && (isPlan || subject.isNotBlank())
+    val canSave = !saving && !attachmentsBusy && !invalidUrl && title.isNotBlank() && (isPlan || subject.isNotBlank())
 
     val fieldColors = TextFieldDefaults.colors(
         focusedContainerColor = Color.Transparent,
         unfocusedContainerColor = Color.Transparent,
     )
 
-    fun saveTask() {
+    fun saveTask(duplicate: Boolean = false) {
         if (!canSave) return
-        onSave(
+        val action = if (duplicate) onDuplicate ?: return else onSave
+        action(
             TaskEntity(
                 id = task?.id ?: 0,
                 lessonId = task?.lessonId?.takeIf { sameSubject(subject, task.subject) },
@@ -271,8 +299,10 @@ fun AddTaskScreen(
                 isCompleted = task?.isCompleted ?: false,
                 completedDate = task?.completedDate,
                 createdDate = task?.createdDate ?: LocalDate.now(),
+                submissionUrl = normalizedUrl,
+                attachments = attachments,
                 priority = priority,
-                useTeacherMatching = true,
+                useTeacherMatching = if (duplicate) task?.useTeacherMatching ?: true else true,
                 calendarEventId = task?.calendarEventId,
                 reminderEnabled = reminderEnabled,
                 reminderDate = reminderDate.takeIf { reminderEnabled },
@@ -283,15 +313,30 @@ fun AddTaskScreen(
         )
     }
 
+    fun discardDraft() {
+        if (InternalFeatureFlags.TASK_ATTACHMENTS) {
+            coroutineScope.launch {
+                val store = AttachmentStore(context)
+                store.discard(attachmentSession)
+                store.collectGarbage(jp.linkserver.nittcsc.data.AppDatabase.getInstance(context))
+                onBack()
+            }
+        } else onBack()
+    }
+
     fun handleBackRequest() {
+        if (attachmentsBusy || saving) return
         if (hasUnsavedChanges) {
             showDiscardConfirmDialog = true
         } else {
-            onBack()
+            discardDraft()
         }
     }
 
     BackHandler { handleBackRequest() }
+    previewAttachment?.let { index ->
+        attachments.getOrNull(index)?.let { ref -> AttachmentViewer(ref) { previewAttachment = null } }
+    }
 
     if (showDiscardConfirmDialog) {
         AlertDialog(
@@ -308,7 +353,7 @@ fun AddTaskScreen(
                         OutlinedButton(
                             onClick = {
                                 showDiscardConfirmDialog = false
-                                onBack()
+                                discardDraft()
                             }
                         ) {
                             Text(stringResource(R.string.btn_discard_changes))
@@ -337,7 +382,9 @@ fun AddTaskScreen(
                 title = {
                     Text(
                         text = if (task != null) stringResource(if (isPlan) R.string.title_edit_plan else R.string.title_edit_task)
-                               else stringResource(if (isPlan) R.string.title_add_plan else R.string.title_add_task)
+                               else stringResource(if (isPlan) R.string.title_add_plan else R.string.title_add_task),
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 },
                 navigationIcon = {
@@ -349,6 +396,11 @@ fun AddTaskScreen(
                     }
                 },
                 actions = {
+                    if ((task?.id ?: 0L) > 0 && onDuplicate != null) {
+                        TextButton(onClick = { saveTask(duplicate = true) }, enabled = canSave) {
+                            Text(stringResource(R.string.task_duplicate))
+                        }
+                    }
                     Button(
                         onClick = { saveTask() },
                         enabled = canSave,
@@ -371,6 +423,13 @@ fun AddTaskScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+
+            if (InternalFeatureFlags.TASK_ATTACHMENTS) {
+                AttachmentSection(attachments, attachmentSession,
+                    onChange = { attachmentsJson = it.toAttachmentJson().toString() },
+                    onBusy = { attachmentsBusy = it },
+                    onView = { previewAttachment = attachments.indexOf(it) })
+            }
 
             // ── 基本情報 ──────────────────────────────────────────
             SectionLabel(stringResource(R.string.section_task_basic))
@@ -778,6 +837,17 @@ fun AddTaskScreen(
                     }
                 }
             }
+
+            TextField(
+                value = submissionUrl,
+                onValueChange = { submissionUrl = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.submission_url)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                isError = invalidUrl,
+                supportingText = if (invalidUrl) {{ Text(stringResource(R.string.submission_url_invalid)) }} else null
+            )
 
             // ── 優先度 ──────────────────────────────────────────
             SectionLabel(stringResource(R.string.label_task_priority))

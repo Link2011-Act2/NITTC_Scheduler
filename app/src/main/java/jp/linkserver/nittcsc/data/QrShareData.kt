@@ -9,6 +9,7 @@ import jp.linkserver.nittcsc.logic.validSecondTermStart
 import jp.linkserver.nittcsc.logic.QrDayTypesScope
 import jp.linkserver.nittcsc.logic.qrDayTypesRange
 import jp.linkserver.nittcsc.logic.overlaps
+import jp.linkserver.nittcsc.logic.parseSubmissionUrl
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
@@ -46,17 +47,19 @@ data class QrSharedItem(
     val priority: Int,
     val useTeacherMatching: Boolean,
     val lessonReference: QrLessonReference? = null,
-    val extraLessonReference: QrExtraLessonReference? = null
+    val extraLessonReference: QrExtraLessonReference? = null,
+    val submissionUrl: String? = null,
+    val attachments: List<TaskAttachment> = emptyList()
 ) {
     fun asTask() = TaskEntity(
-        subject = subject, teacher = teacher, title = title, description = description,
+        subject = subject, teacher = teacher, title = title, description = description, submissionUrl = submissionUrl, attachments = attachments,
         dueDate = dueDate, dueHour = dueHour, dueMinute = dueMinute, isCompleted = completed,
         completedDate = completedDate, createdDate = createdDate, priority = priority,
         useTeacherMatching = useTeacherMatching, updatedAt = System.currentTimeMillis()
     )
 
     fun asPlan() = PlanEntity(
-        subject = subject, teacher = teacher, title = title, description = description,
+        subject = subject, teacher = teacher, title = title, description = description, submissionUrl = submissionUrl, attachments = attachments,
         dueDate = dueDate, dueHour = dueHour, dueMinute = dueMinute, isCompleted = completed,
         completedDate = completedDate, createdDate = createdDate, priority = priority,
         useTeacherMatching = useTeacherMatching, updatedAt = System.currentTimeMillis()
@@ -141,14 +144,16 @@ object QrShareJson {
         return root.toString()
     }
 
-    fun decode(json: String): QrSharePayload {
+    fun decode(json: String): QrSharePayload = decode(json, packed = false)
+
+    internal fun decode(json: String, packed: Boolean): QrSharePayload {
         try {
             require(json.toByteArray(Charsets.UTF_8).size <= QrShareCodec.MAX_JSON_BYTES)
-            validateNesting(json)
+            validateNesting(json, if (packed) 5 else 4)
             val root = JSONObject(json)
             require(root.getString("format") == "SKTTP/QR")
             val version = root.strictInt("version")
-            if (version !in QrShareCodec.LEGACY_VERSION..QrShareCodec.VERSION) throw QrShareException(QrShareFailure.VERSION)
+            if (if (packed) version != 6 else version !in QrShareCodec.LEGACY_VERSION..QrShareCodec.VERSION) throw QrShareException(QrShareFailure.VERSION)
             val year = root.strictInt("year").also { require(it in 2000..2200) }
             val label = root.getString("label").also { require(it.length <= 60 && '\n' !in it && '\r' !in it) }
             val created = root.getLong("created").also { require(it >= 0) }
@@ -215,7 +220,7 @@ object QrShareJson {
             val notes = selected(QrShareSection.NOTES, "notes", 3).map {
                 LessonNoteEntity(it.date(0), it.slot(1), it.text(2, 32000))
             }.also { require(it.map { n -> n.date to n.slotIndex }.distinct().size == it.size) }
-            val itemSize = if (version >= 4) 14 else if (version >= 2) 13 else 12
+            val itemSize = if (version == 6) 16 else if (version >= 5) 15 else if (version >= 4) 14 else if (version >= 2) 13 else 12
             val plans = selected(QrShareSection.PLANS, "plans", itemSize).map(::readItem)
             val tasks = selected(QrShareSection.TASKS, "tasks", itemSize).map(::readItem)
             val examDays = selected(QrShareSection.EXAMS, "examDays", 2).map { row ->
@@ -252,6 +257,8 @@ object QrShareJson {
         val row = listOf(subject, teacher, title, description, dueDate.toString(), dueHour, dueMinute, completed,
             completedDate?.toString(), createdDate.toString(), priority, useTeacherMatching)
         require(lessonReference == null || extraLessonReference == null)
+        require(version == 6 || attachments.isEmpty())
+        require(version >= 5 || submissionUrl == null)
         if (version < 4) require(extraLessonReference == null)
         if (version < 2) { require(lessonReference == null); row }
         else {
@@ -260,11 +267,12 @@ object QrShareJson {
             })
             if (version < 4) legacy else legacy + listOf(extraLessonReference?.let {
                 JSONArray(listOf(it.academicYear, it.term, it.classId, it.sourceLessonId, it.signature))
-            })
+            }) + (if (version >= 5) listOf(submissionUrl) else emptyList()) +
+                (if (version == 6) listOf(attachments.toAttachmentJson()) else emptyList())
         }
     }
 
-    private fun validateNesting(json: String) {
+    private fun validateNesting(json: String, maximum: Int) {
         // root・一覧・行・授業参照の4階層まで。再帰JSONパーサーに深い入力を渡さない。
         var depth = 0
         var quoted = false
@@ -276,7 +284,7 @@ object QrShareJson {
                 else if (character == '"') quoted = false
             } else when (character) {
                 '"' -> quoted = true
-                '{', '[' -> { depth++; require(depth <= 4) }
+                '{', '[' -> { depth++; require(depth <= maximum) }
                 '}', ']' -> { depth--; require(depth >= 0) }
             }
         }
@@ -295,6 +303,8 @@ object QrShareJson {
                 ref.number(2).also { require(it in 1..5) }, ref.slot(3),
                 ref.text(4, 64).also { require(it.matches(Regex("[0-9a-f]{64}"))) })
         },
+        attachments = if (r.length() == 16) r.getJSONArray(15).readAttachments() else emptyList(),
+        submissionUrl = if (r.length() < 15 || r.isNull(14)) null else parseSubmissionUrl(r.get(14)),
         extraLessonReference = if (r.length() < 14 || r.isNull(13)) null else r.getJSONArray(13).let { ref ->
             require(ref.length() == 5 && r.isNull(12))
             QrExtraLessonReference(ref.number(0).also { require(it in 2000..2200) },

@@ -265,22 +265,7 @@ internal fun InitialSetupScreen(
             busy = true
             error = null
             try {
-                val json = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        val limit = 32 * 1024 * 1024
-                        val output = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            require(output.size() + count <= limit)
-                            output.write(buffer, 0, count)
-                        }
-                        output.toString(Charsets.UTF_8.name())
-                    } ?: error("Cannot open backup")
-                }
-                // 復元した所属・利用モード・設定・時間割をそのまま使う。不足する所属だけ後で尋ねる。
-                viewModel.restoreInitialSetup(json)
+                viewModel.restoreBackup(context, uri, requireSettings = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -385,7 +370,7 @@ internal fun InitialSetupScreen(
                     Text(stringResource(R.string.setup_school_description), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(enabled = !working, onClick = {
-                        restoreLauncher.launch(arrayOf("application/json", "text/*", "application/octet-stream"))
+                        restoreLauncher.launch(backupMimeTypes)
                     }) { Text(stringResource(R.string.setup_restore)) }
                 }
                 SetupStep.AFFILIATION -> {

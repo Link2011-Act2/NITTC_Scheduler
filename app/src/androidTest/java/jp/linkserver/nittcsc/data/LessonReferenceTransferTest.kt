@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import jp.linkserver.nittcsc.logic.forDuplicate
+import jp.linkserver.nittcsc.ui.toPlanEntityLike
+import jp.linkserver.nittcsc.ui.toTaskEntityLike
 import jp.linkserver.nittcsc.logic.TimetableTerm
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -14,6 +17,7 @@ import java.time.LocalDate
 
 @RunWith(AndroidJUnit4::class)
 class LessonReferenceTransferTest {
+    private val url = "https://example.edu/course?a=%2F#work"
     private val date = LocalDate.of(2026, 4, 6)
     private fun lesson(id: Long, day: Int, subject: String) = LessonEntity(id = id, academicYear = 2026,
         timetableTerm = TimetableTerm.FIRST, dayOfWeek = day, slotIndex = 0, mode = LessonMode.WEEKLY,
@@ -28,8 +32,8 @@ class LessonReferenceTransferTest {
             val settings = SettingsEntity(termStart = date, termEnd = date.plusDays(30), activeAcademicYear = 2026)
             from.upsertSettings(settings); to.upsertSettings(settings)
             from.upsertLesson(lesson(71, 1, "英語II"))
-            from.upsertTask(TaskEntity(lessonId = 71, subject = "英語II", title = "課題", dueDate = date, createdDate = date))
-            from.upsertPlan(PlanEntity(lessonId = 71, subject = "英語Ⅱ", title = "予定", dueDate = date, createdDate = date))
+            from.upsertTask(TaskEntity(lessonId = 71, subject = "英語II", title = "課題", submissionUrl = url, dueDate = date, createdDate = date))
+            from.upsertPlan(PlanEntity(lessonId = 71, subject = "英語Ⅱ", title = "予定", submissionUrl = url, dueDate = date, createdDate = date))
             to.upsertLesson(lesson(500, 2, "別の授業"))
             val backup = SchedulerRepository(source, UiDesignPreferences(context)).exportAllData()
             val repository = SchedulerRepository(target, UiDesignPreferences(context))
@@ -38,6 +42,9 @@ class LessonReferenceTransferTest {
             assertNotEquals(71L, restored.id)
             assertEquals(restored.id, to.getTasksOnce().single().lessonId)
             assertEquals(restored.id, to.getPlansOnce().single().lessonId)
+
+            assertEquals(url, to.getTasksOnce().single().submissionUrl)
+            assertEquals(url, to.getPlansOnce().single().submissionUrl)
 
             val invalidReference = JSONObject(backup)
             invalidReference.getJSONArray("tasks").getJSONObject(0).getJSONObject("lessonReference").put("slotIndex", 1)
@@ -55,6 +62,27 @@ class LessonReferenceTransferTest {
         } finally { source.close(); target.close() }
     }
 
+    @Test fun duplicatingCompletedItemsCreatesIndependentRows() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val repo = SchedulerRepository(db, UiDesignPreferences(context))
+            val task = repo.upsertTask(TaskEntity(subject = "数学", title = "レポート", dueDate = date, createdDate = date,
+                completedDate = date, isCompleted = true, calendarEventId = 17, reminderCalendarEventId = 18, submissionUrl = url))
+            val plan = repo.upsertPlan(task.toPlanEntityLike().copy(id = 0))
+            val copied = repo.upsertTask(task.forDuplicate("レポートのコピー"))
+            val copiedPlan = repo.upsertPlan(plan.toTaskEntityLike().forDuplicate("レポートのコピー").toPlanEntityLike())
+            assertNotEquals(task.id, copied.id)
+            assertNotEquals(plan.id, copiedPlan.id)
+            assertEquals(task, repo.getTaskById(task.id))
+            assertEquals(plan, repo.getPlanById(plan.id))
+            assertEquals(url, copied.submissionUrl)
+            assertEquals(date, copiedPlan.completedDate)
+            assertNull(copied.calendarEventId)
+            assertNull(copiedPlan.reminderCalendarEventId)
+        } finally { db.close() }
+    }
+
     @Test fun syncMapsRemoteReferencesAndKeepsLocalIdsWhenOnlyLessonsChange() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val source = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
@@ -64,8 +92,8 @@ class LessonReferenceTransferTest {
             val settings = SettingsEntity(termStart = date, termEnd = date.plusDays(30), activeAcademicYear = 2026)
             from.upsertSettings(settings); to.upsertSettings(settings)
             from.upsertLesson(lesson(71, 1, "英語II"))
-            from.upsertTask(TaskEntity(lessonId = 71, subject = "英語II", title = "受信課題", dueDate = date, createdDate = date))
-            from.upsertPlan(PlanEntity(lessonId = 71, subject = "英語II", title = "受信予定", dueDate = date, createdDate = date))
+            from.upsertTask(TaskEntity(lessonId = 71, subject = "英語II", title = "受信課題", submissionUrl = url, dueDate = date, createdDate = date))
+            from.upsertPlan(PlanEntity(lessonId = 71, subject = "英語II", title = "受信予定", submissionUrl = url, dueDate = date, createdDate = date))
             to.upsertLesson(lesson(171, 1, "旧英語")); to.upsertLesson(lesson(71, 2, "別の授業"))
             to.upsertTask(TaskEntity(lessonId = 171, subject = "旧英語", title = "ローカル課題", dueDate = date, createdDate = date))
             to.upsertTask(TaskEntity(lessonId = 71, subject = "別の授業", title = "削除枠の課題", dueDate = date, createdDate = date))
@@ -87,6 +115,8 @@ class LessonReferenceTransferTest {
             targetRepo.applySyncPayload(onlyTasks)
             assertEquals(171L, to.getTasksOnce().single().lessonId)
             targetRepo.applySyncPayload(payload)
+            assertEquals(url, to.getTasksOnce().single().submissionUrl)
+            assertEquals(url, to.getPlansOnce().single().submissionUrl)
             assertEquals(171L, to.getTasksOnce().single().lessonId)
             assertEquals(171L, to.getPlansOnce().single().lessonId)
             assertEquals("英語II", to.getLesson(2026, TimetableTerm.FIRST, 1, 0)!!.weeklySubject)

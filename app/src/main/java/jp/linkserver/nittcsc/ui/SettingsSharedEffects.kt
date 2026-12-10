@@ -1,15 +1,11 @@
 package jp.linkserver.nittcsc.ui
 
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -17,13 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import jp.linkserver.nittcsc.R
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun rememberNotificationPermissions(enabled: Boolean, supportsLiveUpdates: Boolean): Pair<Boolean, Boolean> {
@@ -53,28 +43,3 @@ internal fun SaveNotificationMinutesAfterEditing(text: String, saved: Int?, onSa
         if (minutes != (saved ?: 10)) save(minutes)
     }
 }
-
-@Composable
-internal fun rememberSettingsJsonImportLauncher(onRead: (String) -> Unit) =
-    LocalContext.current.let { context ->
-        val scope = rememberCoroutineScope()
-        val receive by rememberUpdatedState(onRead)
-        var reading by remember { mutableStateOf<Job?>(null) }
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
-            reading?.cancel()
-            reading = scope.launch {
-                val json = try {
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-                if (json.isNullOrBlank()) Toast.makeText(context, R.string.msg_import_read_failed, Toast.LENGTH_SHORT).show()
-                else receive(json)
-            }
-        }
-    }

@@ -9,6 +9,12 @@ import java.time.LocalDate
 
 @Dao
 interface SchedulerDao {
+    @Query("SELECT attachments FROM tasks WHERE attachments != '[]'")
+    suspend fun taskAttachmentRows(): List<String>
+
+    @Query("SELECT attachments FROM plans WHERE attachments != '[]'")
+    suspend fun planAttachmentRows(): List<String>
+
 
     @Query("SELECT * FROM sktjf_selection_groups ORDER BY academicYear, term, classId, groupId")
     suspend fun getSktjfSelectionGroups(): List<SktjfSelectionGroupEntity>

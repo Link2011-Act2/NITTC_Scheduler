@@ -253,6 +253,7 @@ val generateOssLicensesAutoJson = tasks.register("generateOssLicensesAutoJson") 
         .withPropertyName("runtimeArtifacts")
     inputs.files(llamaNativeArtifacts).withPropertyName("nativeArtifacts")
     inputs.file("src/main/assets/oss_licenses/ai_runtime_licenses.txt")
+    inputs.files("src/main/assets/oss_licenses/pdfiumandroid_license.txt", "src/main/assets/oss_licenses/zoomimage_license.txt")
     outputs.file(generatedOssFile)
     doLast {
         val runtimeConfigurationName = listOf(
@@ -311,6 +312,10 @@ val generateOssLicensesAutoJson = tasks.register("generateOssLicensesAutoJson") 
             val projectUrl = pom?.projectUrl
             val body = if (id.group == "io.github.ljcamargo" && id.module == "llamacpp-kotlin") {
                 file("src/main/assets/oss_licenses/ai_runtime_licenses.txt").readText()
+            } else if (id.group == "io.legere" && id.module == "pdfiumandroid") {
+                file("src/main/assets/oss_licenses/pdfiumandroid_license.txt").readText()
+            } else if (id.group == "io.github.panpf.zoomimage" && id.module == "zoomimage-view") {
+                file("src/main/assets/oss_licenses/zoomimage_license.txt").readText()
             } else readNoticeOrLicenseText(artifactFile)
             OssCatalogEntry(
                 title = pom?.name?.takeIf { it.isNotBlank() }
@@ -437,6 +442,8 @@ dependencies {
     implementation("com.github.Link2011-Act2:Pyrite:f3a757503c1932c817df64c0b4be781b45c99914")
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("io.github.panpf.zoomimage:zoomimage-view:1.7.0")
+    implementation("io.legere:pdfiumandroid:2.0.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.2")
     implementation("androidx.activity:activity-compose:1.9.0")

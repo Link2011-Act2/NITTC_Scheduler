@@ -7,6 +7,12 @@ import java.time.LocalDate
 
 class Converters {
     @TypeConverter
+    fun fromAttachments(value: List<TaskAttachment>): String = value.toAttachmentJson().toString()
+
+    @TypeConverter
+    fun toAttachments(value: String): List<TaskAttachment> = org.json.JSONArray(value).readAttachments()
+
+    @TypeConverter
     fun fromLocalDate(value: LocalDate?): String? = value?.toString()
 
     @TypeConverter

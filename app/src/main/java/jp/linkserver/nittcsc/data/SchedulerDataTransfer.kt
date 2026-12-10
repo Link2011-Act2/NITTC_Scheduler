@@ -7,6 +7,7 @@ import jp.linkserver.nittcsc.logic.TimetableTerm
 import jp.linkserver.nittcsc.logic.LessonKey
 import jp.linkserver.nittcsc.logic.importedExamTimetableEnabled
 import jp.linkserver.nittcsc.logic.academicYearForDate
+import jp.linkserver.nittcsc.logic.parseSubmissionUrl
 import java.time.DayOfWeek
 import java.time.LocalDate
 
@@ -16,9 +17,12 @@ internal class SchedulerDataTransfer(
 ) {
     private val dao: SchedulerDao = db.schedulerDao()
 
+    private fun org.json.JSONObject.submissionUrl(): String? =
+        if (isNull("submissionUrl")) null else parseSubmissionUrl(get("submissionUrl"))
+
     private companion object {
         val EXTRA_LESSON_ID = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-        const val CURRENT_EXPORT_VERSION = 31
+        const val CURRENT_EXPORT_VERSION = 32
         const val MIN_SUPPORTED_IMPORT_VERSION = 1
         const val DATASET_TASKS = SchedulerRepository.DATASET_TASKS
         const val DATASET_PLANS = SchedulerRepository.DATASET_PLANS
@@ -32,13 +36,16 @@ internal class SchedulerDataTransfer(
         val SYNC_DATASET_KEYS = SchedulerRepository.SYNC_DATASET_KEYS
     }
 
-    suspend fun exportAllData(): String = db.withTransaction {
+    suspend fun exportAllData(includeAttachments: Boolean = false): String = db.withTransaction {
         val settings = dao.getSettings()
         val lessons = dao.getLessonsOnce()
         val longBreaks = dao.getLongBreaksOnce()
         val dayTypes = dao.getDayTypesOnce()
         val tasks = dao.getTasksOnce()
         val plans = dao.getPlansOnce()
+        require(includeAttachments || tasks.none { it.attachments.isNotEmpty() } && plans.none { it.attachments.isNotEmpty() }) {
+            "添付ファイルを含むデータはこの形式で転送できません"
+        }
         val lessonsById = lessons.associateBy { it.id }
         val cancelledLessons = dao.getCancelledLessonsOnce()
         val changedLessons = dao.getChangedLessonsOnce()
@@ -191,6 +198,8 @@ internal class SchedulerDataTransfer(
                     if (task.reminderDate != null) obj.put("reminderDate", task.reminderDate.toString())
                     obj.put("reminderHour", task.reminderHour)
                     obj.put("reminderMinute", task.reminderMinute)
+                    task.submissionUrl?.let { obj.put("submissionUrl", it) }
+                    if (task.attachments.isNotEmpty()) obj.put("attachments", task.attachments.toAttachmentJson())
                 })
             }
         })
@@ -217,6 +226,8 @@ internal class SchedulerDataTransfer(
                     if (plan.reminderDate != null) obj.put("reminderDate", plan.reminderDate.toString())
                     obj.put("reminderHour", plan.reminderHour)
                     obj.put("reminderMinute", plan.reminderMinute)
+                    plan.submissionUrl?.let { obj.put("submissionUrl", it) }
+                    if (plan.attachments.isNotEmpty()) obj.put("attachments", plan.attachments.toAttachmentJson())
                 })
             }
         })
@@ -400,7 +411,6 @@ internal class SchedulerDataTransfer(
         root.put(DATASET_TASKS, org.json.JSONArray().also { arr ->
             tasks.forEach { task ->
                 arr.put(org.json.JSONObject().also { obj ->
-                    if (task.lessonId != null) obj.put("lessonId", task.lessonId)
                     task.lessonId?.let { lessonsById[it] }?.let { obj.put("lessonReference", lessonReferenceToJson(it)) }
                     if (task.extraLessonId != null) obj.put("extraLessonId", task.extraLessonId)
                     obj.put("subject", task.subject)
@@ -419,6 +429,8 @@ internal class SchedulerDataTransfer(
                     if (task.reminderDate != null) obj.put("reminderDate", task.reminderDate.toString())
                     obj.put("reminderHour", task.reminderHour)
                     obj.put("reminderMinute", task.reminderMinute)
+                    task.submissionUrl?.let { obj.put("submissionUrl", it) }
+                    if (task.attachments.isNotEmpty()) obj.put("attachments", task.attachments.toAttachmentJson())
                 })
             }
         })
@@ -426,7 +438,6 @@ internal class SchedulerDataTransfer(
         root.put(DATASET_PLANS, org.json.JSONArray().also { arr ->
             plans.forEach { plan ->
                 arr.put(org.json.JSONObject().also { obj ->
-                    if (plan.lessonId != null) obj.put("lessonId", plan.lessonId)
                     plan.lessonId?.let { lessonsById[it] }?.let { obj.put("lessonReference", lessonReferenceToJson(it)) }
                     if (plan.extraLessonId != null) obj.put("extraLessonId", plan.extraLessonId)
                     obj.put("subject", plan.subject)
@@ -445,6 +456,8 @@ internal class SchedulerDataTransfer(
                     if (plan.reminderDate != null) obj.put("reminderDate", plan.reminderDate.toString())
                     obj.put("reminderHour", plan.reminderHour)
                     obj.put("reminderMinute", plan.reminderMinute)
+                    plan.submissionUrl?.let { obj.put("submissionUrl", it) }
+                    if (plan.attachments.isNotEmpty()) obj.put("attachments", plan.attachments.toAttachmentJson())
                 })
             }
         })
@@ -511,6 +524,7 @@ internal class SchedulerDataTransfer(
             payload.optString(SECOND_TERM_START_SYNC_KEY) ==
                 "${settings?.secondTermStartMonth ?: 10}-${settings?.secondTermStartDay ?: 1}"
         ) { "後期開始日の設定が端末間で異なります。両方の端末で同じ日付を設定してください。" }
+        repository.verifyAttachmentFiles(uniqueAttachmentRefs(payload.allAttachmentRefs()))
         val touchedDatasets = mutableSetOf<String>()
 
         // Sync replaces timetable rows and may replace calendar days; source linkage must be re-established.
@@ -641,8 +655,8 @@ internal class SchedulerDataTransfer(
             touchedDatasets += DATASET_TASKS
             dao.deleteAllTasks()
             for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val dueDate = runCatching { java.time.LocalDate.parse(obj.optString("dueDate")) }.getOrNull() ?: continue
+                val obj = arr.getJSONObject(i)
+                val dueDate = LocalDate.parse(obj.getString("dueDate"))
                 val createdDate = runCatching { java.time.LocalDate.parse(obj.optString("createdDate")) }.getOrElse { LocalDate.now() }
                 val completedDate = if (obj.has("completedDate")) runCatching { java.time.LocalDate.parse(obj.optString("completedDate")) }.getOrNull() else null
                 val reminderDate = if (obj.has("reminderDate")) runCatching { java.time.LocalDate.parse(obj.optString("reminderDate")) }.getOrNull() else null
@@ -665,6 +679,8 @@ internal class SchedulerDataTransfer(
                     reminderEnabled = obj.optBoolean("reminderEnabled", false),
                     reminderDate = reminderDate,
                     reminderHour = obj.optInt("reminderHour", 20),
+                    submissionUrl = obj.submissionUrl(),
+                    attachments = obj.attachmentRefs(),
                     reminderMinute = obj.optInt("reminderMinute", 0),
                     reminderCalendarEventId = null
                 ))
@@ -675,8 +691,8 @@ internal class SchedulerDataTransfer(
             touchedDatasets += DATASET_PLANS
             dao.deleteAllPlans()
             for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val dueDate = runCatching { java.time.LocalDate.parse(obj.optString("dueDate")) }.getOrNull() ?: continue
+                val obj = arr.getJSONObject(i)
+                val dueDate = LocalDate.parse(obj.getString("dueDate"))
                 val createdDate = runCatching { java.time.LocalDate.parse(obj.optString("createdDate")) }.getOrElse { LocalDate.now() }
                 val completedDate = if (obj.has("completedDate")) runCatching { java.time.LocalDate.parse(obj.optString("completedDate")) }.getOrNull() else null
                 val reminderDate = if (obj.has("reminderDate")) runCatching { java.time.LocalDate.parse(obj.optString("reminderDate")) }.getOrNull() else null
@@ -699,6 +715,8 @@ internal class SchedulerDataTransfer(
                     reminderEnabled = obj.optBoolean("reminderEnabled", false),
                     reminderDate = reminderDate,
                     reminderHour = obj.optInt("reminderHour", 20),
+                    submissionUrl = obj.submissionUrl(),
+                    attachments = obj.attachmentRefs(),
                     reminderMinute = obj.optInt("reminderMinute", 0),
                     reminderCalendarEventId = null
                 ))
@@ -812,7 +830,8 @@ internal class SchedulerDataTransfer(
         }
     }
 
-    suspend fun importAllData(json: String, requireSettings: Boolean = false) {
+    suspend fun importAllData(json: String, requireSettings: Boolean = false,
+        verifiedAttachments: Map<String, Long>? = null) {
         val root = org.json.JSONObject(json)
 
         val importVersion = if (root.has("version") && !root.isNull("version")) {
@@ -1015,6 +1034,9 @@ internal class SchedulerDataTransfer(
         normalizedRoot.optJSONArray("tasks")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                val url = obj.submissionUrl()
+                val refs = obj.attachmentRefs()
+                require(refs.all { verifiedAttachments?.get(it.sha256) == it.size }) { "添付ファイルの実体がありません" }
                 try {
                     taskEntities += TaskEntity(
                         id = 0,
@@ -1036,11 +1058,13 @@ internal class SchedulerDataTransfer(
                         reminderEnabled = obj.optBoolean("reminderEnabled", false),
                         reminderDate = if (obj.has("reminderDate") && !obj.isNull("reminderDate")) LocalDate.parse(obj.getString("reminderDate")) else null,
                         reminderHour = obj.optInt("reminderHour", 20),
+                        submissionUrl = url,
+                        attachments = refs,
                         reminderMinute = obj.optInt("reminderMinute", 0),
                         reminderCalendarEventId = null
                     )
                     taskLessonReferences += lessonReferenceFromJson(obj.optJSONObject("lessonReference"))
-                } catch (_: Exception) { }
+                } catch (e: Exception) { if (verifiedAttachments != null) throw e }
             }
         }
 
@@ -1049,6 +1073,9 @@ internal class SchedulerDataTransfer(
         normalizedRoot.optJSONArray("plans")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                val url = obj.submissionUrl()
+                val refs = obj.attachmentRefs()
+                require(refs.all { verifiedAttachments?.get(it.sha256) == it.size }) { "添付ファイルの実体がありません" }
                 try {
                     planEntities += PlanEntity(
                         id = 0,
@@ -1070,11 +1097,13 @@ internal class SchedulerDataTransfer(
                         reminderEnabled = obj.optBoolean("reminderEnabled", false),
                         reminderDate = if (obj.has("reminderDate") && !obj.isNull("reminderDate")) LocalDate.parse(obj.getString("reminderDate")) else null,
                         reminderHour = obj.optInt("reminderHour", 20),
+                        submissionUrl = url,
+                        attachments = refs,
                         reminderMinute = obj.optInt("reminderMinute", 0),
                         reminderCalendarEventId = null
                     )
                     planLessonReferences += lessonReferenceFromJson(obj.optJSONObject("lessonReference"))
-                } catch (_: Exception) { }
+                } catch (e: Exception) { if (verifiedAttachments != null) throw e }
             }
         }
 
@@ -1173,6 +1202,9 @@ internal class SchedulerDataTransfer(
         }
 
         db.withTransaction {
+            if (verifiedAttachments != null) {
+                repository.verifyAttachmentFiles(taskEntities.flatMap { it.attachments } + planEntities.flatMap { it.attachments })
+            }
             if (vacationBackup != null) {
                 dao.deleteAllSchoolVacations()
                 if (vacationBackup.isNotEmpty()) dao.upsertSchoolVacations(vacationBackup)

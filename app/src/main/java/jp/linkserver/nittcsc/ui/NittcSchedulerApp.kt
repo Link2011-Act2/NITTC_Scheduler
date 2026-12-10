@@ -263,6 +263,8 @@ import jp.linkserver.nittcsc.sync.NearbyPhase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
+import jp.linkserver.nittcsc.logic.forDuplicate
+import androidx.compose.runtime.mutableLongStateOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -666,6 +668,9 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     var prefillDueMinute by rememberSaveable { mutableStateOf<Int?>(null) }
     var prefillFromExamSlot by rememberSaveable { mutableStateOf(false) }
     var showNaturalLanguageTaskAddDialog by rememberSaveable { mutableStateOf(false) }
+    var duplicateBusy by remember { mutableStateOf(false) }
+    var newlyDuplicated by remember { mutableStateOf<Pair<Boolean, TaskEntity>?>(null) }
+    var lastDuplicateTap by remember { mutableLongStateOf(-1000L) }
     var naturalLanguageTaskDraft by remember { mutableStateOf<TaskEntity?>(null) }
     var transientTabOrigin by rememberSaveable { mutableStateOf<AppTab?>(null) }
     var transientTabTarget by rememberSaveable { mutableStateOf<AppTab?>(null) }
@@ -1426,8 +1431,10 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
         )
     }
 
-    suspend fun saveTaskWithIntegrations(task: TaskEntity, syncCalendar: Boolean): TaskEntity {
-        val savedTask = viewModel.saveTaskDirect(task)
+    suspend fun saveTaskWithIntegrations(
+        task: TaskEntity, syncCalendar: Boolean, onPersisted: (TaskEntity) -> Unit = {}
+    ): TaskEntity {
+        val savedTask = viewModel.saveTaskDirect(task).also(onPersisted)
         val taskWithCalendar = if (syncCalendar && hasCalendarPermission(context)) {
             val syncedTask = withContext(Dispatchers.IO) {
                 TaskCalendarSync(context).syncTask(savedTask)
@@ -1444,8 +1451,10 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
         return taskWithCalendar
     }
 
-    suspend fun savePlanWithIntegrations(plan: PlanEntity, syncCalendar: Boolean): PlanEntity {
-        val savedPlan = viewModel.savePlanDirect(plan)
+    suspend fun savePlanWithIntegrations(
+        plan: PlanEntity, syncCalendar: Boolean, onPersisted: (PlanEntity) -> Unit = {}
+    ): PlanEntity {
+        val savedPlan = viewModel.savePlanDirect(plan).also(onPersisted)
         val planWithCalendar = if (syncCalendar && hasCalendarPermission(context)) {
             val syncedPlan = withContext(Dispatchers.IO) {
                 TaskCalendarSync(context).syncPlan(savedPlan)
@@ -1460,6 +1469,54 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
         }
         PlanReminderWorker.syncPlanReminder(context, planWithCalendar)
         return planWithCalendar
+    }
+
+    fun duplicateItem(source: TaskEntity, isPlan: Boolean, draftSession: String? = null) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (duplicateBusy || now - lastDuplicateTap < android.view.ViewConfiguration.getDoubleTapTimeout()) return
+        lastDuplicateTap = now
+        duplicateBusy = true
+        val draft = source.forDuplicate(resources.getString(R.string.task_duplicate_title, source.title))
+        appScope.launch {
+            var persisted: TaskEntity? = null
+            val syncCalendar = uiState.settings?.addTasksToCalendar == true
+            try {
+                if (isPlan) {
+                    val saved = savePlanWithIntegrations(draft.toPlanEntityLike(), syncCalendar) {
+                        persisted = it.toTaskEntityLike()
+                    }
+                    persisted = saved.toTaskEntityLike()
+                    if (syncCalendar && !hasCalendarPermission(context)) pendingPlanCalendarSync = saved
+                } else {
+                    val saved = saveTaskWithIntegrations(draft, syncCalendar) { persisted = it }
+                    persisted = saved
+                    if (syncCalendar && !hasCalendarPermission(context)) pendingTaskCalendarSync = saved
+                }
+                if (syncCalendar && !hasCalendarPermission(context)) {
+                    calendarPermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                val message = if (persisted == null) R.string.task_duplicate_error else R.string.task_duplicate_integration_error
+                android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+            } finally {
+                duplicateBusy = false
+            }
+            persisted?.let { saved ->
+                newlyDuplicated = isPlan to saved
+                clearLessonTaskPrefill()
+                naturalLanguageTaskDraft = null
+                editingPlanId = saved.id.takeIf { isPlan }
+                editingTaskId = saved.id.takeUnless { isPlan }
+                showPlanEditor = isPlan
+                showTaskEditor = !isPlan
+                if (draftSession != null && InternalFeatureFlags.TASK_ATTACHMENTS) {
+                    val store = jp.linkserver.nittcsc.data.AttachmentStore(context)
+                    store.discard(draftSession)
+                }
+            }
+        }
     }
 
     fun deleteTaskWithIntegrations(task: TaskEntity) {
@@ -2172,8 +2229,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     },
                     onUpdateScheduleSettings = viewModel::updateScheduleSettingsSilently,
                     onUpdateExamTimetableSettings = viewModel::updateExamTimetableSettings,
-                    onExportAllAsJson = { viewModel.exportAllData() },
-                    onImportAllFromJson = viewModel::importAllData,
+                    onExportBackup = { viewModel.exportBackup(context) },
+                    onRestoreBackup = { uri -> viewModel.restoreBackup(context, uri) },
                     onSaveNittcConfiguration = affiliationActions.save
                 )
             }
@@ -2431,8 +2488,16 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     label = "TaskEditorTransition"
                 ) { isTaskEditorVisible ->
                     if (isTaskEditorVisible) {
+                        val attachmentSession = rememberSaveable(showPlanEditor, editingPlanId, editingTaskId) {
+                            java.util.UUID.randomUUID().toString()
+                        }
                         AddTaskScreen(
-                            task = if (showPlanEditor) (editingPlan?.toTaskEntityLike() ?: prefillPlanTemplate) else (editingTask ?: prefillTaskTemplate),
+                            attachmentSessionId = attachmentSession,
+                            saving = duplicateBusy,
+                            task = if (showPlanEditor) editingPlan?.toTaskEntityLike()
+                                ?: newlyDuplicated?.takeIf { it.first && it.second.id == editingPlanId }?.second ?: prefillPlanTemplate
+                            else editingTask ?: newlyDuplicated?.takeIf { !it.first && it.second.id == editingTaskId }?.second ?: prefillTaskTemplate,
+                            onDuplicate = { duplicateItem(it, showPlanEditor, attachmentSession) },
                             subjectSuggestions = taskSubjectSuggestions,
                             subjectTeacherCandidates = taskTeacherCandidates,
                             defaultDueHour = uiState.settings?.firstPeriodStartHour ?: 8,
@@ -2468,53 +2533,49 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                     currentTime = fromTime
                                 )
                             },
-                            onSave = { task ->
-                                if (showPlanEditor) {
-                                    val origin = editingPlan
-                                    val plan = task.toPlanEntityLike(existing = origin)
-                                    val shouldSyncTaskToCalendar = uiState.settings?.addTasksToCalendar == true
-                                    appScope.launch {
-                                        val savedPlan = savePlanWithIntegrations(
-                                            plan = plan,
-                                            syncCalendar = shouldSyncTaskToCalendar && hasCalendarPermission(context)
-                                        )
-                                        snackbarHostState.showSnackbar(resources.getString(R.string.msg_plan_saved))
-                                        if (shouldSyncTaskToCalendar && !hasCalendarPermission(context)) {
-                                            pendingPlanCalendarSync = savedPlan
-                                            calendarPermissionLauncher.launch(
-                                                arrayOf(
-                                                    Manifest.permission.READ_CALENDAR,
-                                                    Manifest.permission.WRITE_CALENDAR
-                                                )
-                                            )
+                            onSave = save@{ task ->
+                                if (duplicateBusy) return@save
+                                duplicateBusy = true
+                                val isPlan = showPlanEditor
+                                val syncCalendar = uiState.settings?.addTasksToCalendar == true
+                                appScope.launch {
+                                    var persisted = false
+                                    try {
+                                        if (isPlan) {
+                                            val saved = savePlanWithIntegrations(task.toPlanEntityLike(editingPlan), syncCalendar) {
+                                                persisted = true
+                                            }
+                                            if (syncCalendar && !hasCalendarPermission(context)) pendingPlanCalendarSync = saved
+                                        } else {
+                                            val saved = saveTaskWithIntegrations(task, syncCalendar) { persisted = true }
+                                            if (syncCalendar && !hasCalendarPermission(context)) pendingTaskCalendarSync = saved
+                                        }
+                                        if (syncCalendar && !hasCalendarPermission(context)) {
+                                            calendarPermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                                        }
+                                        launch { snackbarHostState.showSnackbar(resources.getString(
+                                            if (isPlan) R.string.msg_plan_saved else R.string.msg_task_saved)) }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        val msg = if (persisted) R.string.task_integration_error else R.string.task_save_error
+                                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                                    } finally {
+                                        duplicateBusy = false
+                                    }
+                                    if (persisted) {
+                                        showPlanEditor = false
+                                        showTaskEditor = false
+                                        editingTaskId = null
+                                        editingPlanId = null
+                                        clearLessonTaskPrefill()
+                                        naturalLanguageTaskDraft = null
+                                        if (InternalFeatureFlags.TASK_ATTACHMENTS) {
+                                            val store = jp.linkserver.nittcsc.data.AttachmentStore(context)
+                                            store.discard(attachmentSession)
+                                            store.collectGarbage(jp.linkserver.nittcsc.data.AppDatabase.getInstance(context))
                                         }
                                     }
-                                    showPlanEditor = false
-                                    editingPlanId = null
-                                    clearLessonTaskPrefill()
-                                    naturalLanguageTaskDraft = null
-                                } else {
-                                    val shouldSyncTaskToCalendar = uiState.settings?.addTasksToCalendar == true
-                                    appScope.launch {
-                                        val savedTask = saveTaskWithIntegrations(
-                                            task = task,
-                                            syncCalendar = shouldSyncTaskToCalendar && hasCalendarPermission(context)
-                                        )
-                                        snackbarHostState.showSnackbar(resources.getString(R.string.msg_task_saved))
-                                        if (shouldSyncTaskToCalendar && !hasCalendarPermission(context)) {
-                                            pendingTaskCalendarSync = savedTask
-                                            calendarPermissionLauncher.launch(
-                                                arrayOf(
-                                                    Manifest.permission.READ_CALENDAR,
-                                                    Manifest.permission.WRITE_CALENDAR
-                                                )
-                                            )
-                                        }
-                                    }
-                                    showTaskEditor = false
-                                    editingTaskId = null
-                                    clearLessonTaskPrefill()
-                                    naturalLanguageTaskDraft = null
                                 }
                             },
                             onBack = {
@@ -2655,6 +2716,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                                 uiState = uiState,
                                                 selectedTabIndex = unifiedTaskPlanSelectedTabIndex,
                                                 onSelectedTabIndexChange = { unifiedTaskPlanSelectedTabIndex = it },
+                                                onDuplicate = { task, isPlan -> duplicateItem(task, isPlan) },
                                                 onOpenTask = { task ->
                                                     editingTaskId = task.id.takeIf { it > 0 }
                                                     showTaskEditor = true
@@ -2720,6 +2782,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                                 },
                                                 showCreateAction = tab == selectedTab,
                                                 onDeleteTask = ::deleteTaskWithIntegrations,
+                                                onDuplicateTask = { duplicateItem(it, false) },
                                                 onMarkComplete = ::markTaskCompleteWithIntegrations,
                                                 onMarkIncomplete = viewModel::markTaskAsIncomplete
                                             )
@@ -2739,6 +2802,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                             showTaskEditor = false
                                             naturalLanguageTaskDraft = null
                                         },
+                                        onDuplicateTask = { duplicateItem(it, true) },
                                         onDeleteTask = { task ->
                                             uiState.plans.firstOrNull { it.id == task.id }?.let { plan ->
                                                 deletePlanWithIntegrations(plan)

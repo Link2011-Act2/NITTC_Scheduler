@@ -7,9 +7,9 @@ import org.junit.Test
 
 class SyncProtocolVersionTest {
     @Test
-    fun currentProtocolVersionContractIsVersionThirteen() {
+    fun currentProtocolVersionContractIsVersionFourteen() {
         assertEquals("syncProtocolVersion", SYNC_PROTOCOL_VERSION_KEY)
-        assertEquals(13, CURRENT_SYNC_PROTOCOL_VERSION)
+        assertEquals(14, CURRENT_SYNC_PROTOCOL_VERSION)
         assertTrue(CURRENT_SYNC_PROTOCOL_VERSION > LEGACY_SYNC_PROTOCOL_VERSION)
     }
 

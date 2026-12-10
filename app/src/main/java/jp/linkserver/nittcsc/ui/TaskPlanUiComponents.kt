@@ -70,6 +70,8 @@ internal fun PlanEntity.toTaskEntityLike(): TaskEntity = TaskEntity(
     teacher = teacher,
     title = title,
     description = description,
+    submissionUrl = submissionUrl,
+    attachments = attachments,
     dueDate = dueDate,
     dueHour = dueHour,
     dueMinute = dueMinute,
@@ -94,6 +96,8 @@ internal fun TaskEntity.toPlanEntityLike(existing: PlanEntity? = null): PlanEnti
     teacher = teacher,
     title = title,
     description = description,
+    submissionUrl = submissionUrl,
+    attachments = attachments,
     dueDate = dueDate,
     dueHour = dueHour,
     dueMinute = dueMinute,
@@ -313,6 +317,7 @@ internal fun UnifiedTaskPlanScreen(
     onSelectedTabIndexChange: (Int) -> Unit,
     onOpenTask: (TaskEntity) -> Unit,
     onCreateTask: () -> Unit,
+    onDuplicate: (TaskEntity, Boolean) -> Unit,
     showNaturalLanguageTaskAdd: Boolean,
     onOpenNaturalLanguageTaskAdd: () -> Unit,
     onDeleteTask: (TaskEntity) -> Unit,
@@ -349,6 +354,7 @@ internal fun UnifiedTaskPlanScreen(
                 onOpenTaskEditor = { task: TaskEntity? ->
                     if (task == null) onCreateTask() else onOpenTask(task)
                 },
+                onDuplicateTask = { onDuplicate(it, false) },
                 onDeleteTask = onDeleteTask,
                 onMarkComplete = onMarkTaskComplete,
                 onMarkIncomplete = onMarkTaskIncomplete,
@@ -372,6 +378,7 @@ internal fun UnifiedTaskPlanScreen(
                         uiState.plans.firstOrNull { it.id == taskLike.id }?.let { onOpenPlan(it) }
                     }
                 },
+                onDuplicateTask = { onDuplicate(it, true) },
                 onDeleteTask = { task ->
                     uiState.plans.firstOrNull { it.id == task.id }?.let { onDeletePlan(it) }
                 },

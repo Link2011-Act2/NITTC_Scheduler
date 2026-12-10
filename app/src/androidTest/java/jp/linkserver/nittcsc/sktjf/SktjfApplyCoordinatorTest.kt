@@ -775,7 +775,7 @@ class SktjfApplyCoordinatorTest {
             assertEquals(row.id, dao.getTaskById(93)!!.lessonId)
             assertEquals("製図", dao.getTaskById(93)!!.subject)
             val backup = JSONObject(repository.exportAllData())
-            assertEquals(31, backup.getInt("version"))
+            assertEquals(32, backup.getInt("version"))
             repository.importAllData(backup.toString(), requireSettings = true)
             val restored = SktjfBaselineCodec.decode(dao.getSktjfSourceStates().single().baselineJson)
             assertEquals(9, restored.lessons.lessons.getValue("after").weekRange?.range?.start)

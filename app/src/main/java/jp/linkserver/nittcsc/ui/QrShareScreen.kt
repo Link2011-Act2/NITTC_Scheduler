@@ -53,6 +53,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import jp.linkserver.nittcsc.InternalFeatureFlags
 import jp.linkserver.nittcsc.R
+import jp.linkserver.nittcsc.data.AttachmentStore
+import jp.linkserver.nittcsc.data.LargeQrPackage
+import jp.linkserver.nittcsc.data.QrShareSelection
+import jp.linkserver.nittcsc.data.withoutAttachments
+import jp.linkserver.nittcsc.logic.LargeQrFrames
 import jp.linkserver.nittcsc.data.QrShareJson
 import jp.linkserver.nittcsc.data.QrSharePayload
 import jp.linkserver.nittcsc.data.QrShareSection
@@ -101,8 +106,55 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
     var imageDialog by remember { mutableStateOf(false) }
     var imageProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var classLabel by remember { mutableStateOf("") }
-    fun back() {
+    var choice by remember { mutableStateOf<QrAttachmentChoice?>(null) }
+    var large by remember { mutableStateOf<LargeQrFrames.Sender?>(null) }
+    var measuring by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    DisposableEffect(large) {
+        val current = large
+        onDispose { current?.close() }
+    }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            val cutoff = System.currentTimeMillis() - 7L * 86400000
+            qrWorkDirectory(context).listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+        }
+    }
+    fun prepare(selection: QrShareSelection, previous: QrAttachmentChoice? = null, include: Boolean = false) {
         if (busy) return
+        busy = true
+        error = null
+        measuring = scope.launch {
+            try {
+                val data = viewModel.exportQrShare(selection)
+                val sameSelection = previous != null && data.copy(createdAt = previous.data.createdAt) == previous.data
+                if (data.formatVersion == 6 && !sameSelection) {
+                    choice = withContext(Dispatchers.Default) { QrAttachmentChoice.create(selection, data) }
+                } else if (include && sameSelection) {
+                    val next = withContext(Dispatchers.IO) {
+                        LargeQrPackage.pack(qrWorkDirectory(context), AttachmentStore(context), checkNotNull(previous).layout)
+                    }
+                    large = next
+                    choice = null
+                    frames = emptyList()
+                    payload = null
+                    page = QrPage.DISPLAY
+                } else {
+                    val small = if (data.formatVersion == 6) data.withoutAttachments() else data
+                    frames = createQrDisplayFrames(small)
+                    payload = small
+                    large = null
+                    choice = null
+                    page = QrPage.DISPLAY
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = qrFailureMessage(resources, e) }
+            finally { busy = false; measuring = null }
+        }
+    }
+    fun back() {
+        if (measuring != null) { measuring?.cancel(); choice = null; return }
+        if (busy) return
+        large = null
         error = null
         if (pickerSection != null) pickerSection = null
         else if (page == QrPage.HOME) onBack() else page = QrPage.HOME
@@ -125,7 +177,12 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
             }) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
-                    if (busy && page != QrPage.SCAN) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(12.dp))
+                    if (busy && page != QrPage.SCAN) {
+                        CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(12.dp))
+                        if (measuring != null) TextButton(onClick = { measuring?.cancel(); choice = null }) {
+                            Text(stringResource(R.string.btn_cancel))
+                        }
+                    }
                     when (visiblePage) {
                         QrPage.HOME -> QrShareHomeScreen(
                             onShare = { page = QrPage.SELECT }, onRead = { page = QrPage.SCAN }, enabled = !busy && currentPage
@@ -134,72 +191,77 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
                             state = state, busy = busy || !currentPage, picker = pickerSection,
                             onPick = { pickerSection = it }, onPickDone = { pickerSection = null },
                             modifier = Modifier.weight(1f)
-                        ) { selection ->
-                            busy = true
-                            error = null
-                            scope.launch {
-                                try {
-                                    val data = viewModel.exportQrShare(selection)
-                                    val images = createQrDisplayFrames(data)
-                                    payload = data
-                                    frames = images
-                                    page = QrPage.DISPLAY
-                                } catch (e: CancellationException) { throw e }
-                                catch (e: Exception) { error = qrFailureMessage(resources, e) }
-                                finally { busy = false }
-                            }
-                        }
-                        QrPage.DISPLAY -> QrShareDisplay(frames, busy || !currentPage, displaySpeed,
-                            onSpeedChange = { displaySpeed = it }, onShareImage = { imageDialog = true })
+                        ) { selection -> prepare(selection) }
+                        QrPage.DISPLAY -> large?.let { LargeQrDisplay(it, displaySpeed) { speed -> displaySpeed = speed } }
+                            ?: QrShareDisplay(frames, busy || !currentPage, displaySpeed,
+                                onSpeedChange = { displaySpeed = it }, onShareImage = { imageDialog = true })
                         QrPage.SCAN -> Unit
                     }
                 }
             }
         }
     }
-    if (imageDialog) AlertDialog(
-        onDismissRequest = { if (!busy) imageDialog = false },
-        title = { Text(stringResource(R.string.qr_image_share)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.qr_image_description))
-                OutlinedTextField(value = classLabel, onValueChange = { classLabel = it.take(60).replace("\n", "").replace("\r", "") },
-                    label = { Text(stringResource(R.string.qr_class_label)) }, placeholder = { Text(stringResource(R.string.qr_class_hint)) }, singleLine = true, enabled = !busy)
-                if (busy) {
-                    CircularProgressIndicator()
-                    imageProgress?.let { Text(stringResource(R.string.qr_image_progress, it.first, it.second)) }
-                }
+    choice?.takeUnless { busy }?.let { current ->
+        AttachmentChoiceDialog(current, displaySpeed, { displaySpeed = it },
+            onChoice = { include -> prepare(current.selection, current, include) }, onDismiss = { choice = null })
+    }
+    if (imageDialog) {
+        val imageCount by androidx.compose.runtime.produceState<Int?>(null, payload, classLabel) {
+            value = null
+            val item = payload ?: return@produceState
+            kotlinx.coroutines.delay(120)
+            value = withContext(Dispatchers.Default) {
+                runCatching {
+                    val data = item.copy(classLabel = classLabel.trim())
+                    QrShareMedia.imageFrameCount(QrShareCodec.create(QrShareJson.encode(data), data.formatVersion))
+                }.getOrNull()
             }
-        },
-        confirmButton = {
-            TextButton(enabled = classLabel.isNotBlank() && !busy, onClick = {
-                val data = payload ?: return@TextButton
-                busy = true
-                imageProgress = null
-                error = null
-                scope.launch {
-                    try {
-                        val label = classLabel.trim()
-                        val shared = sharedImage?.takeIf { it.first == label }?.second
-                            ?: QrShareMedia.createImage(context, data, label) { current, total ->
-                                withContext(Dispatchers.Main) { imageProgress = current to total }
-                            }.also { sharedImage = label to it }
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = shared.mimeType
-                            putExtra(Intent.EXTRA_STREAM, shared.uri)
-                            clipData = android.content.ClipData.newUri(context.contentResolver, "QR", shared.uri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(Intent.createChooser(intent, resources.getString(R.string.qr_image_share)))
-                        imageDialog = false
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { error = resources.getString(R.string.qr_error_image) }
-                    finally { busy = false }
+        }
+        AlertDialog(
+            onDismissRequest = { if (!busy) imageDialog = false },
+            title = { Text(stringResource(R.string.qr_image_share)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.qr_image_description))
+                    OutlinedTextField(value = classLabel, onValueChange = { classLabel = it.take(60).replace("\n", "").replace("\r", "") },
+                        label = { Text(stringResource(R.string.qr_class_label)) }, placeholder = { Text(stringResource(R.string.qr_class_hint)) }, singleLine = true, enabled = !busy)
+                    imageCount?.let { Text(stringResource(R.string.qrf_image_count, it)) }
+                    if (busy) {
+                        CircularProgressIndicator()
+                        imageProgress?.let { Text(stringResource(R.string.qr_image_progress, it.first, it.second)) }
+                    }
                 }
-            }) { Text(stringResource(R.string.qr_share)) }
-        },
-        dismissButton = { TextButton(onClick = { imageDialog = false }, enabled = !busy) { Text(stringResource(R.string.qr_cancel)) } }
-    )
+            },
+            confirmButton = {
+                TextButton(enabled = classLabel.isNotBlank() && !busy, onClick = {
+                    val data = payload ?: return@TextButton
+                    busy = true
+                    imageProgress = null
+                    error = null
+                    scope.launch {
+                        try {
+                            val label = classLabel.trim()
+                            val shared = sharedImage?.takeIf { it.first == label }?.second
+                                ?: QrShareMedia.createImage(context, data, label) { current, total ->
+                                    withContext(Dispatchers.Main) { imageProgress = current to total }
+                                }.also { sharedImage = label to it }
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = shared.mimeType
+                                putExtra(Intent.EXTRA_STREAM, shared.uri)
+                                clipData = android.content.ClipData.newUri(context.contentResolver, "QR", shared.uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(intent, resources.getString(R.string.qr_image_share)))
+                            imageDialog = false
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { error = resources.getString(R.string.qr_error_image) }
+                        finally { busy = false }
+                    }
+                }) { Text(stringResource(R.string.qr_share)) }
+            },
+            dismissButton = { TextButton(onClick = { imageDialog = false }, enabled = !busy) { Text(stringResource(R.string.qr_cancel)) } }
+        )
+    }
 }
 
 @Composable

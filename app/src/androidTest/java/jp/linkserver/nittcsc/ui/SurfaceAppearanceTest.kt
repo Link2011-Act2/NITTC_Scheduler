@@ -97,12 +97,12 @@ class SurfaceAppearanceTest {
                                     tasks = if (page == "empty") emptyList() else if (page == "plans") plans.map { it.toTaskEntityLike() } else tasks,
                                     completedTasks = if (page == "empty") emptyList() else listOf(completed),
                                     focusTaskId = if (page == "completed") completed.id else null,
-                                    onOpenTaskEditor = {}, onDeleteTask = {}, onMarkComplete = {}, onMarkIncomplete = {},
+                                    onOpenTaskEditor = {}, onDuplicateTask = {}, onDeleteTask = {}, onMarkComplete = {}, onMarkIncomplete = {},
                                     isPlan = page == "plans"
                                 )
                                 "todo-tasks", "todo-plans" -> UnifiedTaskPlanScreen(
                                     uiState = state, selectedTabIndex = if (page == "todo-plans") 1 else 0,
-                                    onSelectedTabIndexChange = {}, onOpenTask = {}, onCreateTask = {},
+                                    onSelectedTabIndexChange = {}, onDuplicate = { _, _ -> }, onOpenTask = {}, onCreateTask = {},
                                     showNaturalLanguageTaskAdd = false, onOpenNaturalLanguageTaskAdd = {},
                                     onDeleteTask = {}, onMarkTaskComplete = {}, onMarkTaskIncomplete = {},
                                     onOpenPlan = {}, onCreatePlan = {}, onDeletePlan = {}, onMarkPlanComplete = {}, onMarkPlanIncomplete = {}

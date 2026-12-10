@@ -1,6 +1,9 @@
 package jp.linkserver.nittcsc.ui
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.Context
+import android.content.Intent
 import android.Manifest
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
@@ -21,14 +24,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.core.content.FileProvider
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.espresso.Espresso
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.AppDatabase
 import jp.linkserver.nittcsc.data.LessonStartNotificationChipMode
+import jp.linkserver.nittcsc.data.TaskEntity
+import jp.linkserver.nittcsc.data.SettingsEntity
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.SktjfSourceStateEntity
@@ -46,6 +53,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
 import org.json.JSONObject
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -107,7 +115,12 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
     ) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
-        val repository = SchedulerRepository(db, UiDesignPreferences(context))
+        val fileRoot = File(context.cacheDir, "setup-files-${UUID.randomUUID()}")
+        val attachmentContext = object : ContextWrapper(context) {
+            override fun getApplicationContext() = this
+            override fun getFilesDir() = fileRoot
+        }
+        val repository = SchedulerRepository(db, UiDesignPreferences(context), attachmentContext)
         runBlocking { repository.initialize(); prepare(repository, db) }
         val prefsName = "setup-test-${UUID.randomUUID()}"
         val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
@@ -133,7 +146,7 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         }
         if (restoration == null) compose.setContent(content) else restoration.setContent(content)
         try { test(Fixture(context, db, repository, prefs)) }
-        finally { compose.runOnIdle { store.clear() }; db.close(); context.deleteSharedPreferences(prefsName) }
+        finally { compose.runOnIdle { store.clear() }; db.close(); fileRoot.deleteRecursively(); context.deleteSharedPreferences(prefsName) }
     }
 
     private fun waitForText(text: String) =
@@ -162,6 +175,54 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
     }
 
     private fun convenienceSwitch(index: Int) = compose.onAllNodes(isToggleable())[index]
+
+    @Test fun restoresAttachmentZipFromSchoolChoice() = withFixture { fixture ->
+        val context = fixture.context
+        val root = File(context.cacheDir, "setup-zip-${UUID.randomUUID()}").apply { mkdirs() }
+        val sourceContext = object : ContextWrapper(context) {
+            override fun getApplicationContext() = this
+            override fun getFilesDir() = File(root, "source")
+        }
+        val sourceDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val source = SchedulerRepository(sourceDb, UiDesignPreferences(context), sourceContext)
+        val bytes = "提出要領".toByteArray()
+        val session = UUID.randomUUID().toString()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val date = LocalDate.now()
+        try {
+            val zip = runBlocking {
+                sourceDb.schedulerDao().upsertSettings(SettingsEntity(termStart = date, termEnd = date.plusMonths(1),
+                    initialSetupCompleted = true))
+                val ref = requireNotNull(source.attachmentStore).ingest(bytes.inputStream(), session,
+                    "提出要領.txt", "text/plain", bytes.size.toLong())
+                source.upsertTask(TaskEntity(title = "取り込み課題", subject = "数学", dueDate = date,
+                    createdDate = date, submissionUrl = "https://example.org/submit", attachments = listOf(ref)))
+                source.backup().export(File(root, "out"))
+            }
+            assertEquals("zip", zip.extension)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", zip)
+            val monitor = object : Instrumentation.ActivityMonitor() {
+                override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? =
+                    if (intent.action == Intent.ACTION_OPEN_DOCUMENT) {
+                        assertTrue("application/zip" in intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES).orEmpty())
+                        Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri))
+                    } else null
+            }
+            instrumentation.addMonitor(monitor)
+            try {
+                waitForText(context.getString(R.string.setup_restore))
+                compose.onNodeWithText(context.getString(R.string.setup_restore)).performScrollTo().performClick()
+                waitForText("setup-finished")
+                val task = runBlocking { fixture.db.schedulerDao().getTasksOnce().single() }
+                assertEquals("https://example.org/submit", task.submissionUrl)
+                assertArrayEquals(bytes, requireNotNull(fixture.repository.attachmentStore).file(task.attachments.single()).readBytes())
+            } finally { instrumentation.removeMonitor(monitor) }
+        } finally {
+            runBlocking { requireNotNull(source.attachmentStore).discard(session) }
+            sourceDb.close()
+            root.deleteRecursively()
+        }
+    }
 
     @Test fun newInstallStartsWithSchoolChoice() = withFixture { fixture ->
         assertFalse(runBlocking { fixture.db.schedulerDao().getSettings() }!!.initialSetupCompleted)

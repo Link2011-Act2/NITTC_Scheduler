@@ -31,7 +31,7 @@ object QrShareMedia {
     private const val IMAGE_WIDTH = 1024
     private const val IMAGE_HEIGHT = 1256
 
-    private fun nativeQrBitmap(frame: String): Bitmap {
+    internal fun nativeQrBitmap(frame: String): Bitmap {
         val matrix = QrImageEncoding.matrix(frame)
         val pixels = IntArray(matrix.width * matrix.height) { i ->
             if (matrix[i % matrix.width, i / matrix.width]) Color.BLACK else Color.WHITE
@@ -49,14 +49,20 @@ object QrShareMedia {
 
     data class SharedImage(val uri: Uri, val mimeType: String)
 
+    fun imageFrameCount(transfer: QrShareCodec.Transfer): Int {
+        val size = transfer.compressed.size
+        return if (size <= QrShareCodec.IMAGE_CHUNK_BYTES) 1
+            else (size + QrShareCodec.GIF_CHUNK_BYTES - 1) / QrShareCodec.GIF_CHUNK_BYTES
+    }
+
     suspend fun createImage(context: Context, payload: QrSharePayload, label: String,
         onProgress: suspend (Int, Int) -> Unit = { _, _ -> }): SharedImage = withContext(Dispatchers.Default) {
         require(label.isNotBlank() && label.length <= 60 && '\n' !in label && '\r' !in label)
         val data = payload.copy(classLabel = label.trim())
         val transfer = QrShareCodec.create(QrShareJson.encode(data), data.formatVersion)
         // 静止画は大きなQRに1枚で収める。超過時は読みやすい分割量でGIFにする。
-        val single = transfer.frames(QrShareCodec.IMAGE_CHUNK_BYTES)
-        val frames = if (single.size == 1) single else transfer.frames(QrShareCodec.GIF_CHUNK_BYTES)
+        val frames = transfer.frames(if (imageFrameCount(transfer) == 1) QrShareCodec.IMAGE_CHUNK_BYTES
+            else QrShareCodec.GIF_CHUNK_BYTES)
         onProgress(0, frames.size)
         val gif = frames.size > 1
         val directory = File(context.cacheDir, "qr-share").also { check(it.isDirectory || it.mkdirs()) }
@@ -112,7 +118,11 @@ object QrShareMedia {
 
     /** 全フレームを順に処理する。同じ端末で受け取ったGIFもカメラなしで読み取れる。 */
     suspend fun readImage(context: Context, uri: Uri, onFrame: suspend (String) -> Boolean) = withContext(Dispatchers.IO) {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+        val bytes = context.contentResolver.openInputStream(uri)?.buffered()?.use { input ->
+            if (LargeQrGif.recognizes(input)) {
+                LargeQrGif.read(input, onFrame)
+                return@withContext
+            }
             val out = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {
