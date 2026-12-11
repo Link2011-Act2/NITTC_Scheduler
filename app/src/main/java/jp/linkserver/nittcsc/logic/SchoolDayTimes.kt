@@ -23,7 +23,7 @@ fun schoolArrivalTime(
 fun legacyArrivalTimeIsAutomatic(hour: Int, minute: Int): Boolean =
     hour !in 0..23 || minute !in 0..59 || (hour == 8 && minute == 30)
 
-enum class TaskReminderKind { MANUAL, DAY_BEFORE, DUE_MORNING }
+enum class TaskReminderKind { MANUAL, DAY_BEFORE, DUE_MORNING, DEADLINE }
 
 fun automaticTaskReminderTimes(
     dueDate: LocalDate,

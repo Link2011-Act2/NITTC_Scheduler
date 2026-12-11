@@ -8,7 +8,11 @@ class PlanReminderAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val planId = intent.getLongExtra(EXTRA_PLAN_ID, 0L)
         if (planId > 0L) {
-            PlanReminderWorker.enqueueNow(context.applicationContext, planId)
+            val kind = runCatching {
+                jp.linkserver.nittcsc.logic.TaskReminderKind.valueOf(intent.getStringExtra(KEY_KIND).orEmpty())
+            }.getOrDefault(jp.linkserver.nittcsc.logic.TaskReminderKind.MANUAL)
+            PlanReminderWorker.enqueueNow(context.applicationContext, planId, kind,
+                intent.getStringExtra(KEY_TRIGGER))
         }
     }
 

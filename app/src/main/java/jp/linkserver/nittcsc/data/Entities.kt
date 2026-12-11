@@ -248,62 +248,62 @@ data class ResolvedLesson(
     indices = [Index(value = ["dueDate"])]
 )
 data class TaskEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @PrimaryKey(autoGenerate = true) override val id: Long = 0,
     val lessonId: Long? = null,
-    val subject: String,
+    override val subject: String,
     val teacher: String? = null,
-    val title: String,
+    override val title: String,
     val description: String? = null,
-    val dueDate: LocalDate,
-    val dueHour: Int = 23,
-    val dueMinute: Int = 59,
-    val isCompleted: Boolean = false,
+    override val dueDate: LocalDate,
+    override val dueHour: Int = 23,
+    override val dueMinute: Int = 59,
+    override val isCompleted: Boolean = false,
     val completedDate: LocalDate? = null,
     val createdDate: LocalDate,
     val updatedAt: Long = 0L,
     val priority: Int = 0, // 0=通常, 1=重要, -1=低
     val useTeacherMatching: Boolean = false,
     val calendarEventId: Long? = null,
-    val reminderEnabled: Boolean = false,
-    val reminderDate: LocalDate? = null,
-    val reminderHour: Int = 20,
-    val reminderMinute: Int = 0,
+    override val reminderEnabled: Boolean = false,
+    override val reminderDate: LocalDate? = null,
+    override val reminderHour: Int = 20,
+    override val reminderMinute: Int = 0,
     val reminderCalendarEventId: Long? = null,
     val extraLessonId: String? = null,
     val submissionUrl: String? = null,
     @ColumnInfo(defaultValue = "'[]'") val attachments: List<TaskAttachment> = emptyList()
-)
+) : ReminderItem
 
 @Entity(
     tableName = "plans",
     indices = [Index(value = ["dueDate"])]
 )
 data class PlanEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @PrimaryKey(autoGenerate = true) override val id: Long = 0,
     val lessonId: Long? = null,
-    val subject: String,
+    override val subject: String,
     val teacher: String? = null,
-    val title: String,
+    override val title: String,
     val description: String? = null,
-    val dueDate: LocalDate,
-    val dueHour: Int = 23,
-    val dueMinute: Int = 59,
-    val isCompleted: Boolean = false,
+    override val dueDate: LocalDate,
+    override val dueHour: Int = 23,
+    override val dueMinute: Int = 59,
+    override val isCompleted: Boolean = false,
     val completedDate: LocalDate? = null,
     val createdDate: LocalDate,
     val updatedAt: Long = 0L,
     val priority: Int = 0,
     val useTeacherMatching: Boolean = false,
     val calendarEventId: Long? = null,
-    val reminderEnabled: Boolean = false,
-    val reminderDate: LocalDate? = null,
-    val reminderHour: Int = 20,
-    val reminderMinute: Int = 0,
+    override val reminderEnabled: Boolean = false,
+    override val reminderDate: LocalDate? = null,
+    override val reminderHour: Int = 20,
+    override val reminderMinute: Int = 0,
     val reminderCalendarEventId: Long? = null,
     val extraLessonId: String? = null,
     val submissionUrl: String? = null,
     @ColumnInfo(defaultValue = "'[]'") val attachments: List<TaskAttachment> = emptyList()
-)
+) : ReminderItem
 
 @Entity(tableName = "sync_dataset_meta")
 data class SyncDatasetMetaEntity(

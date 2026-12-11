@@ -9,10 +9,10 @@ class TaskReminderAlarmReceiver : BroadcastReceiver() {
         val taskId = intent.getLongExtra(EXTRA_TASK_ID, 0L)
         if (taskId > 0L) {
             val kind = runCatching {
-                jp.linkserver.nittcsc.logic.TaskReminderKind.valueOf(intent.getStringExtra(TaskReminderWorker.KEY_KIND).orEmpty())
+                jp.linkserver.nittcsc.logic.TaskReminderKind.valueOf(intent.getStringExtra(KEY_KIND).orEmpty())
             }.getOrDefault(jp.linkserver.nittcsc.logic.TaskReminderKind.MANUAL)
             TaskReminderWorker.enqueueNow(context.applicationContext, taskId, kind,
-                intent.getStringExtra(TaskReminderWorker.KEY_TRIGGER))
+                intent.getStringExtra(KEY_TRIGGER))
         }
     }
 

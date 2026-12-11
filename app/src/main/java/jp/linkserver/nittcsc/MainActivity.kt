@@ -13,7 +13,6 @@ import androidx.core.view.WindowCompat
 import jp.linkserver.nittcsc.data.AppDatabase
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.UiDesignPreferences
-import jp.linkserver.nittcsc.reminder.PlanReminderWorker
 import jp.linkserver.nittcsc.sync.LocalSyncManager
 import jp.linkserver.nittcsc.sync.NearbySyncManager
 import jp.linkserver.nittcsc.ui.NittcSchedulerApp
@@ -65,9 +64,6 @@ class MainActivity : ComponentActivity() {
         }
         // WorkManager による定期ウィジェット更新をスケジュール
         WidgetUpdateWorker.schedule(this)
-        lifecycleScope.launch {
-            PlanReminderWorker.rescheduleAll(this@MainActivity)
-        }
     }
 
     override fun onPostCreate(savedInstanceState: Bundle?) {

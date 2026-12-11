@@ -222,6 +222,7 @@
     <string name="sktjf_extra_rooms">教室（1行に1つ）</string>
     <string name="sktjf_extra_save_failed">保存できませんでした。もう一度開いてください</string>
     <string name="task_auto_reminder_tomorrow">「%1$s」の期日は明日です</string>
+    <string name="task_reminder_deadline">「%1$s」の期限です</string>
     <string name="task_auto_reminder_today">「%1$s」の期日は今日です</string>
     <string name="lesson_notification_basic_settings">基本設定</string>
     <string name="lesson_notification_live_settings">ライブアップデートの詳細設定</string>
@@ -520,7 +521,7 @@
     <string name="msg_task_no_tasks">課題がありません</string>
     <string name="msg_plan_no_plans">予定がありません</string>
     <string name="task_reminder_channel_name">課題リマインド</string>
-    <string name="task_reminder_channel_desc">課題に取りかかる時刻を通知します</string>
+    <string name="task_reminder_channel_desc">課題の期限や着手時刻を通知します</string>
     <string name="task_reminder_notification_title">課題のリマインド</string>
     <string name="task_reminder_notification_body">「%1$s」に取りかかる時間です。</string>
     <string name="task_reminder_due_summary">期限: %1$s %2$s</string>

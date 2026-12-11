@@ -34,7 +34,7 @@ class WidgetUpdateReceiver : BroadcastReceiver() {
                         val clockChanged = intent.action == Intent.ACTION_TIME_CHANGED ||
                             intent.action == Intent.ACTION_TIMEZONE_CHANGED || intent.action == Intent.ACTION_BOOT_COMPLETED
                         TaskReminderWorker.rescheduleAll(appContext, forceWorkUpdate = clockChanged)
-                        PlanReminderWorker.rescheduleAll(appContext)
+                        PlanReminderWorker.rescheduleAll(appContext, forceWorkUpdate = clockChanged)
                         LessonStartNotificationWorker.rescheduleAll(appContext, forceWorkUpdate = clockChanged)
                         WidgetUpdater.updateAll(appContext)
                     } finally {
