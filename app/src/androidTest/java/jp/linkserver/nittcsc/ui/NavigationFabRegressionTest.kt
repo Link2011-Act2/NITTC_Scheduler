@@ -96,16 +96,19 @@ class NavigationFabRegressionTest {
                 }
                 select(if (unified) "ToDo" else text(R.string.tab_tasks))
                 fun add(isPlan: Boolean) {
-                    if (mode == UiDesignMode.MATERIAL_3_EXPRESSIVE) {
-                        compose.onAllNodesWithContentDescription(text(R.string.cd_expand_create_menu)).assertCountEquals(1)
-                        compose.onNodeWithContentDescription(text(R.string.cd_expand_create_menu)).performClick()
-                        compose.onNodeWithText(text(if (isPlan) R.string.cd_add_plan else R.string.cd_add_task)).performClick()
-                    } else {
-                        compose.onNodeWithContentDescription(text(if (isPlan) R.string.cd_add_plan else R.string.cd_add_task)).performClick()
-                    }
+                    val label = text(if (isPlan) R.string.cd_add_plan else R.string.cd_add_task)
+                    compose.onAllNodesWithContentDescription(label).assertCountEquals(1)
+                    compose.onAllNodesWithContentDescription(text(if (isPlan) R.string.cd_add_task else R.string.cd_add_plan)).assertCountEquals(0)
+                    compose.onAllNodesWithContentDescription(text(R.string.cd_expand_create_menu)).assertCountEquals(0)
+                    compose.onNodeWithContentDescription(label).performClick()
                     compose.onNodeWithText(text(if (isPlan) R.string.title_add_plan else R.string.title_add_task)).assertIsDisplayed()
                     compose.onAllNodesWithContentDescription(text(R.string.cd_expand_create_menu)).assertCountEquals(0)
                     compose.onNodeWithContentDescription(text(R.string.cd_back)).performClick()
+                    compose.waitUntil(10_000) {
+                        compose.onAllNodesWithContentDescription(label).fetchSemanticsNodes().size == 1 &&
+                            compose.onAllNodesWithText(text(if (isPlan) R.string.title_add_plan else R.string.title_add_task))
+                                .fetchSemanticsNodes().isEmpty()
+                    }
                 }
                 phase.set("create")
                 add(false)

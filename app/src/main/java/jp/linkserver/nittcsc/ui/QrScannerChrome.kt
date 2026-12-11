@@ -95,8 +95,12 @@ internal fun QrScannerChrome(
                         color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = titleMaxWidth))
                     if (largeFrame != null && visual.total > 0) {
-                        Text(stringResource(R.string.qrf_received, visual.received, visual.total,
-                            100 * visual.received / visual.total), style = MaterialTheme.typography.labelMedium)
+                        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { visual.received.toFloat() / visual.total }, modifier = Modifier.fillMaxWidth())
+                            Text(stringResource(R.string.qrf_received, visual.received, visual.total,
+                                100 * visual.received / visual.total), style = MaterialTheme.typography.labelSmall)
+                        }
                     } else if (visual.total > 0) {
                         key(fragmentSession) {
                             QrFragmentDotIndicator(visual.total, receivedFragmentIndices, fragmentReceiptTimes, active,
@@ -123,8 +127,8 @@ internal fun QrScannerChrome(
                     .background(colors.surface.copy(alpha = 0.75f), MaterialTheme.shapes.large).padding(12.dp))
         }
         if (largeFrame != null && largeFrame >= 0 && visual.received < visual.total) {
-            Surface(modifier = Modifier.align(Alignment.BottomStart).windowInsetsPadding(WindowInsets.navigationBars).padding(12.dp),
-                shape = MaterialTheme.shapes.medium) {
+            Surface(modifier = Modifier.align(Alignment.BottomStart).windowInsetsPadding(WindowInsets.navigationBars).padding(start = 16.dp, end = 96.dp, bottom = 12.dp),
+                shape = MaterialTheme.shapes.large) {
                 Column(Modifier.padding(8.dp)) {
                     Text(stringResource(R.string.qrf_missing, largeFrame + 1, firstMissing + 1))
                     androidx.compose.material3.TextButton(onClick = onCancelLarge) { Text(stringResource(R.string.btn_cancel)) }

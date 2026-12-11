@@ -360,7 +360,6 @@ internal fun UnifiedTaskPlanScreen(
                 onMarkIncomplete = onMarkTaskIncomplete,
                 showNaturalLanguageTaskAdd = showNaturalLanguageTaskAdd,
                 onOpenNaturalLanguageTaskAdd = onOpenNaturalLanguageTaskAdd,
-                onCreateAlternateType = onCreatePlan,
                 showCreateAction = showCreateAction
             )
             1 -> TaskScreen(
@@ -388,7 +387,6 @@ internal fun UnifiedTaskPlanScreen(
                 onMarkIncomplete = { task ->
                     uiState.plans.firstOrNull { it.id == task.id }?.let { onMarkPlanIncomplete(it) }
                 },
-                onCreateAlternateType = onCreateTask,
                 showCreateAction = showCreateAction,
                 isPlan = true
             )

@@ -20,6 +20,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import jp.linkserver.nittcsc.logic.PdfScrollGeometry
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
@@ -61,14 +73,14 @@ internal fun AttachmentViewer(ref: TaskAttachment, onClose: () -> Unit) {
     val store = remember(context) { AttachmentStore(context) }
     val file = remember(ref) { store.file(ref) }
     var searchOpen by rememberSaveable(ref.sha256) { mutableStateOf(false) }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = { if (searchOpen) searchOpen = false else onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Scaffold(topBar = {
             TopAppBar(title = { Text(ref.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = onClose) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.cd_back))
                 } }, actions = {
                     if (ref.isPdf) IconButton(onClick = { searchOpen = !searchOpen }) {
-                        Icon(Icons.Filled.Search, stringResource(R.string.attach_search))
+                        Icon(Icons.Filled.Search, stringResource(if (searchOpen) R.string.attach_close_search else R.string.attach_search))
                     }
                     IconButton(onClick = {
                         try {
@@ -103,31 +115,30 @@ internal fun AttachmentViewer(ref: TaskAttachment, onClose: () -> Unit) {
 }
 
 @Composable
-private fun PdfContent(file: File, searchOpen: Boolean) {
+internal fun PdfContent(file: File, searchOpen: Boolean, list: LazyListState = rememberLazyListState()) {
     val context = LocalContext.current
-    var document by remember(file) { mutableStateOf<AttachmentPdfDocument?>(null) }
+    var document by remember(file) { mutableStateOf<Pair<AttachmentPdfDocument, FloatArray>?>(null) }
     var failed by remember(file) { mutableStateOf(false) }
     LaunchedEffect(file) {
         withContext(Dispatchers.IO) {
             try {
                 val opened = AttachmentPdfDocument(context, file)
                 try {
-                    require(opened.count > 0)
-                    document = opened
+                    document = opened to opened.pageAspects()
                     awaitCancellation()
                 } finally { withContext(NonCancellable) { opened.close() } }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { failed = true }
         }
     }
-    val pdf = document
+    val ready = document
     if (failed) { Text(stringResource(R.string.attach_pdf_error)); return }
-    if (pdf == null) { CircularProgressIndicator(); return }
-    val list = rememberLazyListState()
+    if (ready == null) { CircularProgressIndicator(); return }
+    val (pdf, aspects) = ready
     var query by rememberSaveable(file.path) { mutableStateOf("") }
     var result by remember(query, searchOpen, file) { mutableStateOf<PdfSearch?>(null) }
     var searchFailed by remember(query, searchOpen, file) { mutableStateOf(false) }
-    var selected by remember(query, searchOpen) { mutableIntStateOf(0) }
+    var selected by rememberSaveable(file.path, query, searchOpen) { mutableIntStateOf(0) }
     val hits = result?.hits.orEmpty()
     val hitsByPage = remember(result) { hits.groupBy { it.page } }
     LaunchedEffect(file, query, searchOpen) {
@@ -136,39 +147,66 @@ private fun PdfContent(file: File, searchOpen: Boolean) {
         try {
             val found = searchAttachmentPdf(context, file, query)
             result = found
-            found.hits.firstOrNull()?.let { list.scrollToItem(it.page) }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { searchFailed = true }
     }
     fun move(delta: Int) {
         if (hits.isEmpty()) return
         selected = Math.floorMod(selected + delta, hits.size)
-        list.requestScrollToItem(hits[selected].page)
     }
     var zoom by rememberSaveable(file.path) { mutableFloatStateOf(1f) }
     Column(Modifier.fillMaxSize()) {
         if (searchOpen) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(query, { query = it }, Modifier.weight(1f), singleLine = true,
-                    label = { Text(stringResource(R.string.attach_search)) })
-                IconButton(onClick = { move(-1) }, enabled = hits.isNotEmpty()) {
-                    Icon(Icons.Filled.KeyboardArrowUp, stringResource(R.string.attach_previous))
+            val searchLabel = stringResource(R.string.attach_search)
+            val focus = remember { FocusRequester() }
+            val keyboard = LocalSoftwareKeyboardController.current
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = searchLabel },
+                    shape = CircleShape, singleLine = true,
+                    placeholder = { Text(stringResource(R.string.attach_search)) },
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    trailingIcon = if (query.isEmpty()) null else {{
+                        IconButton(onClick = { query = ""; focus.requestFocus() }) {
+                            Icon(Icons.Filled.Clear, stringResource(R.string.attach_clear_search))
+                        }
+                    }},
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }))
+                if (query.isNotBlank()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(when {
+                        searchFailed -> stringResource(R.string.attach_search_error)
+                        result == null -> stringResource(R.string.attach_searching)
+                        result?.hasText == false -> stringResource(R.string.attach_no_text)
+                        hits.isEmpty() -> stringResource(R.string.attach_no_matches)
+                        else -> stringResource(R.string.attach_matches, selected + 1, hits.size)
+                    }, Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.labelLarge)
+                    IconButton(onClick = { keyboard?.hide(); move(-1) }, enabled = hits.isNotEmpty()) {
+                        Icon(Icons.Filled.KeyboardArrowUp, stringResource(R.string.attach_previous))
+                    }
+                    IconButton(onClick = { keyboard?.hide(); move(1) }, enabled = hits.isNotEmpty()) {
+                        Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.attach_next))
+                    }
                 }
-                IconButton(onClick = { move(1) }, enabled = hits.isNotEmpty()) {
-                    Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.attach_next))
-                }
-            }
-            if (query.isNotBlank()) {
-                Text(when {
-                    searchFailed -> stringResource(R.string.attach_search_error)
-                    result == null -> stringResource(R.string.attach_searching)
-                    result?.hasText == false -> stringResource(R.string.attach_no_text)
-                    else -> stringResource(R.string.attach_matches, if (hits.isEmpty()) 0 else selected + 1, hits.size)
-                }, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.labelMedium)
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = maxWidth * zoom
+            val density = LocalDensity.current
+            val widthPx = with(density) { width.roundToPx().coerceAtLeast(1) }
+            val gap = with(density) { 6.dp.roundToPx() }
+            val geometry = remember(aspects, widthPx, gap) { PdfScrollGeometry(aspects, widthPx, gap) }
+            val horizontal = rememberScrollState()
+            val hit = hits.getOrNull(selected)
+            LaunchedEffect(hit) {
+                if (hit != null) {
+                    val area = hit.areas.firstOrNull()
+                    val viewport = list.layoutInfo.viewportSize.height
+                    val offset = ((area?.centerY() ?: 0f) * geometry.height(hit.page) - viewport / 2f).roundToInt()
+                    list.scrollToItem(hit.page, offset.coerceAtLeast(0))
+                    if (area != null) horizontal.scrollTo((area.centerX() * widthPx - constraints.maxWidth / 2f).roundToInt())
+                }
+            }
             val renderWidth = with(LocalDensity.current) { maxWidth.roundToPx() } * (if (zoom < 1.6f) 1 else 2)
             Box(Modifier.fillMaxSize().pointerInput(file) {
                 awaitEachGesture {
@@ -181,21 +219,21 @@ private fun PdfContent(file: File, searchOpen: Boolean) {
                         }
                     } while (event.changes.any { it.pressed })
                 }
-            }.horizontalScroll(rememberScrollState())) {
+            }.horizontalScroll(horizontal)) {
                 LazyColumn(state = list, modifier = Modifier.width(width).fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(pdf.count, key = { it }) { index ->
-                        PdfPageView(pdf, index, renderWidth, hitsByPage[index].orEmpty(), hits.getOrNull(selected))
+                        PdfPageView(pdf, index, renderWidth, with(density) { geometry.height(index).toDp() }, hitsByPage[index].orEmpty(), hit)
                     }
                 }
             }
-            PdfPageScroller(list, pdf.count)
+            PdfPageScroller(list, geometry)
         }
     }
 }
 
 @Composable
-private fun PdfPageView(pdf: AttachmentPdfDocument, index: Int, width: Int, hits: List<PdfHit>, selected: PdfHit?) {
+private fun PdfPageView(pdf: AttachmentPdfDocument, index: Int, width: Int, height: androidx.compose.ui.unit.Dp, hits: List<PdfHit>, selected: PdfHit?) {
     var preview by remember(pdf, index) { mutableStateOf<PdfPreview?>(null) }
     var failed by remember(pdf, index) { mutableStateOf(false) }
     LaunchedEffect(pdf, index, width) {
@@ -203,15 +241,19 @@ private fun PdfPageView(pdf: AttachmentPdfDocument, index: Int, width: Int, hits
         catch (_: Exception) { failed = true }
     }
     val current = preview
-    Box(Modifier.fillMaxWidth().aspectRatio(current?.aspect ?: 0.707f).background(Color.White), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().height(height).background(Color.White), contentAlignment = Alignment.Center) {
         if (current != null) {
             Image(current.image.asImageBitmap(), stringResource(R.string.attach_page, index + 1),
                 Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+            val selectedColor = MaterialTheme.colorScheme.primary
             if (hits.isNotEmpty()) Canvas(Modifier.fillMaxSize()) {
                 for (hit in hits) for (r in hit.areas) {
-                    val color = if (hit === selected) Color(0xffffa000) else Color.Yellow
-                    drawRect(color.copy(alpha = 0.48f), Offset(r.left * size.width, r.top * size.height),
-                        Size(r.width() * size.width, r.height() * size.height))
+                    val top = Offset(r.left * size.width, r.top * size.height)
+                    val bounds = Size(r.width() * size.width, r.height() * size.height)
+                    val currentHit = hit === selected
+                    drawRect((if (currentHit) selectedColor else Color.Yellow).copy(alpha = 0.38f), top, bounds)
+                    if (currentHit) drawRect(selectedColor, top, bounds,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
                 }
             }
         } else if (failed) Text(stringResource(R.string.attach_pdf_error), color = Color.DarkGray)
@@ -220,7 +262,11 @@ private fun PdfPageView(pdf: AttachmentPdfDocument, index: Int, width: Int, hits
 }
 
 @Composable
-private fun BoxWithConstraintsScope.PdfPageScroller(list: LazyListState, count: Int) {
+private fun BoxWithConstraintsScope.PdfPageScroller(list: LazyListState, geometry: PdfScrollGeometry) {
+    val count = geometry.count
+    val viewport = constraints.maxHeight
+    fun fraction() = geometry.fraction(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, viewport)
+
     val page = if (!list.canScrollForward && list.canScrollBackward) count - 1 else list.firstVisibleItemIndex
     var dragging by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(true) }
@@ -231,29 +277,35 @@ private fun BoxWithConstraintsScope.PdfPageScroller(list: LazyListState, count: 
     }
     Text("${page + 1} / $count", Modifier.align(Alignment.BottomCenter).background(MaterialTheme.colorScheme.surface)
         .padding(horizontal = 8.dp), style = MaterialTheme.typography.labelMedium)
-    if (count <= 1 || !visible) return
+    if (geometry.distance(viewport) == 0L || !visible) return
     val travel = with(LocalDensity.current) { (maxHeight - 48.dp).toPx().coerceAtLeast(1f) }
     val label = stringResource(R.string.attach_page_scroll)
-    Row(Modifier.align(Alignment.TopEnd).offset { IntOffset(0, (page.toFloat() / (count - 1) * travel).roundToInt()) },
+    Row(Modifier.align(AbsoluteAlignment.TopRight).offset { IntOffset(0, (fraction() * travel).roundToInt()) },
         verticalAlignment = Alignment.CenterVertically) {
         if (dragging) Surface(shape = MaterialTheme.shapes.small) { Text("${page + 1} / $count", Modifier.padding(6.dp)) }
-        Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.primaryContainer,
+        Surface(shape = AbsoluteRoundedCornerShape(topLeft = 24.dp, bottomLeft = 24.dp),
+            color = if (dragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
             modifier = Modifier.size(48.dp).semantics {
                 contentDescription = label
-                progressBarRangeInfo = ProgressBarRangeInfo(page.toFloat(), 0f..(count - 1).toFloat())
-                setProgress { value -> list.requestScrollToItem(value.roundToInt().coerceIn(0, count - 1)); true }
-            }.pointerInput(list, count, travel) {
-                var position = 0f
+                progressBarRangeInfo = ProgressBarRangeInfo(if (count == 1) fraction().toFloat() else page.toFloat(), 0f..maxOf(1, count - 1).toFloat())
+                setProgress { value ->
+                    if (count == 1) list.requestScrollToItem(0, geometry.position(value.toDouble(), viewport).second)
+                    else list.requestScrollToItem(value.roundToInt().coerceIn(0, count - 1))
+                    true
+                }
+            }.pointerInput(list, geometry, viewport, travel) {
+                var position = 0.0
                 detectVerticalDragGestures(onDragStart = {
                     dragging = true
-                    position = (if (!list.canScrollForward && list.canScrollBackward) count - 1 else list.firstVisibleItemIndex).toFloat()
+                    position = fraction()
                 }, onDragEnd = { dragging = false }, onDragCancel = { dragging = false }) { change, dy ->
                     change.consume()
-                    position = (position + dy / travel * (count - 1)).coerceIn(0f, (count - 1).toFloat())
-                    list.requestScrollToItem(position.roundToInt())
+                    position = (position + dy / travel).coerceIn(0.0, 1.0)
+                    val (index, offset) = geometry.position(position, viewport)
+                    list.requestScrollToItem(index, offset)
                 }
             }) {
-            Box(contentAlignment = Alignment.Center) { Text("↕", style = MaterialTheme.typography.titleLarge) }
+            Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.UnfoldMore, null) }
         }
     }
 }

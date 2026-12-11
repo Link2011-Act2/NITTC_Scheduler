@@ -22,6 +22,8 @@ internal object LargeQrFrames {
         return ((size + CHUNK - 1) / CHUNK).toInt()
     }
 
+    fun fastLoopSeconds(size: Long): Long = ((count(size) * QrDisplaySpeed.FAST.frameIntervalMs + 500) / 1000).coerceAtLeast(1)
+
     data class Header(val id: String, val hash: String, val size: Long, val total: Int)
     data class Part(val header: Header, val index: Int, val bytes: ByteArray)
 

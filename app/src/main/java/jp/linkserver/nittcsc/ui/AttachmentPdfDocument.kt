@@ -25,6 +25,19 @@ internal class AttachmentPdfDocument(context: Context, file: File) {
     private val mutex = Mutex()
     val count = document.getPageCount()
 
+    suspend fun pageAspects(): FloatArray = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            currentCoroutineContext().ensureActive()
+            val sizes = document.getPageSizes(72)
+            require(sizes.size == count && count > 0)
+            FloatArray(count) { i ->
+                val size = sizes[i]
+                require(size.width > 0 && size.height > 0)
+                size.width.toFloat() / size.height
+            }
+        }
+    }
+
     suspend fun render(index: Int, width: Int, maxHeight: Int = 2560): PdfPreview = withContext(Dispatchers.IO) {
         mutex.withLock {
             currentCoroutineContext().ensureActive()

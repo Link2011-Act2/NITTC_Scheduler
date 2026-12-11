@@ -13,6 +13,9 @@ import kotlinx.coroutines.withContext
 import java.io.*
 import java.util.UUID
 
+internal fun qrWorkDirectory(context: Context): File =
+    File(context.cacheDir, "qr-large").apply { check(isDirectory || mkdirs()) }
+
 /** A private GIF comment identifies full, independent black/white frames. Legacy GIFs use their existing decoder. */
 internal object LargeQrGif {
     private const val SIDE = 256
@@ -34,8 +37,8 @@ internal object LargeQrGif {
         } catch (_: EOFException) { false } finally { stream.reset() }
     }
 
-    suspend fun write(context: Context, sender: LargeQrFrames.Sender, progress: (Int) -> Unit): Uri = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "qr-large").apply { check(isDirectory || mkdirs()) }
+    suspend fun write(context: Context, sender: LargeQrFrames.Sender, progress: suspend (Int) -> Unit): Uri = withContext(Dispatchers.IO) {
+        val dir = qrWorkDirectory(context)
         val file = File(dir, "share-${UUID.randomUUID()}.gif")
         try {
             file.outputStream().use { raw ->

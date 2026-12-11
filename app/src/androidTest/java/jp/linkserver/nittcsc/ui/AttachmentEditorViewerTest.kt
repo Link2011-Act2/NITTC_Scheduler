@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -26,6 +27,13 @@ import java.util.UUID
 
 class AttachmentEditorViewerTest {
     @get:Rule val compose = createComposeRule()
+
+    private fun screenshot(node: SemanticsNodeInteraction, name: String) {
+        val dir = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "sherum-ui").apply { mkdirs() }
+        val bitmap = if (android.os.Build.VERSION.SDK_INT >= 28) node.captureToImage().asAndroidBitmap()
+            else requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+        File(dir, "$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+    }
 
     @Test fun imageViewerZoomsPansAndSharesOriginalPng() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -87,6 +95,38 @@ class AttachmentEditorViewerTest {
         } finally { instrumentation.removeMonitor(monitor); runBlocking { store.discard(session) } }
     }
 
+    @Test fun samePageMatchesClearAndDismissInsideTheViewer() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val store = AttachmentStore(context)
+        val session = UUID.randomUUID().toString()
+        val ref = runBlocking {
+            instrumentation.context.assets.open("pdf-search-text.pdf").use { store.ingest(it, session, "Report.pdf", "application/pdf", null) }
+        }
+        var closed = false
+        try {
+            compose.setContent { AppTheme(UiDesignMode.MATERIAL_3_EXPRESSIVE) { AttachmentViewer(ref) { closed = true } } }
+            compose.onNodeWithContentDescription(context.getString(R.string.attach_search)).performClick()
+            val field = compose.onNode(hasSetTextAction())
+            field.performTextInput("Report")
+            fun waitText(label: String) = compose.waitUntil(10000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+            waitText(context.getString(R.string.attach_matches, 1, 2))
+            compose.onNodeWithContentDescription(context.getString(R.string.attach_next)).performClick()
+            waitText(context.getString(R.string.attach_matches, 2, 2))
+            compose.onNodeWithContentDescription(context.getString(R.string.attach_previous)).performClick()
+            waitText(context.getString(R.string.attach_matches, 1, 2))
+            field.performTextReplacement("missing")
+            waitText(context.getString(R.string.attach_no_matches))
+            compose.onNodeWithContentDescription(context.getString(R.string.attach_clear_search)).performClick()
+            assertEquals("", field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text)
+            androidx.test.espresso.Espresso.closeSoftKeyboard()
+            androidx.test.espresso.Espresso.pressBack()
+            compose.onNode(hasSetTextAction()).assertDoesNotExist()
+            compose.onNodeWithContentDescription(context.getString(R.string.attach_share)).assertExists()
+            compose.runOnIdle { assertFalse(closed) }
+        } finally { runBlocking { store.discard(session) } }
+    }
+
     @Test fun pickViewSearchNavigateShareAndRestoreDraft() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -131,6 +171,7 @@ class AttachmentEditorViewerTest {
             }
             compose.onNodeWithText(context.getString(R.string.attach_add)).performClick()
             compose.waitUntil(10000) { compose.onAllNodesWithText(pdf.name).fetchSemanticsNodes().size == 1 }
+            screenshot(compose.onRoot(), "attachment-editor")
             pdf.delete(); text.delete()
             compose.onNodeWithText(pdf.name).performClick()
             compose.onNodeWithContentDescription(context.getString(R.string.attach_search)).performClick()
@@ -139,6 +180,7 @@ class AttachmentEditorViewerTest {
             compose.onNodeWithContentDescription(context.getString(R.string.attach_next)).performClick()
             compose.waitUntil(8000) { compose.onAllNodesWithText("12 / 12").fetchSemanticsNodes().isNotEmpty() }
             val thumb = compose.onNodeWithContentDescription(context.getString(R.string.attach_page_scroll))
+            screenshot(compose.onNode(isDialog()), "pdf-search")
             thumb.performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
             compose.onNodeWithText("1 / 12").assertExists()
             val height = compose.onNode(isDialog()).fetchSemanticsNode().size.height.toFloat()

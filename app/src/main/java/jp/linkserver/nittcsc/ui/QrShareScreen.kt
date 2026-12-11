@@ -1,6 +1,7 @@
 package jp.linkserver.nittcsc.ui
 
 import android.content.Intent
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +66,7 @@ import jp.linkserver.nittcsc.logic.QrShareCodec
 import jp.linkserver.nittcsc.logic.QrDisplaySpeed
 import jp.linkserver.nittcsc.logic.QrShareException
 import jp.linkserver.nittcsc.logic.QrShareFailure
+import jp.linkserver.nittcsc.qr.qrWorkDirectory
 import jp.linkserver.nittcsc.qr.QrShareMedia
 import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
@@ -103,12 +105,18 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
     var payload by remember { mutableStateOf<QrSharePayload?>(null) }
     var sharedImage by remember(payload) { mutableStateOf<Pair<String, QrShareMedia.SharedImage>?>(null) }
     var frames by remember { mutableStateOf(emptyList<ImageBitmap>()) }
+    var resumed by remember { mutableStateOf(false) }
+    var imageJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var imageDialog by remember { mutableStateOf(false) }
     var imageProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var classLabel by remember { mutableStateOf("") }
     var choice by remember { mutableStateOf<QrAttachmentChoice?>(null) }
     var large by remember { mutableStateOf<LargeQrFrames.Sender?>(null) }
     var measuring by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false; imageJob?.cancel(); measuring?.cancel() }
+    }
     DisposableEffect(large) {
         val current = large
         onDispose { current?.close() }
@@ -124,19 +132,21 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
         busy = true
         error = null
         measuring = scope.launch {
+            var prepared: LargeQrFrames.Sender? = null
             try {
                 val data = viewModel.exportQrShare(selection)
                 val sameSelection = previous != null && data.copy(createdAt = previous.data.createdAt) == previous.data
                 if (data.formatVersion == 6 && !sameSelection) {
-                    choice = withContext(Dispatchers.Default) { QrAttachmentChoice.create(selection, data) }
+                    choice = withContext(Dispatchers.Default) { QrAttachmentChoice(selection, data, LargeQrPackage.layout(data)) }
                 } else if (include && sameSelection) {
-                    val next = withContext(Dispatchers.IO) {
-                        LargeQrPackage.pack(qrWorkDirectory(context), AttachmentStore(context), checkNotNull(previous).layout)
+                    withContext(Dispatchers.IO) {
+                        prepared = LargeQrPackage.pack(qrWorkDirectory(context), AttachmentStore(context), checkNotNull(previous).layout)
                     }
-                    large = next
+                    large = prepared
+                    prepared = null
                     choice = null
                     frames = emptyList()
-                    payload = null
+                    payload = data
                     page = QrPage.DISPLAY
                 } else {
                     val small = if (data.formatVersion == 6) data.withoutAttachments() else data
@@ -147,8 +157,8 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
                     page = QrPage.DISPLAY
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = qrFailureMessage(resources, e) }
-            finally { busy = false; measuring = null }
+            catch (e: Exception) { choice = null; error = qrFailureMessage(resources, e) }
+            finally { prepared?.close(); busy = false; measuring = null }
         }
     }
     fun back() {
@@ -192,9 +202,14 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
                             onPick = { pickerSection = it }, onPickDone = { pickerSection = null },
                             modifier = Modifier.weight(1f)
                         ) { selection -> prepare(selection) }
-                        QrPage.DISPLAY -> large?.let { LargeQrDisplay(it, displaySpeed) { speed -> displaySpeed = speed } }
-                            ?: QrShareDisplay(frames, busy || !currentPage, displaySpeed,
+                        QrPage.DISPLAY -> {
+                            val active = currentPage && resumed && !imageDialog && !busy
+                            val sender = large
+                            if (sender == null) QrShareDisplay(frames, active, displaySpeed,
                                 onSpeedChange = { displaySpeed = it }, onShareImage = { imageDialog = true })
+                            else LargeQrDisplay(sender, active, displaySpeed, onSpeed = { displaySpeed = it },
+                                onShareImage = { imageDialog = true })
+                        }
                         QrPage.SCAN -> Unit
                     }
                 }
@@ -202,30 +217,37 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
         }
     }
     choice?.takeUnless { busy }?.let { current ->
-        AttachmentChoiceDialog(current, displaySpeed, { displaySpeed = it },
+        AttachmentChoiceDialog(current,
             onChoice = { include -> prepare(current.selection, current, include) }, onDismiss = { choice = null })
     }
     if (imageDialog) {
-        val imageCount by androidx.compose.runtime.produceState<Int?>(null, payload, classLabel) {
+        val imageCount by androidx.compose.runtime.produceState<Int?>(null, payload, classLabel, resumed) {
             value = null
+            if (!resumed) return@produceState
             val item = payload ?: return@produceState
             kotlinx.coroutines.delay(120)
             value = withContext(Dispatchers.Default) {
                 runCatching {
                     val data = item.copy(classLabel = classLabel.trim())
-                    QrShareMedia.imageFrameCount(QrShareCodec.create(QrShareJson.encode(data), data.formatVersion))
-                }.getOrNull()
+                    if (data.formatVersion == 6) {
+                        val layout = LargeQrPackage.layout(data)
+                        require(layout.supported)
+                        LargeQrFrames.count(layout.size)
+                    } else QrShareMedia.imageFrameCount(QrShareCodec.create(QrShareJson.encode(data), data.formatVersion))
+                }.getOrDefault(0)
             }
         }
         AlertDialog(
-            onDismissRequest = { if (!busy) imageDialog = false },
+            onDismissRequest = { imageJob?.cancel(); imageDialog = false },
             title = { Text(stringResource(R.string.qr_image_share)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(stringResource(R.string.qr_image_description))
+                    Text(stringResource(if (large != null) R.string.qrf_gif_label else R.string.qr_image_description))
                     OutlinedTextField(value = classLabel, onValueChange = { classLabel = it.take(60).replace("\n", "").replace("\r", "") },
                         label = { Text(stringResource(R.string.qr_class_label)) }, placeholder = { Text(stringResource(R.string.qr_class_hint)) }, singleLine = true, enabled = !busy)
-                    imageCount?.let { Text(stringResource(R.string.qrf_image_count, it)) }
+                    imageCount?.takeIf { it > 0 }?.let { Text(stringResource(R.string.qrf_image_count, it)) }
+                    if (large != null && imageCount == 0)
+                        Text(stringResource(R.string.qrf_limit))
                     if (busy) {
                         CircularProgressIndicator()
                         imageProgress?.let { Text(stringResource(R.string.qr_image_progress, it.first, it.second)) }
@@ -233,18 +255,20 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
                 }
             },
             confirmButton = {
-                TextButton(enabled = classLabel.isNotBlank() && !busy, onClick = {
+                TextButton(enabled = classLabel.isNotBlank() && !busy && (large == null || (imageCount ?: 0) > 0), onClick = {
+                    if (busy) return@TextButton
                     val data = payload ?: return@TextButton
                     busy = true
                     imageProgress = null
                     error = null
-                    scope.launch {
+                    imageJob = scope.launch {
                         try {
                             val label = classLabel.trim()
                             val shared = sharedImage?.takeIf { it.first == label }?.second
                                 ?: QrShareMedia.createImage(context, data, label) { current, total ->
                                     withContext(Dispatchers.Main) { imageProgress = current to total }
-                                }.also { sharedImage = label to it }
+                                }
+                            sharedImage = label to shared
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = shared.mimeType
                                 putExtra(Intent.EXTRA_STREAM, shared.uri)
@@ -254,29 +278,23 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
                             context.startActivity(Intent.createChooser(intent, resources.getString(R.string.qr_image_share)))
                             imageDialog = false
                         } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { error = resources.getString(R.string.qr_error_image) }
-                        finally { busy = false }
+                        catch (_: Exception) { imageDialog = false; error = resources.getString(R.string.qr_error_image) }
+                        finally { busy = false; imageJob = null }
                     }
                 }) { Text(stringResource(R.string.qr_share)) }
             },
-            dismissButton = { TextButton(onClick = { imageDialog = false }, enabled = !busy) { Text(stringResource(R.string.qr_cancel)) } }
+            dismissButton = { TextButton(onClick = { imageJob?.cancel(); imageDialog = false }) { Text(stringResource(R.string.qr_cancel)) } }
         )
     }
 }
 
 @Composable
-private fun QrShareDisplay(frames: List<ImageBitmap>, busy: Boolean, speed: QrDisplaySpeed,
+private fun QrShareDisplay(frames: List<ImageBitmap>, active: Boolean, speed: QrDisplaySpeed,
     onSpeedChange: (QrDisplaySpeed) -> Unit, onShareImage: () -> Unit) {
     var index by remember(frames) { mutableIntStateOf(0) }
-    val view = LocalView.current
-    DisposableEffect(view) {
-        val previous = view.keepScreenOn
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = previous }
-    }
     val frame = frames.getOrNull(index)
-    LaunchedEffect(frames, busy, speed) {
-        if (frames.size > 1 && !busy) {
+    LaunchedEffect(frames, active, speed) {
+        if (frames.size > 1 && active) {
             // 生成済み画像を繰り返し表示する。再生中は画像生成を行わない。
             while (true) {
                 delay(speed.frameIntervalMs)
@@ -284,25 +302,38 @@ private fun QrShareDisplay(frames: List<ImageBitmap>, busy: Boolean, speed: QrDi
             }
         }
     }
+    QrDisplayContent(frame, index, frames.size, active, speed, onSpeedChange, onShareImage)
+}
+
+@Composable
+internal fun QrDisplayContent(frame: ImageBitmap?, index: Int, total: Int, active: Boolean, speed: QrDisplaySpeed,
+    onSpeedChange: (QrDisplaySpeed) -> Unit, onShareImage: () -> Unit, controls: @Composable () -> Unit = {}) {
+    val view = LocalView.current
+    DisposableEffect(view, active) {
+        val previous = view.keepScreenOn
+        if (active) view.keepScreenOn = true
+        onDispose { if (active) view.keepScreenOn = previous }
+    }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.qr_display_description))
         Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
-            frame?.let { Image(it, contentDescription = stringResource(R.string.qr_part_number, index + 1, frames.size), modifier = Modifier.fillMaxSize(), filterQuality = FilterQuality.None) }
+            frame?.let { Image(it, contentDescription = stringResource(R.string.qr_part_number, index + 1, total), modifier = Modifier.fillMaxSize(), filterQuality = FilterQuality.None) }
                 ?: CircularProgressIndicator()
         }
-        Text(stringResource(R.string.qr_part_number, index + 1, frames.size), style = MaterialTheme.typography.titleMedium)
+        if (frame != null) Text(stringResource(R.string.qr_part_number, index + 1, total), style = MaterialTheme.typography.titleMedium)
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.qr_display_speed), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.qr_display_speed_description),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            QrDisplaySpeedSelector(speed, enabled = !busy, onSpeedChange = onSpeedChange)
+            QrDisplaySpeedSelector(speed, enabled = active, onSpeedChange = onSpeedChange)
         }
-        Button(onClick = onShareImage, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        Button(onClick = onShareImage, enabled = active && frame != null, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
             Spacer(Modifier.width(ButtonDefaults.IconSpacing))
             Text(stringResource(R.string.qr_image_share))
         }
+        controls()
     }
 }
 

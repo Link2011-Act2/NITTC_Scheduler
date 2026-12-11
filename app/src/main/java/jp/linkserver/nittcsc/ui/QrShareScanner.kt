@@ -61,6 +61,7 @@ import jp.linkserver.nittcsc.logic.QrScanTarget
 import jp.linkserver.nittcsc.logic.QrScannerTracker
 import jp.linkserver.nittcsc.logic.QrScannerPhase
 import jp.linkserver.nittcsc.logic.QrScannerVisualState
+import jp.linkserver.nittcsc.qr.qrWorkDirectory
 import jp.linkserver.nittcsc.qr.QrShareMedia
 import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel

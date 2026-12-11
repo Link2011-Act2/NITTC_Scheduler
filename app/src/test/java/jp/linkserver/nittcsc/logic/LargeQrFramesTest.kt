@@ -7,6 +7,13 @@ import org.junit.rules.TemporaryFolder
 import kotlin.random.Random
 
 class LargeQrFramesTest {
+    @Test fun fastLoopUsesPackedSizeAndExactChunkBoundaries() {
+        assertEquals(142L, LargeQrFrames.fastLoopSeconds(1025 * 1024L))
+        assertEquals(1L, LargeQrFrames.fastLoopSeconds(1))
+        assertEquals(34953, LargeQrFrames.count(LargeQrFrames.MAX_BYTES))
+        assertEquals(2272L, LargeQrFrames.fastLoopSeconds(LargeQrFrames.MAX_BYTES))
+    }
+
     @get:Rule val temp = TemporaryFolder()
 
     @Test fun oneMiBShuffledWithDuplicatesRestoresExactHash() {

@@ -2745,12 +2745,6 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                                     InternalFeatureFlags.NATURAL_LANGUAGE_TASK_ADD &&
                                                         uiState.settings?.enableNaturalLanguageTaskAdd == true,
                                                 onOpenNaturalLanguageTaskAdd = { showNaturalLanguageTaskAddDialog = true },
-                                                onCreateAlternateType = {
-                                                    editingPlanId = null
-                                                    showPlanEditor = true
-                                                    showTaskEditor = false
-                                                    naturalLanguageTaskDraft = null
-                                                },
                                                 showCreateAction = tab == selectedTab,
                                                 onDeleteTask = ::deleteTaskWithIntegrations,
                                                 onDuplicateTask = { duplicateItem(it, false) },
@@ -2784,12 +2778,6 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                         },
                                         onMarkIncomplete = { task ->
                                             uiState.plans.firstOrNull { it.id == task.id }?.let { viewModel.markPlanAsIncomplete(it) }
-                                        },
-                                        onCreateAlternateType = {
-                                            editingTaskId = null
-                                            showTaskEditor = true
-                                            showPlanEditor = false
-                                            naturalLanguageTaskDraft = null
                                         },
                                         showCreateAction = tab == selectedTab,
                                         isPlan = true

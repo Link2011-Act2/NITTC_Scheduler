@@ -26,6 +26,18 @@ class AttachmentViewerTest {
             val result = searchAttachmentPdf(context, file, "数学")
             assertFalse(result.hasText)
             assertTrue(result.hits.isEmpty())
+            // The fixture has an explicit Unicode map. Device fonts can encode 日 as the radical ⽇.
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().context.assets
+                .open("pdf-search-text.pdf").use { input -> file.outputStream().use { input.copyTo(it) } }
+            val reopened = AttachmentPdfDocument(context, file)
+            try {
+                assertEquals(1, reopened.pageAspects().size)
+                assertTrue(reopened.render(0, 400).image.height > 0)
+            } finally { reopened.close() }
+            val matches = searchAttachmentPdf(context, file, "Report").hits
+            assertEquals(listOf(0, 0), matches.map { it.page })
+            assertTrue(matches.first().areas.first().centerY() < matches.last().areas.first().centerY())
+            assertEquals(1, searchAttachmentPdf(context, file, "日本語").hits.size)
         } finally { file.delete() }
     }
 

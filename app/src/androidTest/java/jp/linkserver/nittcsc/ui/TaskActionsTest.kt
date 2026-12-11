@@ -111,6 +111,31 @@ class TaskActionsTest {
         }
     }
 
+    @Test fun naturalLanguageActionIsIndependentAndOnlyAppearsForTasks() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var plan by mutableStateOf(false)
+        var enabled by mutableStateOf(true)
+        var creates = 0
+        var natural = 0
+        compose.setContent {
+            AppTheme(UiDesignMode.MATERIAL_3_EXPRESSIVE, dynamicColor = false) {
+                TaskScreen(tasks = emptyList(), completedTasks = emptyList(), isPlan = plan,
+                    onOpenTaskEditor = { creates++ }, onDeleteTask = {}, onDuplicateTask = {},
+                    onMarkComplete = {}, onMarkIncomplete = {}, showNaturalLanguageTaskAdd = enabled,
+                    onOpenNaturalLanguageTaskAdd = { natural++ })
+            }
+        }
+        val action = compose.onNodeWithText(context.getString(R.string.btn_add_task_from_natural_language))
+        action.performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.cd_add_task)).performClick()
+        compose.runOnIdle { assertEquals(1, natural); assertEquals(1, creates); enabled = false }
+        action.assertDoesNotExist()
+        compose.runOnIdle { plan = true; enabled = true }
+        action.assertDoesNotExist()
+        compose.onNodeWithContentDescription(context.getString(R.string.cd_add_plan)).performClick()
+        compose.runOnIdle { assertEquals(2, creates) }
+    }
+
     @Test fun editorRetainsUnsavedUrlOnRecreation() {
         val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
         var saved: TaskEntity? = null
@@ -119,7 +144,14 @@ class TaskActionsTest {
                 AddTaskScreen(task = task, onSave = { saved = it }, onBack = {})
             }
         }
-        compose.onNodeWithText("提出先URL").performScrollTo().performTextReplacement("https://example.edu/draft#2")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val url = compose.onNodeWithText(context.getString(R.string.submission_url))
+        url.performScrollTo().performTextReplacement("file:///private")
+        compose.onNodeWithText(context.getString(R.string.submission_url_invalid)).assertExists()
+        compose.onNodeWithText("保存").assertIsNotEnabled()
+        url.performTextReplacement("")
+        compose.onNodeWithText("保存").assertIsEnabled()
+        url.performTextReplacement("https://example.edu/draft#2")
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("保存").performClick()
         compose.runOnIdle { assertEquals("https://example.edu/draft#2", saved?.submissionUrl) }

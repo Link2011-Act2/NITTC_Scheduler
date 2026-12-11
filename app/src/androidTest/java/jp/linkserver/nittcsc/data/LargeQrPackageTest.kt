@@ -55,6 +55,46 @@ class LargeQrPackageTest {
         }
     }
 
+    @Test fun labelledImageSharingIncludesOnlyTheSelectedAttachmentAndPreservesTheSource() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        val store = AttachmentStore(app)
+        val session = UUID.randomUUID().toString()
+        val directory = File(app.cacheDir, session).apply { mkdirs() }
+        try {
+            val bytes = Random(34).nextBytes(1500)
+            val ref = store.ingest(bytes.inputStream(), session, "test.bin", "application/octet-stream", bytes.size.toLong())
+            val date = LocalDate.of(2026, 12, 11)
+            val task = QrSharedItem("数学", null, "課題", null, date, 8, 40, false, null, date, 0, false,
+                submissionUrl = "https://example.edu/work#form", attachments = listOf(ref))
+            val data = QrSharePayload(2026, setOf(QrShareSection.TASKS), 10, 1, tasks = listOf(task), formatVersion = 6)
+            val small = data.withoutAttachments()
+            assertEquals(task.submissionUrl, small.tasks.single().submissionUrl)
+            assertTrue(small.tasks.single().attachments.isEmpty())
+            val label = "1年3組"
+            val expected = data.copy(classLabel = label)
+            var last = 0 to 0
+            val shared = jp.linkserver.nittcsc.qr.QrShareMedia.createImage(app, data, label) { current, total -> last = current to total }
+            try {
+                assertEquals("image/gif", shared.mimeType)
+                val count = LargeQrFrames.count(LargeQrPackage.layout(expected).size)
+                assertEquals(count to count, last)
+                LargeQrFrames.Receiver(directory).use { receiver ->
+                    var complete: File? = null
+                    app.contentResolver.openInputStream(shared.uri)!!.buffered().use { input ->
+                        assertTrue(LargeQrGif.recognizes(input))
+                        LargeQrGif.read(input) {
+                            complete = receiver.add(LargeQrFrames.parse(it))
+                            complete != null
+                        }
+                    }
+                    assertEquals(expected, LargeQrPackage.unpack(requireNotNull(complete), store, session))
+                }
+                assertArrayEquals(bytes, store.file(ref).readBytes())
+                assertEquals(listOf(ref), data.tasks.single().attachments)
+            } finally { app.contentResolver.delete(shared.uri, null, null) }
+        } finally { store.discard(session); directory.deleteRecursively() }
+    }
+
     @Test fun readsMarkedGifOverLegacyFrameLimit() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val dir = File(app.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }

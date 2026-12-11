@@ -433,13 +433,7 @@ fun AddTaskScreen(
 
             // ── 基本情報 ──────────────────────────────────────────
             SectionLabel(stringResource(R.string.section_task_basic))
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = appCardContainerColor(standardColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            TaskInputCard {
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -478,13 +472,7 @@ fun AddTaskScreen(
 
             // ── 教科・担当教員 ──────────────────────────────────────────
             SectionLabel(stringResource(R.string.section_task_subject))
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = appCardContainerColor(standardColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            TaskInputCard {
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -582,13 +570,7 @@ fun AddTaskScreen(
                 if (isAutoResolvingDate) stringResource(R.string.label_task_due_autofill_searching)
                 else stringResource(R.string.section_task_due)
             )
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = appCardContainerColor(standardColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            TaskInputCard {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     if (showDatePickerDialog) {
                         val datePickerState = rememberDatePickerState(
@@ -763,13 +745,7 @@ fun AddTaskScreen(
             }
 
             SectionLabel(stringResource(R.string.section_task_reminder))
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = appCardContainerColor(standardColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            TaskInputCard {
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -838,26 +814,21 @@ fun AddTaskScreen(
                 }
             }
 
-            TextField(
-                value = submissionUrl,
-                onValueChange = { submissionUrl = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.submission_url)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                isError = invalidUrl,
-                supportingText = if (invalidUrl) {{ Text(stringResource(R.string.submission_url_invalid)) }} else null
-            )
+            SectionLabel(stringResource(R.string.section_url))
+            TaskInputCard {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    TextField(
+                        value = submissionUrl, onValueChange = { submissionUrl = it }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.submission_url)) }, singleLine = true, colors = fieldColors,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), isError = invalidUrl,
+                        supportingText = if (invalidUrl) {{ Text(stringResource(R.string.submission_url_invalid)) }} else null
+                    )
+                }
+            }
 
             // ── 優先度 ──────────────────────────────────────────
             SectionLabel(stringResource(R.string.label_task_priority))
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = appCardContainerColor(standardColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            TaskInputCard {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -902,13 +873,20 @@ fun AddTaskScreen(
 }
 
 @Composable
-private fun SectionLabel(text: String) {
+internal fun TaskInputCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = appCardContainerColor(standardColor = MaterialTheme.colorScheme.surfaceContainerLow)),
+        content = content)
+}
+
+@Composable
+internal fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(start = 4.dp)
+        modifier = modifier.padding(start = 4.dp)
     )
 }
 

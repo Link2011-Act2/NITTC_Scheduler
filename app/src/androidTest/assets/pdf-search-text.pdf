@@ -1,0 +1,143 @@
+%PDF-1.3
+%‚„œ”
+1 0 obj
+<<
+/PageMode /UseNone
+/Pages 2 0 R
+/Type /Catalog
+>>
+endobj
+2 0 obj
+<<
+/Count 1
+/Kids [ 3 0 R ]
+/Type /Pages
+>>
+endobj
+3 0 obj
+<<
+/Contents 4 0 R
+/MediaBox [ 0 0 400 220 ]
+/Parent 2 0 R
+/Resources <<
+/Font 5 0 R
+/ProcSet [ /PDF /Text /ImageB /ImageC /ImageI ]
+>>
+/Rotate 0
+/Trans <<
+>>
+/Type /Page
+>>
+endobj
+4 0 obj
+<<
+/Length 234
+>>
+stream
+1 0 0 1 0 0 cm  BT /F1 12 Tf 14.4 TL ET
+BT /F2 24 Tf 28.8 TL ET
+BT 1 0 0 1 20 180 Tm /F2 24 Tf 28.8 TL (e\345g,\212\236) Tj T* ET
+BT /F1 24 Tf 28.8 TL ET
+BT 1 0 0 1 125 180 Tm (Report) Tj T* ET
+BT 1 0 0 1 20 60 Tm (Report) Tj T* ET
+ 
+
+endstream
+endobj
+5 0 obj
+<<
+/F1 6 0 R
+/F2 7 0 R
+>>
+endobj
+6 0 obj
+<<
+/BaseFont /Helvetica
+/Encoding /WinAnsiEncoding
+/Name /F1
+/Subtype /Type1
+/Type /Font
+>>
+endobj
+7 0 obj
+<<
+/BaseFont /HeiseiMin-W3
+/DescendantFonts [ <<
+/BaseFont /HeiseiMin-W3
+/CIDSystemInfo <<
+/Ordering (Japan1)
+/Registry (Adobe)
+/Supplement 2
+>>
+/DW 1000
+/FontDescriptor <<
+/Ascent 723
+/CapHeight 709
+/Descent -241
+/Flags 6
+/FontBBox [ -123 -257 1001 910 ]
+/FontName /HeiseiMin-W3
+/ItalicAngle 0
+/StemV 69
+/Type /FontDescriptor
+/XHeight 450
+>>
+/Subtype /CIDFontType0
+/Type /Font
+/W [ 1 [ 250 333 408 500 ] 5 [ 500 833 778 180 333 ] 10 [ 333 500 564 250 333 250 278 500 ] 18 26 500 27 28 278 29 31 564 32 [ 444 921 722 667 ] 36 [ 667 722 611 556 722 ] 41 [ 722 333 389 722 611 889 722 ] 48 [ 722 556 722 667 556 611 722 ] 55 [ 722 944 722 ] 58 [ 722 611 333 500 333 469 500 333 444 500 444 500 444 333 500 ] 73 [ 500 278 ] 75 [ 278 500 278 778 500 ] 80 82 500 83 [ 333 389 278 500 ] 87 [ 500 722 500 ] 90 [ 500 444 480 200 480 333 ] 97 [ 278 ] 99 [ 200 ] 101 [ 333 500 ] 103 [ 500 167 ] 107 [ 500 ] 109 [ 500 333 ] 111 [ 333 556 ] 113 [ 556 500 ] 117 [ 250 ] 119 [ 350 333 444 ] 123 [ 500 ] 126 [ 444 333 ] 128 137 333 138 [ 1000 889 276 611 722 889 310 667 278 ] 147 [ 278 500 722 500 564 760 564 760 ] 157 158 300 159 [ 500 300 750 ] 162 163 750 164 169 722 170 [ 667 611 ] 172 174 611 175 178 333 179 185 722 187 191 722 192 [ 556 444 ] 194 203 444 204 207 278 208 214 500 216 222 500 223 [ 556 722 611 500 389 980 444 ] 231 [ 500 ] 323 [ 500 ] 325 [ 500 ] 327 389 500 ]
+>> ]
+/Encoding /UniJIS-UCS2-H
+/Name /F2
+/Subtype /Type0
+/Type /Font
+/ToUnicode 9 0 R
+>>
+endobj
+8 0 obj
+<<
+/Author (NITTC Scheduler)
+/CreationDate (D\07220000101000000\05300\04700\047)
+/Creator (anonymous)
+/Keywords ()
+/ModDate (D\07220000101000000\05300\04700\047)
+/Producer (ReportLab PDF Library \055 \050opensource\051)
+/Subject (unspecified)
+/Title (PDF search fixture)
+/Trapped /False
+>>
+endobj
+9 0 obj
+<<
+/Length 360
+>>
+stream
+/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /SearchUnicode def /CMapType 2 def
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+3 beginbfchar <65E5> <65E5> <672C> <672C> <8A9E> <8A9E> endbfchar
+endcmap CMapName currentdict /CMap defineresource pop end end
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000083 00000 n 
+0000000142 00000 n 
+0000000331 00000 n 
+0000000616 00000 n 
+0000000657 00000 n 
+0000000764 00000 n 
+0000002239 00000 n 
+0000002544 00000 n 
+trailer
+<<
+/Size 10
+/Root 1 0 R
+/Info 8 0 R
+/ID [ <4d9b902313b786bed692683e9c1ac772> <4d9b902313b786bed692683e9c1ac772> ]
+>>
+startxref
+2955
+%%EOF

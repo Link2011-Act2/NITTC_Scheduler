@@ -64,7 +64,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,8 +94,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.animateContentSize
 import jp.linkserver.nittcsc.data.TaskEntity
 import jp.linkserver.nittcsc.data.UiDesignMode
-import jp.linkserver.nittcsc.ui.components.AppFabMenu
-import jp.linkserver.nittcsc.ui.components.AppFabMenuAction
 import jp.linkserver.nittcsc.ui.components.AppFloatingActionButton
 import jp.linkserver.nittcsc.ui.theme.ExpressiveTaskHeroShape
 import jp.linkserver.nittcsc.ui.theme.LocalUiDesignMode
@@ -125,13 +122,11 @@ fun TaskScreen(
     onMarkIncomplete: (TaskEntity) -> Unit,
     showNaturalLanguageTaskAdd: Boolean = false,
     onOpenNaturalLanguageTaskAdd: () -> Unit = {},
-    onCreateAlternateType: (() -> Unit)? = null,
     showCreateAction: Boolean = true,
     isPlan: Boolean = false
 ) {
     var deletingTask by remember { mutableStateOf<TaskEntity?>(null) }
     var expandCompleted by remember { mutableStateOf(false) }
-    var fabMenuExpanded by rememberSaveable(isPlan) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val useExpressiveDesign = LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE
     val initialToday = remember { LocalDate.now() }
@@ -328,45 +323,7 @@ fun TaskScreen(
             }
         }
 
-        if (showCreateAction && useExpressiveDesign && onCreateAlternateType != null) {
-            val currentCreateLabel = stringResource(if (isPlan) R.string.cd_add_plan else R.string.cd_add_task)
-            val alternateCreateLabel = stringResource(if (isPlan) R.string.cd_add_task else R.string.cd_add_plan)
-            val naturalLanguageLabel = stringResource(R.string.btn_add_task_from_natural_language)
-            AppFabMenu(
-                actions = buildList {
-                    add(
-                        AppFabMenuAction(
-                            label = currentCreateLabel,
-                            icon = Icons.Filled.Add,
-                            onClick = { onOpenTaskEditor(null) }
-                        )
-                    )
-                    add(
-                        AppFabMenuAction(
-                            label = alternateCreateLabel,
-                            icon = Icons.Filled.Edit,
-                            onClick = onCreateAlternateType
-                        )
-                    )
-                    if (showNaturalLanguageTaskAdd && !isPlan) {
-                        add(
-                            AppFabMenuAction(
-                                label = naturalLanguageLabel,
-                                icon = Icons.Filled.AutoFixHigh,
-                                onClick = onOpenNaturalLanguageTaskAdd
-                            )
-                        )
-                    }
-                },
-                expanded = fabMenuExpanded,
-                onExpandedChange = { fabMenuExpanded = it },
-                expandContentDescription = stringResource(R.string.cd_expand_create_menu),
-                collapseContentDescription = stringResource(R.string.cd_collapse_create_menu),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(16.dp)
-            )
-        } else if (showCreateAction) {
+        if (showCreateAction) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

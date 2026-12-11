@@ -14,6 +14,8 @@ import com.bumptech.glide.gifdecoder.GifHeaderParser
 import com.bumptech.glide.gifdecoder.StandardGifDecoder
 import com.google.zxing.RGBLuminanceSource
 import jp.linkserver.nittcsc.R
+import jp.linkserver.nittcsc.data.AttachmentStore
+import jp.linkserver.nittcsc.data.LargeQrPackage
 import jp.linkserver.nittcsc.data.QrShareJson
 import jp.linkserver.nittcsc.data.QrSharePayload
 import jp.linkserver.nittcsc.logic.QrShareCodec
@@ -59,6 +61,23 @@ object QrShareMedia {
         onProgress: suspend (Int, Int) -> Unit = { _, _ -> }): SharedImage = withContext(Dispatchers.Default) {
         require(label.isNotBlank() && label.length <= 60 && '\n' !in label && '\r' !in label)
         val data = payload.copy(classLabel = label.trim())
+        if (data.formatVersion == 6) {
+            val layout = LargeQrPackage.layout(data)
+            return@withContext withContext(Dispatchers.IO) {
+                LargeQrPackage.pack(qrWorkDirectory(context), AttachmentStore(context), layout).use { sender ->
+                    onProgress(0, sender.total)
+                    var updated = android.os.SystemClock.uptimeMillis()
+                    val uri = LargeQrGif.write(context, sender) { current ->
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (current == sender.total || now - updated >= 100) {
+                            onProgress(current, sender.total)
+                            updated = now
+                        }
+                    }
+                    SharedImage(uri, "image/gif")
+                }
+            }
+        }
         val transfer = QrShareCodec.create(QrShareJson.encode(data), data.formatVersion)
         // 静止画は大きなQRに1枚で収める。超過時は読みやすい分割量でGIFにする。
         val frames = transfer.frames(if (imageFrameCount(transfer) == 1) QrShareCodec.IMAGE_CHUNK_BYTES

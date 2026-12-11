@@ -35,6 +35,36 @@ import java.io.File
 internal val TaskAttachment.isPdf get() = mime == "application/pdf" || name.endsWith(".pdf", true)
 internal val TaskAttachment.isImage get() = mime.startsWith("image/")
 
+private val attachmentExtensions = mapOf(
+    "image/jpeg" to "jpg", "image/png" to "png", "image/webp" to "webp", "application/pdf" to "pdf",
+    "audio/mpeg" to "mp3", "audio/wav" to "wav", "audio/x-wav" to "wav", "video/mp4" to "mp4",
+    "application/msword" to "doc", "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "docx",
+    "application/vnd.ms-excel" to "xls", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" to "xlsx",
+    "application/vnd.ms-powerpoint" to "ppt", "application/vnd.openxmlformats-officedocument.presentationml.presentation" to "pptx",
+    "text/csv" to "csv", "text/plain" to "txt", "application/zip" to "zip"
+)
+
+internal fun attachmentFormat(mime: String, name: String): Pair<Int, String> {
+    val ext = attachmentExtensions[mime.substringBefore(';').trim().lowercase()]
+        ?: name.substringAfterLast('.', "").lowercase().takeIf { it.length in 1..12 && it.all(Char::isLetterOrDigit) }.orEmpty()
+    val label = when (ext) {
+        "jpg", "jpeg" -> "JPEG"
+        "webp" -> "WebP"
+        else -> ext.uppercase()
+    }
+    return when (ext) {
+        "jpg", "jpeg", "png", "webp" -> R.string.attach_type_image
+        "pdf", "doc", "docx" -> R.string.attach_type_document
+        "mp3", "wav" -> R.string.attach_type_audio
+        "mp4" -> R.string.attach_type_video
+        "xlsx", "xls" -> R.string.attach_type_sheet
+        "pptx", "ppt" -> R.string.attach_type_slides
+        "txt" -> R.string.attach_type_text
+        "zip" -> R.string.attach_type_archive
+        else -> R.string.attach_type_file
+    } to label
+}
+
 private fun attachmentIcon(ref: TaskAttachment) = when {
     ref.isPdf -> Icons.Filled.PictureAsPdf
     ref.isImage -> Icons.Filled.Image
@@ -103,9 +133,10 @@ internal fun AttachmentSection(refs: List<TaskAttachment>, session: String, onCh
         catch (_: Exception) { alert(R.string.attach_read_error) }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.attachments), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        TextButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = job == null && refs.size < TaskAttachment.MAX_FILES) {
-            Icon(Icons.Filled.Add, null)
+        SectionLabel(stringResource(R.string.attachments), Modifier.weight(1f))
+        FilledTonalButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = job == null && refs.size < TaskAttachment.MAX_FILES) {
+            Icon(Icons.Filled.Add, null, Modifier.size(ButtonDefaults.IconSize))
+            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
             Text(stringResource(R.string.attach_add))
         }
     }
@@ -124,7 +155,7 @@ internal fun AttachmentSection(refs: List<TaskAttachment>, session: String, onCh
             val bitmap by produceState<Bitmap?>(null, ref.sha256, ref.mime) {
                 value = withContext(Dispatchers.IO) { runCatching { attachmentThumbnail(context, store.file(ref), ref, 320) }.getOrNull() }
             }
-            Card(Modifier.fillMaxWidth()) {
+            TaskInputCard {
                 Row(Modifier.fillMaxWidth().clickable {
                     when {
                         ref.isImage || ref.isPdf -> onView(ref)
@@ -135,14 +166,15 @@ internal fun AttachmentSection(refs: List<TaskAttachment>, session: String, onCh
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                         } catch (_: Exception) { alert(R.string.attach_no_app) }
                     }
-                }.padding(start = 12.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                }.padding(start = 16.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     bitmap?.let { Image(it.asImageBitmap(), null, Modifier.size(72.dp), contentScale = ContentScale.Fit) }
-                        ?: Icon(attachmentIcon(ref), null, Modifier.size(40.dp))
+                        ?: Icon(attachmentIcon(ref), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(ref.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (ref.name in duplicateNames) Text(ref.sha256.take(8), style = MaterialTheme.typography.labelSmall)
-                        Text(ref.mime + " · " + android.text.format.Formatter.formatShortFileSize(context, ref.size),
-                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val (format, extension) = remember(ref.mime, ref.name) { attachmentFormat(ref.mime, ref.name) }
+                        Text(stringResource(format, extension) + " · " + android.text.format.Formatter.formatShortFileSize(context, ref.size),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { onChange(refs.filterIndexed { i, _ -> i != index }) },
                         enabled = job == null, modifier = Modifier.align(Alignment.Top)) {
