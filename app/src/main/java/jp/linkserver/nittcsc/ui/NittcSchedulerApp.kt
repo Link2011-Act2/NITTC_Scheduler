@@ -399,7 +399,6 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
     val simulation = NittcYearSimulationSession.activeState
     var startOnTimetable by rememberSaveable { mutableStateOf(false) }
     var notificationPermissionRequestedInSetup by rememberSaveable { mutableStateOf(false) }
-    var showInitialSktjfImport by rememberSaveable { mutableStateOf(false) }
     var skipAutomaticUntilResume by remember { mutableStateOf(false) }
     var unsetDialogTerm by remember { mutableStateOf<SchoolTermRef?>(null) }
     val rootContext = LocalContext.current
@@ -425,36 +424,22 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
         )
         return
     }
-    // 新規利用者は学校の選択から始まる初期設定だけを表示し、所属ダイアログや自動更新を重ねない。
-    if (InternalFeatureFlags.INITIAL_SETUP && state.settings?.initialSetupCompleted == false) {
-        InitialSetupScreen(viewModel, state,
-            onFinished = {
-                startOnTimetable = true
-                skipAutomaticUntilResume = true
-            },
-            onNotificationPermissionRequested = { notificationPermissionRequestedInSetup = true }
-        )
+    val migration = remember(rootContext) {
+        SchoolMigration(rootContext.getSharedPreferences(SKTJF_UPDATE_NOTICE_PREFERENCES, Context.MODE_PRIVATE))
+    }
+    val setup = startupSchoolSetup(realState, migration.pending)
+    if (setup != null) {
+        key(setup) {
+            InitialSetupScreen(viewModel, realState,
+                migration = migration.takeIf { setup == StartupSchoolSetup.MIGRATION },
+                onFinished = { startOnTimetable = true; skipAutomaticUntilResume = true },
+                onNotificationPermissionRequested = { notificationPermissionRequestedInSetup = true })
+        }
         return
     }
     val noticePrefs = rememberSktjfNoticePreferences()
     val checks = remember(noticePrefs) { SavedAffiliationChecks(noticePrefs) }
     val affiliationActions = rememberNittcAffiliationActions(viewModel, checks)
-    // 初期設定済みの既存利用者や、利用モードを含まないバックアップから復元した場合だけ所属を尋ねる。
-    if (realState.usageMode?.mode == null) {
-        NittcConfigurationDialog(realState.usageMode, realState.nittcProfiles, rememberCurrentDate(),
-            onSave = { expectedMode, expectedProfiles, mode, profiles ->
-                // Set before committing: the mode flow can remove this dialog as soon as Room commits.
-                showInitialSktjfImport = mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC
-                val saved = affiliationActions.save(expectedMode, expectedProfiles, mode, profiles)
-                if (!saved) showInitialSktjfImport = false
-                saved
-            }, onDismiss = {}, required = true)
-        return
-    }
-    LaunchedEffect(realState.usageMode?.mode) {
-        if (realState.usageMode?.mode != jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name)
-            showInitialSktjfImport = false
-    }
     // 休業期間の更新確認は実際の所属で行い、シミュレーションの状態を通信に使わない。
     if (simulation == null && realState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) {
         SchoolVacationUpdateNotice(viewModel, resumeRequest)
@@ -491,20 +476,6 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
                 }
             ) { manualAffiliationYear = it }
         }
-        if (simulation == null && showInitialSktjfImport && realState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
-            mode = realState.usageMode, profiles = realState.nittcProfiles,
-            defaultYear = currentSchoolTerm(state.settings).academicYear,
-            defaultTerm = currentSchoolTerm(state.settings).sktjfCode,
-            semestersEnabled = state.settings?.enableSemesterTimetables ?: true,
-            discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf, listTerms = viewModel::listSktjfTerms,
-            preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
-            previewTimed = viewModel::previewTimedSktjf,
-            previewSelections = viewModel::previewSelectionSktjf,
-            onApplied = {
-                rootScope.launch { refreshAfterSktjfApply(rootContext) }
-            },
-            onDismiss = { showInitialSktjfImport = false; skipAutomaticUntilResume = true }
-        )
         // 操作パネルを開いている間は、パネルの上に進路確認などを重ねない（閉じると確認し直す）。
         if (simulation != null) { if (!NittcYearSimulationSession.panelOpen) key(NittcYearSimulationSession.runId) {
             // 通常と同じ自動確認を、仮想的な配信状況・案内の記録・保存先で動かす。時間割の取得や適用は行わない。
@@ -522,7 +493,7 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
                 savedChecks = checks, manualYear = manualAffiliationYear, onManualHandled = { manualAffiliationYear = null },
                 refreshKey = session.checkRequest
             )
-        } } else if (!NittcYearSimulationSession.panelOpen && !showInitialSktjfImport) SktjfAutomaticUpdatePrompt(
+        } } else if (!NittcYearSimulationSession.panelOpen) SktjfAutomaticUpdatePrompt(
             viewModel = viewModel, mode = state.usageMode, profiles = state.nittcProfiles,
             transitions = state.nittcYearTransitions, settings = state.settings, resumeRequest = resumeRequest,
             recordOutcome = affiliationActions.record, completeOutcome = affiliationActions.complete,
@@ -8472,7 +8443,7 @@ private fun calendarDateTextColor(
     }
 }
 
-private suspend fun refreshAfterSktjfApply(context: Context) {
+internal suspend fun refreshAfterSktjfApply(context: Context) {
     try {
         withContext(Dispatchers.IO) {
             jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(context)

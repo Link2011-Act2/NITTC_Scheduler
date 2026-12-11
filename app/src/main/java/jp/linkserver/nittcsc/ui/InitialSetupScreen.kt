@@ -31,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import jp.linkserver.nittcsc.R
+import jp.linkserver.nittcsc.data.UsageModeEntity
 import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.NittcProgram
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
@@ -43,6 +44,7 @@ import jp.linkserver.nittcsc.logic.SchoolTermRef
 import jp.linkserver.nittcsc.logic.SetupExamChoice
 import jp.linkserver.nittcsc.logic.SetupConvenienceDraft
 import jp.linkserver.nittcsc.logic.SetupTimeDraft
+import jp.linkserver.nittcsc.logic.currentSchoolTerm
 import jp.linkserver.nittcsc.logic.forExamTimetable
 import jp.linkserver.nittcsc.logic.schoolTermForDate
 import jp.linkserver.nittcsc.sktjf.SktjfDiscoveryResult
@@ -102,7 +104,12 @@ internal enum class SetupStep {
         private val nittc = listOf(SCHOOL, AFFILIATION, CONVENIENCE, AUTO_FILL)
         private val generic = listOf(SCHOOL, PATTERNS, REGULAR, EXAM, CONVENIENCE, REVIEW)
 
-        fun stepsFor(school: SchedulerUsageMode?) = if (school == SchedulerUsageMode.GENERIC) generic else nittc
+        fun stepsFor(school: SchedulerUsageMode?, migrating: Boolean = false) = when {
+            migrating && school == SchedulerUsageMode.GENERIC -> listOf(SCHOOL, REVIEW)
+            migrating -> listOf(SCHOOL, AFFILIATION, AUTO_FILL)
+            school == SchedulerUsageMode.GENERIC -> generic
+            else -> nittc
+        }
     }
 }
 
@@ -125,6 +132,7 @@ internal fun InitialSetupScreen(
     state: SchedulerUiState,
     onFinished: () -> Unit,
     noticePreferences: android.content.SharedPreferences? = null,
+    migration: SchoolMigration? = null,
     onNotificationPermissionRequested: () -> Unit = {},
     discoverSktjf: suspend (Int, String) -> SktjfDiscoveryResult = viewModel::discoverSktjf,
     fetchSktjf: suspend (String, String) -> SktjfFetchResult = viewModel::fetchSktjf
@@ -134,7 +142,16 @@ internal fun InitialSetupScreen(
         noticePreferences ?: context.getSharedPreferences(SKTJF_UPDATE_NOTICE_PREFERENCES, Context.MODE_PRIVATE)
     }
     val today = rememberCurrentDate()
-    val target = initialSetupSktjfTarget(state, today)
+    val migrating = migration != null
+    val title = stringResource(if (migrating) R.string.migration_title else R.string.setup_title)
+    val target = if (migrating) currentSchoolTerm(state.settings, today) else initialSetupSktjfTarget(state, today)
+    val latestState by rememberUpdatedState(state)
+    fun affiliationSnapshot() = SchoolAffiliationBaseline(latestState.usageMode,
+        latestState.nittcProfiles.singleOrNull { it.academicYear == target.academicYear })
+    var expected by rememberSaveable(target.academicYear, stateSaver = SchoolAffiliationBaseline.Saver) {
+        mutableStateOf(affiliationSnapshot())
+    }
+    val original = expected.profile.takeIf { migrating }
     // 途中で終了した場合は保存済みの所属から再開する。
     val savedProfile = state.nittcProfiles.singleOrNull {
         it.academicYear == target.academicYear && it.program == NittcProgram.UNDERGRADUATE.name
@@ -142,29 +159,37 @@ internal fun InitialSetupScreen(
     var school by rememberSaveable {
         mutableStateOf(state.usageMode?.mode?.let { name -> SchedulerUsageMode.entries.firstOrNull { it.name == name } })
     }
-    var step by rememberSaveable { mutableStateOf(SetupStep.SCHOOL) }
+    var step by rememberSaveable { mutableStateOf(when {
+        migration?.pending != true -> SetupStep.SCHOOL
+        school == SchedulerUsageMode.NITTC && original != null -> SetupStep.AUTO_FILL
+        school == SchedulerUsageMode.GENERIC -> SetupStep.REVIEW
+        else -> SetupStep.SCHOOL
+    }) }
+    var keepAdvanced by rememberSaveable { mutableStateOf(original?.program == NittcProgram.ADVANCED.name) }
     var affiliation by rememberSaveable(stateSaver = AffiliationSaver) {
         mutableStateOf(NittcAffiliationSelection.fromProfile(savedProfile?.grade, savedProfile?.classId))
     }
-    var dd by rememberSaveable { mutableStateOf(savedProfile?.isDd ?: false) }
-    var international by rememberSaveable { mutableStateOf(savedProfile?.isInternational ?: false) }
+    var dd by rememberSaveable { mutableStateOf((original ?: savedProfile)?.isDd ?: false) }
+    var international by rememberSaveable { mutableStateOf((original ?: savedProfile)?.isInternational ?: false) }
     var draft by rememberSaveable(stateSaver = SetupDraftSaver) { mutableStateOf(InitialSetupDraft()) }
     var convenience by rememberSaveable(stateSaver = SetupConvenienceSaver) { mutableStateOf(SetupConvenienceDraft()) }
     var notificationMinutesText by rememberSaveable { mutableStateOf(convenience.notificationMinutes.toString()) }
     var showNotificationDetails by rememberSaveable { mutableStateOf(false) }
     var editingReview by rememberSaveable { mutableStateOf(false) }
     var phase by remember { mutableStateOf<AutoFillPhase>(AutoFillPhase.Idle) }
+    var reopenPreview by rememberSaveable { mutableStateOf(false) }
     var applied by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
     val latestProfiles by rememberUpdatedState(state.nittcProfiles)
+    val importCancelled = if (migrating) R.string.migration_import_cancelled else R.string.setup_auto_fill_cancelled
     val convenienceActions = rememberSetupConvenienceActions(convenience, state, today, onNotificationPermissionRequested) { update ->
         convenience = update(convenience)
     }
     val working = busy || phase is AutoFillPhase.Working || phase is AutoFillPhase.Importing ||
         convenienceActions.requestPending
-    val steps = SetupStep.stepsFor(school)
+    val steps = SetupStep.stepsFor(school, migrating)
     fun position(page: SetupStep): Int = steps.indexOf(page) + 1
     // M3Eの各ページの保存状態。表示中以外のページは戻ってきたときに先頭から始めるため、保存しない。
     val pageStates = rememberSaveableStateHolder()
@@ -173,47 +198,86 @@ internal fun InitialSetupScreen(
         SetupStep.entries.filter { it != step }.forEach { pageStates.removeState(it.name) }
     }
 
-    fun profile(): NittcProfileEntity? = affiliation.classId?.let {
+    fun profile(): NittcProfileEntity? = if (keepAdvanced && original?.program == NittcProgram.ADVANCED.name)
+        original.copy(isDd = dd, isInternational = international) else affiliation.classId?.let {
         NittcProfileEntity(target.academicYear, NittcProgram.UNDERGRADUATE.name, affiliation.grade, it, dd,
-            international, savedProfile?.takeIf { saved -> saved.classId == it }?.additionalAttributesJson ?: "[]")
+            international, original?.additionalAttributesJson ?:
+                savedProfile?.takeIf { saved -> saved.classId == it }?.additionalAttributesJson ?: "[]")
+    }
+
+    suspend fun saveMigrationSchool(mode: SchedulerUsageMode, selected: NittcProfileEntity?): Boolean {
+        val session = requireNotNull(migration)
+        session.setPending(true)
+        val saved = viewModel.saveSchoolMigration(expected.mode, expected.profile, mode, selected)
+        if (!saved) {
+            phase = AutoFillPhase.Idle
+            error = R.string.migration_changed
+            return false
+        }
+        val updated = (expected.mode ?: UsageModeEntity()).copy(mode = mode.name)
+        expected = SchoolAffiliationBaseline(updated, selected ?: expected.profile)
+        // 親の起動判定にも保存結果が届いてから、移行完了を確定する。
+        val observed = withTimeoutOrNull(5_000) {
+            snapshotFlow { latestState }.first { current ->
+                current.usageMode == updated && (selected == null || selected in current.nittcProfiles)
+            }
+        }
+        if (observed == null) { phase = AutoFillPhase.Idle; error = R.string.setup_save_failed }
+        return observed != null
     }
 
     suspend fun finish() {
         val finished = try {
-            viewModel.finishInitialSetup(convenience)
+            if (migration != null) {
+                if (applied) refreshAfterSktjfApply(context)
+                migration.setPending(false)
+                true
+            } else {
+                viewModel.finishInitialSetup(convenience).also {
+                    if (it && applied) refreshAfterSktjfApply(context)
+                }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             false
         }
         if (!finished) { phase = AutoFillPhase.Idle; error = R.string.setup_save_failed; return }
-        if (applied) withContext(Dispatchers.IO) {
-            try {
-                jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(context)
-                jp.linkserver.nittcsc.widget.WidgetUpdater.updateAll(context)
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { }
-        }
         onFinished()
     }
 
-    /** 所属と学校標準設定を保存してから、配信を取得する。既に適用済みならそのまま完了する。 */
+    /** 取り込みは保存された所属に対して行う。 */
     fun startNittc(fill: Boolean) {
+        if (busy || phase is AutoFillPhase.Working || phase is AutoFillPhase.Importing) return
         val selected = profile() ?: return
         error = null
         phase = AutoFillPhase.Working(R.string.setup_working)
         scope.launch {
             try {
-                if (!viewModel.saveInitialNittcSetup(selected)) { phase = AutoFillPhase.Idle; error = R.string.setup_save_failed; return@launch }
+                if (migrating) {
+                    val saved = try { saveMigrationSchool(SchedulerUsageMode.NITTC, selected) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { phase = AutoFillPhase.Idle; error = R.string.setup_save_failed; false }
+                    if (!saved) return@launch
+                } else if (!viewModel.saveInitialNittcSetup(selected)) { phase = AutoFillPhase.Idle; error = R.string.setup_save_failed; return@launch }
                 if (!fill) {
-                    recordSktjfInitialImportDeclined(prefs, target.academicYear, target.sktjfCode, selected.classId)
+                    val recorded = withContext(Dispatchers.IO) {
+                        recordSktjfInitialImportDeclined(prefs, target.academicYear, target.sktjfCode, selected.classId)
+                    }
+                    if (migrating && !recorded) {
+                        phase = AutoFillPhase.Idle; error = R.string.setup_save_failed; return@launch
+                    }
                     finish(); return@launch
                 }
-                if (state.sktjfSourceStates.any { it.academicYear == target.academicYear &&
+                if (!migrating && state.sktjfSourceStates.any { it.academicYear == target.academicYear &&
                         it.term == target.sktjfCode && it.classId == selected.classId }) { applied = true; finish(); return@launch }
                 phase = AutoFillPhase.Working(R.string.sktjf_progress_search)
                 val message = when (val found = discoverSktjf(target.academicYear, target.sktjfCode)) {
                     is SktjfDiscoveryResult.Found -> {
+                        if (migrating && latestState.sktjfSourceStates.any {
+                                it.academicYear == target.academicYear && it.term == target.sktjfCode &&
+                                    it.classId == selected.classId && it.revision == found.revision && !it.requiresRelinking
+                            }) { finish(); return@launch }
                         phase = AutoFillPhase.Working(R.string.sktjf_progress_download)
                         when (val fetched = fetchSktjf(found.revision, selected.classId)) {
                             is SktjfFetchResult.Success -> {
@@ -221,6 +285,7 @@ internal fun InitialSetupScreen(
                                 withTimeoutOrNull(5_000) {
                                     snapshotFlow { latestProfiles }.first { profiles -> profiles.any { it == selected } }
                                 } ?: return@launch run { phase = AutoFillPhase.Failed(R.string.sktjf_cannot_apply) }
+                                reopenPreview = migrating
                                 phase = AutoFillPhase.Importing(fetched)
                                 return@launch
                             }
@@ -243,11 +308,28 @@ internal fun InitialSetupScreen(
         }
     }
 
+    // 配信本体は保存状態に詰め込まず、再生成時は同じ所属で最新のプレビューを作り直す。
+    LaunchedEffect(Unit) {
+        if (migrating && reopenPreview && step == SetupStep.AUTO_FILL) {
+            reopenPreview = false
+            startNittc(true)
+        }
+    }
+
     /** 学校を選んだ時点で次の手順へ進む。遷移中の連続タップや処理中は受け付けない。 */
     fun chooseSchool(mode: SchedulerUsageMode) {
         if (working || step != SetupStep.SCHOOL) return
         school = mode
-        step = SetupStep.stepsFor(mode)[1]
+        if (migrating && affiliationSnapshot() != expected) {
+            val snapshot = affiliationSnapshot()
+            expected = snapshot
+            val stored = snapshot.profile
+            affiliation = NittcAffiliationSelection.fromProfile(stored?.grade, stored?.classId)
+            keepAdvanced = stored?.program == NittcProgram.ADVANCED.name
+            dd = stored?.isDd ?: false
+            international = stored?.isInternational ?: false
+        }
+        step = SetupStep.stepsFor(mode, migrating)[1]
     }
 
     fun back() {
@@ -276,10 +358,10 @@ internal fun InitialSetupScreen(
         }
     }
     val canContinue = when (step) {
-        SetupStep.AFFILIATION -> affiliation.classId != null
+        SetupStep.AFFILIATION -> profile() != null
         SetupStep.REGULAR -> draft.regular.values() != null
         SetupStep.EXAM -> draft.examChoice != SetupExamChoice.SEPARATE || draft.exam.values() != null
-        SetupStep.REVIEW -> draft.regular.values() != null &&
+        SetupStep.REVIEW -> migrating || draft.regular.values() != null &&
             (draft.examChoice != SetupExamChoice.SEPARATE || draft.exam.values() != null)
         else -> true
     }
@@ -291,7 +373,11 @@ internal fun InitialSetupScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-            if (failed != null) {
+            if (failed != null && migrating) {
+                Text(stringResource(failed.message), color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.migration_existing_available))
+            }
+            if (failed != null && !migrating) {
                 Text(stringResource(failed.message), color = MaterialTheme.colorScheme.error)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(onClick = { phase = AutoFillPhase.Working(R.string.setup_working); scope.launch { finish() } },
@@ -304,11 +390,11 @@ internal fun InitialSetupScreen(
             }
             if (step == SetupStep.AUTO_FILL) {
                 // 選んでから開始するのではなく、押したボタンの処理をそのまま始める。
-                Button(onClick = { startNittc(true) }, enabled = !working, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.setup_auto_fill_yes))
+                Button(onClick = { startNittc(true) }, enabled = !working && !keepAdvanced, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(if (failed != null) R.string.setup_retry else if (migrating) R.string.migration_import else R.string.setup_auto_fill_yes))
                 }
                 OutlinedButton(onClick = { startNittc(false) }, enabled = !working, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.setup_manual_input))
+                    Text(stringResource(if (migrating) R.string.migration_keep else R.string.setup_manual_input))
                 }
                 TextButton(onClick = ::back, enabled = !working, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.setup_back))
@@ -324,19 +410,28 @@ internal fun InitialSetupScreen(
                 val last = step == SetupStep.REVIEW
                 Button(enabled = !working && canContinue, modifier = Modifier.weight(2f), onClick = {
                     when {
-                        step == SetupStep.REVIEW -> scope.launch {
+                        step == SetupStep.REVIEW && !busy -> {
                             busy = true
                             error = null
-                            try { viewModel.completeInitialSetup(draft.copy(convenience = convenience)); onFinished() }
-                            catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { error = R.string.setup_save_failed }
-                            finally { busy = false }
+                            scope.launch {
+                                try {
+                                    if (migrating) {
+                                        if (saveMigrationSchool(SchedulerUsageMode.GENERIC, null)) finish()
+                                    } else {
+                                        viewModel.completeInitialSetup(draft.copy(convenience = convenience))
+                                        onFinished()
+                                    }
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { error = R.string.setup_save_failed }
+                                finally { busy = false }
+                            }
                         }
+                        step == SetupStep.REVIEW -> Unit
                         editingReview -> { step = SetupStep.REVIEW; editingReview = false }
                         else -> step = steps[position(step)]
                     }
                 }) {
-                    Text(stringResource(if (last) R.string.setup_start else R.string.setup_next))
+                    Text(stringResource(if (!last) R.string.setup_next else if (migrating) R.string.migration_start else R.string.setup_start))
                 }
             }
         }
@@ -357,26 +452,31 @@ internal fun InitialSetupScreen(
             Text(stringResource(when (current) {
                 SetupStep.SCHOOL -> R.string.setup_school_title
                 SetupStep.AFFILIATION -> R.string.setup_affiliation_title
-                SetupStep.AUTO_FILL -> R.string.setup_auto_fill_title
+                SetupStep.AUTO_FILL -> if (migrating) R.string.migration_ready else R.string.setup_auto_fill_title
                 SetupStep.PATTERNS -> R.string.setup_patterns_title
                 SetupStep.REGULAR -> R.string.setup_regular_title
                 SetupStep.EXAM -> R.string.setup_exam_title
                 SetupStep.CONVENIENCE -> R.string.setup_convenient_features
-                SetupStep.REVIEW -> R.string.setup_review_title
+                SetupStep.REVIEW -> if (migrating) R.string.migration_ready else R.string.setup_review_title
             }), style = MaterialTheme.typography.headlineSmall)
             when (current) {
                 SetupStep.SCHOOL -> {
-                    SetupSchoolChoices(enabled = !working, onSelect = ::chooseSchool)
-                    Text(stringResource(R.string.setup_school_description), style = MaterialTheme.typography.bodySmall,
+                    if (migrating) Text(stringResource(R.string.migration_school_description))
+                    SetupSchoolChoices(enabled = !working, migration = migrating, onSelect = ::chooseSchool)
+                    if (!migrating) Text(stringResource(R.string.setup_school_description), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(enabled = !working, onClick = {
+                    if (!migrating) TextButton(enabled = !working, onClick = {
                         restoreLauncher.launch(backupMimeTypes)
                     }) { Text(stringResource(R.string.setup_restore)) }
                 }
                 SetupStep.AFFILIATION -> {
                     Text(stringResource(R.string.setup_affiliation_year, target.academicYear),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    NittcAffiliationPicker(affiliation, { affiliation = it },
+                    if (original?.program == NittcProgram.ADVANCED.name) {
+                        AppSettingsCheckboxItem(stringResource(R.string.migration_keep_advanced, original.classId),
+                            null, keepAdvanced, { keepAdvanced = it }, enabled = !working)
+                    }
+                    if (!keepAdvanced) NittcAffiliationPicker(affiliation, { affiliation = it },
                         enabled = !working, collapseState = pickerCollapse)
                     // DDと留学生は独立して選べる。
                     AppSettingsGroup {
@@ -390,7 +490,15 @@ internal fun InitialSetupScreen(
                     }
                 }
                 SetupStep.AUTO_FILL -> {
-                    Text(stringResource(R.string.setup_auto_fill_description))
+                    if (migrating) {
+                        Text(stringResource(if (keepAdvanced) R.string.migration_advanced_ready else R.string.migration_nittc_ready))
+                        profile()?.let { selected ->
+                            Text(listOfNotNull(stringResource(R.string.migration_affiliation_summary, selected.academicYear, selected.classId),
+                                stringResource(R.string.nittc_dd).takeIf { dd },
+                                stringResource(R.string.nittc_international).takeIf { international }).joinToString(" · "))
+                        }
+                        if (!keepAdvanced) Text(stringResource(R.string.migration_review_changes))
+                    } else Text(stringResource(R.string.setup_auto_fill_description))
                     (phase as? AutoFillPhase.Working)?.let {
                         Text(stringResource(it.progress), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -447,7 +555,10 @@ internal fun InitialSetupScreen(
                 SetupStep.CONVENIENCE -> SetupConvenientFeatures(convenience, convenienceActions) {
                     showNotificationDetails = true
                 }
-                SetupStep.REVIEW -> {
+                SetupStep.REVIEW -> if (migrating) {
+                    Text(stringResource(R.string.migration_other_ready))
+                    Text(stringResource(R.string.migration_school_summary, stringResource(R.string.setup_school_other)))
+                } else {
                     Text(stringResource(R.string.setup_review_description))
                     SetupReviewCard(stringResource(R.string.setup_patterns_heading), onEdit = {
                         editingReview = true; step = SetupStep.PATTERNS
@@ -490,7 +601,7 @@ internal fun InitialSetupScreen(
     val setupBody: @Composable () -> Unit = {
         if (expressive) {
             // 設定画面と同じPyriteの画面構成と遷移を使う。
-            PyriteScreenScaffold(stringResource(R.string.setup_title),
+            PyriteScreenScaffold(title,
                 Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse)) { padding ->
                 Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
                     PyriteScreenTransition(
@@ -508,7 +619,7 @@ internal fun InitialSetupScreen(
         } else {
             Scaffold(
                 modifier = Modifier.collapseAffiliationPickersOnOutsideTap(pickerCollapse),
-                topBar = { TopAppBar(title = { Text(stringResource(R.string.setup_title)) }) }
+                topBar = { TopAppBar(title = { Text(title) }) }
             ) { padding ->
                 val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
                 val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
@@ -572,13 +683,17 @@ internal fun InitialSetupScreen(
             preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
             onApplied = { applied = true },
             onDismiss = {
+                reopenPreview = false
                 if (applied) { phase = AutoFillPhase.Working(R.string.setup_working); scope.launch { finish() } }
-                else phase = AutoFillPhase.Failed(R.string.setup_auto_fill_cancelled)
+                else phase = AutoFillPhase.Failed(importCancelled)
             },
+            requireReview = migrating,
+            semestersEnabled = !migrating || state.settings?.enableSemesterTimetables == true,
             initialDocument = fetched.document, previewTimed = viewModel::previewTimedSktjf, initialTimed = fetched.timed,
             previewSelections = viewModel::previewSelectionSktjf, initialSelections = fetched.selections,
             onInitialFailure = { message ->
-                if (!applied) phase = AutoFillPhase.Failed(if (message == 0) R.string.setup_auto_fill_cancelled else message)
+                reopenPreview = false
+                if (!applied) phase = AutoFillPhase.Failed(if (message == 0) importCancelled else message)
             }
         )
     }

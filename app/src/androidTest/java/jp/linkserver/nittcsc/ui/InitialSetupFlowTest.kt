@@ -20,6 +20,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -35,6 +37,19 @@ import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.AppDatabase
 import jp.linkserver.nittcsc.data.LessonStartNotificationChipMode
 import jp.linkserver.nittcsc.data.TaskEntity
+import jp.linkserver.nittcsc.data.CancelledLessonEntity
+import jp.linkserver.nittcsc.data.ChangedLessonEntity
+import jp.linkserver.nittcsc.data.ExamDayScheduleEntity
+import jp.linkserver.nittcsc.data.ExamLessonEntity
+import jp.linkserver.nittcsc.data.LessonNoteEntity
+import jp.linkserver.nittcsc.data.SyncRegisteredDeviceEntity
+import jp.linkserver.nittcsc.logic.TimetableTerm
+import jp.linkserver.nittcsc.data.LessonEntity
+import jp.linkserver.nittcsc.data.LessonMode
+import jp.linkserver.nittcsc.data.PlanEntity
+import jp.linkserver.nittcsc.data.NittcProfileEntity
+import jp.linkserver.nittcsc.data.UsageModeEntity
+import jp.linkserver.nittcsc.data.LessonNotificationExclusionEntity
 import jp.linkserver.nittcsc.data.SettingsEntity
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
@@ -70,7 +85,7 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
     @get:Rule val compose = createComposeRule()
 
     private class Fixture(val context: Context, val db: AppDatabase, val repository: SchedulerRepository,
-        val prefs: android.content.SharedPreferences)
+        val prefs: android.content.SharedPreferences, val restart: () -> Unit)
 
     private class SetupPermissions(private val grant: Boolean) : ActivityResultRegistry(), ActivityResultRegistryOwner {
         override val activityResultRegistry get() = this
@@ -109,6 +124,7 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         prepare: suspend (SchedulerRepository, AppDatabase) -> Unit = { _, _ -> },
         permissions: SetupPermissions? = null,
         restoration: StateRestorationTester? = null,
+        testMigration: Boolean = false,
         discover: suspend (Int, String) -> SktjfDiscoveryResult = { _, _ -> error("Unexpected distribution discovery") },
         fetch: suspend (String, String) -> SktjfFetchResult = { _, _ -> error("Unexpected distribution fetch") },
         test: (Fixture) -> Unit
@@ -127,12 +143,16 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         val store = ViewModelStore()
         lateinit var model: SchedulerViewModel
         compose.runOnIdle { model = SchedulerViewModel(repository); store.put("model", model) }
-        val content: @Composable () -> Unit = {
+        val generation = mutableIntStateOf(0)
+        val content: @Composable () -> Unit = { key(generation.intValue) {
             AppTheme(uiDesignMode = designMode, darkTheme = false, dynamicColor = false) {
                 val state by model.uiState.collectAsState()
-                if (state.initialized && state.settings?.initialSetupCompleted == false) {
+                val migration = remember { SchoolMigration(prefs) }
+                val setup = startupSchoolSetup(state, migration.pending)
+                if (setup == StartupSchoolSetup.NEW || (testMigration && setup == StartupSchoolSetup.MIGRATION)) {
                     val screen: @Composable () -> Unit = {
                         InitialSetupScreen(model, state, onFinished = {}, noticePreferences = prefs,
+                            migration = migration.takeIf { setup == StartupSchoolSetup.MIGRATION },
                             discoverSktjf = discover, fetchSktjf = fetch)
                     }
                     if (permissions == null) screen() else {
@@ -143,9 +163,9 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
                     }
                 } else if (state.initialized) Text("setup-finished")
             }
-        }
+        } }
         if (restoration == null) compose.setContent(content) else restoration.setContent(content)
-        try { test(Fixture(context, db, repository, prefs)) }
+        try { test(Fixture(context, db, repository, prefs) { compose.runOnIdle { generation.intValue++ } }) }
         finally { compose.runOnIdle { store.clear() }; db.close(); fileRoot.deleteRecursively(); context.deleteSharedPreferences(prefsName) }
     }
 
@@ -568,20 +588,7 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
                 if (++attempt == 1) SktjfDiscoveryResult.NetworkFailure
                 else SktjfDiscoveryResult.Found("$year.$term.0")
             },
-            fetch = { revision, classId ->
-                val year = revision.substringBefore('.').toInt()
-                val term = revision.split('.')[1]
-                val date = LocalDate.of(year, if (term == "S") 4 else 10, 8)
-                val source = SktjfReference("src", 1, null)
-                val document = SktjfDocument(year, term, date, date, classId, revision,
-                    listOf(SktjfSource("src", "test.pdf", "a".repeat(64), null)),
-                    listOf(SktjfPeriod(1, LocalTime.of(8, 40), LocalTime.of(10, 10))),
-                    listOf(SktjfSlot(1, 1, SktjfSlotState.PRESENT, false, listOf(source))),
-                    listOf(SktjfLesson("lesson-1", 1, 1, SktjfCycle.WEEKLY, "配信授業", listOf("先生"), emptyList(),
-                        SktjfConditions(emptySet(), emptySet()), SktjfLessonKind.NORMAL, null, listOf(source))),
-                    listOf(SktjfCalendarDay(date, SktjfDayType.A, null, null, null, listOf(source))))
-                SktjfFetchResult.Success(SktjfManifest(year, term, revision, Instant.EPOCH, emptyList()), document)
-            },
+            fetch = ::sampleDistribution,
             afterStarting = { context ->
                 waitForText(context.getString(R.string.sktjf_network_error))
                 compose.onNodeWithText(context.getString(R.string.setup_retry)).performClick()
@@ -611,6 +618,228 @@ class InitialSetupFlowTest(private val designMode: UiDesignMode) {
         assertTrue(saved.initialSetupCompleted && saved.addTasksToCalendar)
         assertFalse(saved.syncLessonsToCalendar)
         afterFinishing(fixture)
+    }
+
+    private fun sampleDistribution(revision: String, classId: String): SktjfFetchResult.Success {
+        val year = revision.substringBefore('.').toInt()
+        val term = revision.split('.')[1]
+        val date = LocalDate.of(year, if (term == "S") 4 else 10, 8)
+        val source = SktjfReference("src", 1, null)
+        val document = SktjfDocument(year, term, date, date, classId, revision,
+            listOf(SktjfSource("src", "test.pdf", "a".repeat(64), null)),
+            listOf(SktjfPeriod(1, LocalTime.of(8, 40), LocalTime.of(10, 10))),
+            listOf(SktjfSlot(1, 1, SktjfSlotState.PRESENT, false, listOf(source))),
+            listOf(SktjfLesson("lesson-1", 1, 1, SktjfCycle.WEEKLY, "配信授業", listOf("先生"), emptyList(),
+                SktjfConditions(emptySet(), emptySet()), SktjfLessonKind.NORMAL, null, listOf(source))),
+            listOf(SktjfCalendarDay(date, SktjfDayType.A, null, null, null, listOf(source))))
+        return SktjfFetchResult.Success(SktjfManifest(year, term, revision, Instant.EPOCH, emptyList()), document)
+    }
+
+    private val legacyBytes = "旧版の添付".toByteArray()
+    private val legacyUrl = "https://example.edu/work?a=%2B#submit"
+
+    private suspend fun prepareMigration(repository: SchedulerRepository, db: AppDatabase) {
+        val dao = db.schedulerDao()
+        val settings = dao.getSettings()!!.copy(initialSetupCompleted = true, enableSemesterTimetables = false,
+            showCurrentTimeMarker = false, showWeekdayOnDates = false, lessonStartNotificationEnabled = true,
+            lessonStartNotificationMinutesBefore = 23, syncLessonsToCalendar = true, addTasksToCalendar = true,
+            breakBetweenPeriodsMin = 17)
+        dao.upsertSettings(settings)
+        dao.upsertUsageMode(UsageModeEntity(migratedFromLegacy = true))
+        val year = currentSchoolTerm(settings).academicYear
+        dao.upsertNittcProfiles(listOf(NittcProfileEntity(year, "UNDERGRADUATE", 1, "1-3", true, false, "[ \"extra\" ]")))
+        suspend fun seedLesson(academicYear: Int, term: TimetableTerm, subject: String): LessonEntity {
+            val slot = dao.getLesson(academicYear, term, 1, 0)
+            dao.upsertLesson(LessonEntity(id = slot?.id ?: 0, academicYear = academicYear, timetableTerm = term,
+                dayOfWeek = 1, slotIndex = 0, mode = LessonMode.WEEKLY, weeklySubject = subject,
+                weeklyTeacher = "", aSubject = "", aTeacher = "", bSubject = "", bTeacher = ""))
+            return requireNotNull(dao.getLesson(academicYear, term, 1, 0))
+        }
+        val lesson = seedLesson(year, TimetableTerm.FIRST, "旧時間割")
+        seedLesson(year - 1, TimetableTerm.FIRST, "昨年度")
+        seedLesson(year, TimetableTerm.SECOND, "後期")
+        val existingDate = LocalDate.now()
+        dao.upsertCancelledLesson(CancelledLessonEntity(existingDate, 1))
+        dao.upsertChangedLesson(ChangedLessonEntity(existingDate, 2, "授業変更", "担当"))
+        dao.upsertLessonNote(LessonNoteEntity(existingDate, 0, "授業メモ"))
+        dao.upsertExamDaySchedule(ExamDayScheduleEntity(existingDate, examName = "定期試験"))
+        dao.upsertExamLessons(listOf(ExamLessonEntity(existingDate, 0, 9, 10, 10, 0, subject = "試験科目")))
+        dao.upsertSyncRegisteredDevice(SyncRegisteredDeviceEntity("migration-fixture", userNickname = "テスト端末"))
+        dao.upsertLessonNotificationExclusion(LessonNotificationExclusionEntity(subject = "旧時間割"))
+        val session = UUID.randomUUID().toString()
+        val store = requireNotNull(repository.attachmentStore)
+        try {
+            val ref = store.ingest(legacyBytes.inputStream(), session, "提出.txt", "text/plain", legacyBytes.size.toLong())
+            val date = LocalDate.now()
+            repository.upsertTask(TaskEntity(title = "課題", subject = "旧時間割", lessonId = lesson.id,
+                createdDate = date, dueDate = date, submissionUrl = legacyUrl, attachments = listOf(ref)))
+            repository.upsertPlan(PlanEntity(title = "予定", subject = "旧時間割", lessonId = lesson.id,
+                createdDate = date, dueDate = date, submissionUrl = legacyUrl, attachments = listOf(ref)))
+        } finally { store.discard(session) }
+    }
+
+    private fun migrationData(fixture: Fixture) = runBlocking {
+        val dao = fixture.db.schedulerDao()
+        val task = dao.getTasksOnce().single()
+        assertEquals(dao.getLessonsOnce().single { it.weeklySubject == "旧時間割" }.id, task.lessonId)
+        assertEquals(legacyUrl, task.submissionUrl)
+        val ref = task.attachments.single()
+        assertArrayEquals(legacyBytes, requireNotNull(fixture.repository.attachmentStore).file(ref).readBytes())
+        listOf(dao.getSettings(), dao.getLessonsOnce(), dao.getDayTypesOnce(), dao.getTasksOnce(), dao.getPlansOnce(),
+            dao.getLessonNotificationExclusionsOnce(), dao.getNittcProfilesOnce(), dao.getCancelledLessonsOnce(),
+            dao.getChangedLessonsOnce(), dao.getLessonNotesOnce(), dao.getExamDaySchedulesOnce(), dao.getExamLessonsOnce(),
+            dao.getSyncProfile(), dao.getSyncRegisteredDevices())
+    }
+
+    @Test fun migrationSchoolChoiceAndGenericCompletionPreserveExistingData() {
+        val restoration = StateRestorationTester(compose)
+        withFixture(prepare = ::prepareMigration, testMigration = true, restoration = restoration) { fixture ->
+            val c = fixture.context
+            val before = migrationData(fixture)
+            waitForText(c.getString(R.string.migration_title))
+            compose.onNodeWithText(c.getString(R.string.setup_restore)).assertDoesNotExist()
+            compose.onNodeWithText(c.getString(R.string.setup_school_nittc)).performClick()
+            waitForText(c.getString(R.string.setup_affiliation_title))
+            compose.onNodeWithText(c.getString(R.string.setup_progress, 2, 3)).assertExists()
+            restoration.emulateSavedInstanceStateRestore()
+            advance(c, R.string.migration_ready)
+            compose.onNodeWithText(c.getString(R.string.setup_progress, 3, 3)).assertExists()
+            compose.onNodeWithText(c.getString(R.string.setup_back)).performClick()
+            waitForText(c.getString(R.string.setup_affiliation_title))
+            Espresso.pressBack()
+            waitForText(c.getString(R.string.setup_school_title))
+            compose.onNodeWithText(c.getString(R.string.setup_school_other)).performClick()
+            waitForText(c.getString(R.string.migration_other_ready))
+            compose.onNodeWithText(c.getString(R.string.setup_progress, 2, 2)).assertExists()
+            compose.onNodeWithText(c.getString(R.string.setup_convenient_features)).assertDoesNotExist()
+            compose.onNodeWithText(c.getString(R.string.migration_start)).performClick()
+            waitForText("setup-finished")
+            fixture.restart()
+            waitForText("setup-finished")
+            assertEquals(UsageModeEntity(mode = "GENERIC", migratedFromLegacy = true), runBlocking { fixture.db.schedulerDao().getUsageMode() })
+            assertEquals(before, migrationData(fixture))
+        }
+    }
+
+    @Test fun interruptedMigrationResumesAfterAffiliationAndCanRetryOrKeepTimetable() {
+        var calls = 0
+        withFixture(prepare = ::prepareMigration, testMigration = true, discover = { _, term ->
+            assertEquals("S", term)
+            if (++calls == 1) SktjfDiscoveryResult.NetworkFailure else SktjfDiscoveryResult.NotPublished
+        }) { fixture ->
+            val c = fixture.context
+            val before = migrationData(fixture)
+            waitForText(c.getString(R.string.migration_title))
+            compose.onNodeWithText(c.getString(R.string.setup_school_nittc)).performClick()
+            waitForText(c.getString(R.string.setup_affiliation_title))
+            advance(c, R.string.migration_ready)
+            compose.onNodeWithText(c.getString(R.string.migration_import)).performClick()
+            waitForText(c.getString(R.string.sktjf_network_error))
+            assertTrue(SchoolMigration(fixture.prefs).pending)
+            assertEquals("NITTC", runBlocking { fixture.db.schedulerDao().getUsageMode() }?.mode)
+            compose.onNodeWithText(c.getString(R.string.setup_retry)).performClick()
+            waitForText(c.getString(R.string.sktjf_not_published))
+            fixture.restart()
+            waitForText(c.getString(R.string.migration_ready))
+            compose.onNodeWithText(c.getString(R.string.migration_keep)).performClick()
+            waitForText("setup-finished")
+            fixture.restart()
+            waitForText("setup-finished")
+            val year = currentSchoolTerm(runBlocking { fixture.db.schedulerDao().getSettings() }).academicYear
+            assertTrue(fixture.prefs.getBoolean(sktjfInitialImportDeclinedKey(year, "S", "1-3"), false))
+            assertFalse(SchoolMigration(fixture.prefs).pending)
+            assertEquals(2, calls)
+            assertEquals(before, migrationData(fixture))
+        }
+    }
+
+    @Test fun migrationReviewsExistingTimetableAndCancelKeepsAllRows() {
+        val restoration = StateRestorationTester(compose)
+        withFixture(prepare = ::prepareMigration, testMigration = true, restoration = restoration, discover = { year, term ->
+            SktjfDiscoveryResult.Found("$year.$term.0")
+        }, fetch = ::sampleDistribution
+        ) { fixture ->
+            val c = fixture.context
+            val before = migrationData(fixture)
+            val originalLessonId = runBlocking { requireNotNull(fixture.db.schedulerDao().getTasksOnce().single().lessonId) }
+            waitForText(c.getString(R.string.setup_school_nittc))
+            compose.onNodeWithText(c.getString(R.string.setup_school_nittc)).performClick()
+            waitForText(c.getString(R.string.setup_affiliation_title))
+            advance(c, R.string.migration_ready)
+            compose.onNodeWithText(c.getString(R.string.migration_import)).performClick()
+            waitForText(c.getString(R.string.sktjf_merge_title))
+            restoration.emulateSavedInstanceStateRestore()
+            waitForText(c.getString(R.string.sktjf_merge_title))
+            assertEquals(before, migrationData(fixture))
+            compose.onNodeWithText(c.getString(R.string.nittc_cancel)).performClick()
+            waitForText(c.getString(R.string.migration_import_cancelled))
+            assertEquals(before, migrationData(fixture))
+            compose.onNodeWithText(c.getString(R.string.setup_retry)).performClick()
+            waitForText(c.getString(R.string.sktjf_merge_title))
+            compose.onNodeWithText(c.getString(R.string.sktjf_merge_selected_apply)).performClick()
+            waitForText("setup-finished")
+            val dao = fixture.db.schedulerDao()
+            runBlocking {
+                assertEquals(before.first(), dao.getSettings())
+                assertEquals("旧時間割", dao.getLessonsOnce().single { it.id == originalLessonId }.weeklySubject)
+                assertEquals(originalLessonId, dao.getPlansOnce().single().lessonId)
+                assertEquals("1-3", dao.getSktjfSourceStates().single().classId)
+            }
+            migrationData(fixture)
+        }
+    }
+
+    @Test fun conflictingAffiliationSaveKeepsTheNewerProfileAndSetupOpen() =
+        withFixture(prepare = ::prepareMigration, testMigration = true) { fixture ->
+            val c = fixture.context
+            val dao = fixture.db.schedulerDao()
+            waitForText(c.getString(R.string.setup_school_nittc))
+            compose.onNodeWithText(c.getString(R.string.setup_school_nittc)).performClick()
+            waitForText(c.getString(R.string.setup_affiliation_title))
+            advance(c, R.string.migration_ready)
+            val newer = runBlocking {
+                dao.getNittcProfilesOnce().single().copy(classId = "1-4").also { dao.upsertNittcProfiles(listOf(it)) }
+            }
+            compose.onNodeWithText(c.getString(R.string.migration_keep)).performClick()
+            waitForText(c.getString(R.string.migration_changed))
+            assertEquals(newer, runBlocking { dao.getNittcProfilesOnce().single() })
+            assertNull(runBlocking { dao.getUsageMode()?.mode })
+            compose.onNodeWithText("setup-finished").assertDoesNotExist()
+            compose.onNodeWithText(c.getString(R.string.setup_back)).performClick()
+            waitForText(c.getString(R.string.setup_affiliation_title))
+            Espresso.pressBack()
+            waitForText(c.getString(R.string.setup_school_nittc))
+            compose.onNodeWithText(c.getString(R.string.setup_school_nittc)).performClick()
+            waitForText(c.getString(R.string.setup_affiliation_title))
+            advance(c, R.string.migration_ready)
+            compose.onNodeWithText(c.getString(R.string.migration_keep)).performClick()
+            waitForText("setup-finished")
+            assertEquals(newer, runBlocking { dao.getNittcProfilesOnce().single() })
+        }
+
+    @Test fun oldBackupWithoutModeOpensMigrationAndAppliedRevisionIsNotFetchedAgain() {
+        var downloads = 0
+        withFixture(prepare = { repository, db ->
+            val backup = JSONObject(repository.exportAllData()).apply { remove("nittcProfile"); put("version", 30) }
+            repository.importAllData(backup.toString(), requireSettings = true)
+            val dao = db.schedulerDao()
+            assertTrue(dao.getSettings()!!.initialSetupCompleted)
+            assertNull(dao.getUsageMode()?.mode)
+            val term = currentSchoolTerm(dao.getSettings())
+            dao.upsertNittcProfiles(listOf(NittcProfileEntity(term.academicYear, "UNDERGRADUATE", 1, "1-3", false, false)))
+            dao.upsertSktjfSourceStates(listOf(SktjfSourceStateEntity(term.academicYear, term.sktjfCode,
+                "1-3", "${term.academicYear}.${term.sktjfCode}.0", "{}", requiresRelinking = false)))
+        }, testMigration = true, discover = { year, term -> SktjfDiscoveryResult.Found("$year.$term.0") },
+            fetch = { revision, id -> downloads++; sampleDistribution(revision, id) }) { fixture ->
+            val c = fixture.context
+            waitForText(c.getString(R.string.migration_title))
+            compose.onNodeWithText(c.getString(R.string.setup_school_nittc)).performClick()
+            waitForText(c.getString(R.string.setup_affiliation_title))
+            advance(c, R.string.migration_ready)
+            compose.onNodeWithText(c.getString(R.string.migration_import)).performClick()
+            waitForText("setup-finished")
+            assertEquals(0, downloads)
+        }
     }
 
     @Test fun existingAndRestoredDisplayPreferencesArePreserved() = withFixture(prepare = { repository, db ->

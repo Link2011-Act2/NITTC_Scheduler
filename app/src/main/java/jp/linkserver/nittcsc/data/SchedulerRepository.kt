@@ -141,6 +141,24 @@ class SchedulerRepository(
         applyNittcAffiliationChange(NittcAffiliationPlanner.configuration(readNittcAffiliationState(), expectedMode, expectedProfiles, mode, profiles))
     }
 
+    /** 移行時は利用モードと選んだ年度の所属だけを変更し、同じ選択の再試行は書き込まない。 */
+    internal suspend fun saveSchoolMigration(expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
+        mode: SchedulerUsageMode, profile: NittcProfileEntity?): Boolean = db.withTransaction {
+        if (dao.getSettings()?.let { it.initialSetupCompleted && it.pendingLegacyTimetableYear == null } != true)
+            return@withTransaction false
+        require((mode == SchedulerUsageMode.NITTC) == (profile != null))
+        val current = readNittcAffiliationState()
+        val change = NittcAffiliationPlanner.configuration(current, expectedMode,
+            profile?.let { mapOf(it.academicYear to expectedProfile) }.orEmpty(), mode, listOfNotNull(profile))
+            ?: return@withTransaction false
+        val changedProfile = profile != expectedProfile && profile != null
+        applyNittcAffiliationChange(change.copy(
+            mode = change.mode.takeUnless { it == current.mode },
+            profiles = if (changedProfile) change.profiles else emptyList(),
+            deletedTransitionYears = if (changedProfile) change.deletedTransitionYears else emptySet()
+        ))
+    }
+
     internal suspend fun recordNittcYearOutcome(year: Int, expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
         expectedTransition: NittcYearTransitionEntity?, outcome: NittcYearOutcome): Boolean = db.withTransaction {
         applyNittcAffiliationChange(NittcAffiliationPlanner.record(readNittcAffiliationState(), year, expectedMode, expectedProfile,

@@ -84,6 +84,7 @@ internal fun SktjfImportDialog(
     onApplied: () -> Unit, onDismiss: () -> Unit,
     initialPreview: SktjfApplyPreview? = null,
     automaticUpdate: Boolean = false,
+    requireReview: Boolean = false,
     initialDocument: SktjfDocument? = null,
     previewTimed: suspend (SktjfV2Candidate) -> SktjfV2ApplyPreview? = { null },
     initialTimed: SktjfV2Candidate? = null,
@@ -124,15 +125,15 @@ internal fun SktjfImportDialog(
     var electiveGroupIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var removedElectiveGroups by remember { mutableStateOf<List<jp.linkserver.nittcsc.data.SktjfSelectionGroupEntity>>(emptyList()) }
     val lessonChoices = remember { mutableStateMapOf<String, SktjfConflictChoice>().apply {
-        initialPreview?.let { putAll(initialSktjfLessonChoices(it, automaticUpdate)) }
+        initialPreview?.let { putAll(initialSktjfLessonChoices(it, automaticUpdate || requireReview)) }
     } }
     val calendarChoices = remember { mutableStateMapOf<LocalDate, SktjfConflictChoice>() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     suspend fun acceptPreview(value: SktjfApplyPreview) {
-        lessonChoices.clear(); lessonChoices.putAll(initialSktjfLessonChoices(value, automaticUpdate)); calendarChoices.clear()
-        if (value.hasExistingLessons()) {
+        lessonChoices.clear(); lessonChoices.putAll(initialSktjfLessonChoices(value, automaticUpdate || requireReview)); calendarChoices.clear()
+        if (requireReview || value.hasExistingLessons()) {
             prepared = value
             return
         }

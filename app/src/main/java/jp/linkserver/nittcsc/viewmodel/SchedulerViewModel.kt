@@ -1147,6 +1147,11 @@ class SchedulerViewModel(
 
     suspend fun completeInitialSetup(draft: InitialSetupDraft) = repository.completeInitialSetup(draft)
 
+    internal suspend fun saveSchoolMigration(expectedMode: UsageModeEntity?, expectedProfile: NittcProfileEntity?,
+        mode: SchedulerUsageMode, profile: NittcProfileEntity?) = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        repository.saveSchoolMigration(expectedMode, expectedProfile, mode, profile)
+    }
+
     internal suspend fun saveInitialNittcSetup(profile: NittcProfileEntity): Boolean =
         kotlinx.coroutines.withContext(Dispatchers.IO) { repository.saveInitialNittcSetup(profile) }
 

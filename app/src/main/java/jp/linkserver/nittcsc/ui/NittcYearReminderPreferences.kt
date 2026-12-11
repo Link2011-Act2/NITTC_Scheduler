@@ -85,8 +85,8 @@ internal fun sktjfInitialImportDeclinedKey(year: Int, term: String, classId: Str
 /** 一度でも自動入力を断った端末では、未適用の配信を確認なしに適用しない。 */
 internal const val SKTJF_SILENT_INITIAL_APPLY_DISABLED = "initial-silent-apply-disabled"
 
-internal fun recordSktjfInitialImportDeclined(prefs: SharedPreferences, year: Int, term: String, classId: String) {
-    prefs.edit().putBoolean(sktjfInitialImportDeclinedKey(year, term, classId), true)
+internal fun recordSktjfInitialImportDeclined(prefs: SharedPreferences, year: Int, term: String, classId: String): Boolean {
+    return prefs.edit().putBoolean(sktjfInitialImportDeclinedKey(year, term, classId), true)
         .putBoolean(SKTJF_SILENT_INITIAL_APPLY_DISABLED, true).commit()
 }
 

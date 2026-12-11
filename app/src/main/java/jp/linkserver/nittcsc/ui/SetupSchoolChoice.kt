@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,13 +40,15 @@ import jp.linkserver.nittcsc.data.SchedulerUsageMode
 
 /** 初期設定の学校選択。カードを押すとそのまま次の手順へ進む。 */
 @Composable
-internal fun SetupSchoolChoices(enabled: Boolean, onSelect: (SchedulerUsageMode) -> Unit) {
+internal fun SetupSchoolChoices(enabled: Boolean, migration: Boolean = false, onSelect: (SchedulerUsageMode) -> Unit) {
     val colors = MaterialTheme.colorScheme
     EqualHeightColumn(spacing = 12.dp) {
         SetupSchoolCard(R.drawable.ic_symbol_raven, stringResource(R.string.setup_school_nittc),
-            colors.primaryContainer, colors.onPrimaryContainer, enabled) { onSelect(SchedulerUsageMode.NITTC) }
+            colors.primaryContainer, colors.onPrimaryContainer, enabled,
+            if (migration) stringResource(R.string.migration_nittc_features) else null) { onSelect(SchedulerUsageMode.NITTC) }
         SetupSchoolCard(R.drawable.ic_symbol_school, stringResource(R.string.setup_school_other),
-            colors.secondaryContainer, colors.onSecondaryContainer, enabled) { onSelect(SchedulerUsageMode.GENERIC) }
+            colors.secondaryContainer, colors.onSecondaryContainer, enabled,
+            if (migration) stringResource(R.string.migration_other_features) else null) { onSelect(SchedulerUsageMode.GENERIC) }
     }
 }
 
@@ -57,6 +60,7 @@ private fun SetupSchoolCard(
     containerColor: Color,
     contentColor: Color,
     enabled: Boolean,
+    description: String?,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -83,8 +87,10 @@ private fun SetupSchoolCard(
             horizontalArrangement = Arrangement.spacedBy(20.dp)
         ) {
             Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(48.dp))
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                if (description != null) Text(description, style = MaterialTheme.typography.bodyMedium)
+            }
             Icon(painterResource(R.drawable.ic_symbol_arrow_forward), contentDescription = null,
                 modifier = Modifier.size(28.dp))
         }
