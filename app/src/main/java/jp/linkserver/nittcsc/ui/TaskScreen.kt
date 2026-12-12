@@ -38,8 +38,16 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.LastBaseline
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -79,6 +87,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ToggleFloatingActionButton
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -338,12 +351,11 @@ fun TaskScreen(
                         Text(stringResource(R.string.btn_add_task_from_natural_language))
                     }
                 }
-                AppFloatingActionButton(onClick = { onOpenTaskEditor(null) }) {
-                    Icon(
-                        Icons.Filled.Add,
-                        contentDescription = stringResource(if (isPlan) R.string.cd_add_plan else R.string.cd_add_task)
-                    )
-                }
+                TaskCreateFab(
+                    expressive = useExpressiveDesign,
+                    label = stringResource(if (isPlan) R.string.cd_add_plan else R.string.cd_add_task),
+                    onCreate = { onOpenTaskEditor(null) }
+                )
             }
         }
     }
@@ -550,13 +562,35 @@ private fun ExpressiveTaskDeadlineHero(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun SubmissionAction(rawUrl: String?) {
+internal fun TaskCreateFab(expressive: Boolean, label: String, onCreate: () -> Unit) {
+    if (expressive) {
+        // Insets that FloatingActionButtonMenu applied to the closed button.
+        Box(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
+            ToggleFloatingActionButton(
+                checked = false,
+                onCheckedChange = { onCreate() },
+                modifier = Modifier.clearAndSetSemantics {
+                    role = Role.Button
+                    contentDescription = label
+                    onClick { onCreate(); true }
+                }
+            ) { Icon(Icons.Filled.Add, contentDescription = null) }
+        }
+    } else {
+        AppFloatingActionButton(onClick = onCreate) { Icon(Icons.Filled.Add, contentDescription = label) }
+    }
+}
+
+private val TaskActionRailWidth = 56.dp
+
+@Composable
+private fun SubmissionAction(rawUrl: String?, atCardBottom: Boolean = false) {
     val url = remember(rawUrl) { validSubmissionUrl(rawUrl) } ?: return
     val context = LocalContext.current
     Column(
         modifier = Modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clickable(role = Role.Button) {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url).normalizeScheme())
                     .addCategory(Intent.CATEGORY_BROWSABLE)
@@ -567,7 +601,21 @@ private fun SubmissionAction(rawUrl: String?) {
                 } catch (_: SecurityException) {
                     Toast.makeText(context, R.string.submission_url_open_error, Toast.LENGTH_SHORT).show()
                 }
-            },
+            }
+            .then(if (atCardBottom) Modifier.layout { measurable, constraints ->
+                val content = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                // The visible icon and label are centred in the 56dp rail. Mirror their side inset below.
+                val sideInset = (TaskActionRailWidth.roundToPx() - content.width) / 2
+                val baseline = content[LastBaseline]
+                val descent = if (baseline == AlignmentLine.Unspecified) 0 else content.height - baseline
+                // The label's line box includes space below the glyphs.
+                val inset = (sideInset - descent / 2).coerceAtLeast(0)
+                val width = constraints.constrainWidth(maxOf(48.dp.roundToPx(), content.width))
+                val height = constraints.constrainHeight(maxOf(48.dp.roundToPx(), content.height + inset))
+                layout(width, height) {
+                    content.placeRelative((width - content.width) / 2, (height - inset - content.height).coerceAtLeast(0))
+                }
+            } else Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -588,7 +636,7 @@ private fun TaskSubHeader(text: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TaskCard(
+internal fun TaskCard(
     task: TaskEntity,
     showWeekdayOnDates: Boolean,
     onEdit: (TaskEntity) -> Unit,
@@ -714,7 +762,8 @@ private fun TaskCard(
                     Icon(Icons.Filled.Delete, stringResource(R.string.btn_delete), tint = MaterialTheme.colorScheme.error)
                 }
                 IconButton(onClick = { dragOffsetPx = 0f; onDuplicate(task) }) {
-                    Icon(Icons.Filled.ContentCopy, stringResource(R.string.task_duplicate))
+                    Icon(painterResource(R.drawable.ic_symbol_content_copy), stringResource(R.string.task_duplicate),
+                        tint = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -744,12 +793,13 @@ private fun TaskCard(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = backgroundColor)
         ) {
+            val hasSubmission = remember(task.submissionUrl) { validSubmissionUrl(task.submissionUrl) != null }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().then(if (hasSubmission) Modifier.height(IntrinsicSize.Min) else Modifier),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
-                    modifier = Modifier.width(56.dp),
+                    modifier = Modifier.width(TaskActionRailWidth).then(if (hasSubmission) Modifier.fillMaxHeight() else Modifier),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -773,12 +823,12 @@ private fun TaskCard(
                     val markLabel = stringResource(if (showMarkIncomplete) R.string.btn_mark_incomplete else R.string.btn_mark_complete)
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
+                            .then(if (hasSubmission) Modifier.weight(1f).wrapContentHeight().size(48.dp) else Modifier.size(28.dp))
                             .semantics { contentDescription = markLabel }
                             .clickable(enabled = !pendingComplete, role = Role.Checkbox, onClick = toggleComplete),
                         contentAlignment = Alignment.Center
                     ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
+                        Canvas(modifier = Modifier.size(28.dp)) {
                             val stroke = 2.5.dp.toPx()
                             if (isCompleted || pendingComplete) {
                                 drawCircle(color = completionFillColor)
@@ -801,7 +851,7 @@ private fun TaskCard(
                             )
                         }
                     }
-                    SubmissionAction(task.submissionUrl)
+                    if (hasSubmission) SubmissionAction(task.submissionUrl, atCardBottom = true)
                 }
 
                 HorizontalDivider(

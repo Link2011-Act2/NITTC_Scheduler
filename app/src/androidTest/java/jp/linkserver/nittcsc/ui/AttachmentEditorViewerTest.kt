@@ -176,7 +176,7 @@ class AttachmentEditorViewerTest {
             compose.onNodeWithText(pdf.name).performClick()
             compose.onNodeWithContentDescription(context.getString(R.string.attach_search)).performClick()
             compose.onNodeWithText(context.getString(R.string.attach_search)).performTextInput("数学")
-            compose.waitUntil(12000) { compose.onAllNodesWithText("1 / 2 件").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(12000) { compose.onAllNodesWithText(context.getString(R.string.attach_matches, 1, 2)).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription(context.getString(R.string.attach_next)).performClick()
             compose.waitUntil(8000) { compose.onAllNodesWithText("12 / 12").fetchSemanticsNodes().isNotEmpty() }
             val thumb = compose.onNodeWithContentDescription(context.getString(R.string.attach_page_scroll))

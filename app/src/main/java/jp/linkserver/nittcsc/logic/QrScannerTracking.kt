@@ -56,5 +56,11 @@ internal data class QrScannerVisualState(
     val received: Int,
     val total: Int
 ) {
-    val progress: Float get() = if (total > 0) (received.toFloat() / total).coerceIn(0f, 1f) else 0f
+    val percent: Int get() = when {
+        phase == QrScannerPhase.Completed -> 100
+        total <= 0 -> 0
+        else -> (received.toLong() * 100 / total).coerceIn(0, 99).toInt()
+    }
+
+    val progress: Float get() = percent / 100f
 }

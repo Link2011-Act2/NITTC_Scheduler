@@ -79,8 +79,10 @@ internal fun QrScannerChrome(
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize().background(colors.surface)) {
         if (hasPermission && !cameraError) camera()
-        if ((hasPermission && !cameraError) || visual.phase == QrScannerPhase.Completed || visual.phase == QrScannerPhase.Failed || visual.received > 0)
-            QrScannerVisuals(visual, preview, active)
+        if ((hasPermission && !cameraError) || visual.phase == QrScannerPhase.Completed || visual.phase == QrScannerPhase.Failed || visual.received > 0) {
+            // A new scan must not inherit the preceding scan's animated percentage or checkmark.
+            key(fragmentSession) { QrScannerVisuals(visual, preview, active) }
+        }
         Row(Modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(colors.surface.copy(alpha = 0.78f), colors.surface.copy(alpha = 0f))))
             .windowInsetsPadding(WindowInsets.statusBars).padding(start = 8.dp, end = 16.dp, bottom = 16.dp),
@@ -97,9 +99,9 @@ internal fun QrScannerChrome(
                     if (largeFrame != null && visual.total > 0) {
                         Column(Modifier.weight(1f).padding(start = 8.dp)) {
                             androidx.compose.material3.LinearProgressIndicator(
-                                progress = { visual.received.toFloat() / visual.total }, modifier = Modifier.fillMaxWidth())
+                                progress = { visual.progress }, modifier = Modifier.fillMaxWidth())
                             Text(stringResource(R.string.qrf_received, visual.received, visual.total,
-                                100 * visual.received / visual.total), style = MaterialTheme.typography.labelSmall)
+                                visual.percent), style = MaterialTheme.typography.labelSmall, color = colors.onSurface)
                         }
                     } else if (visual.total > 0) {
                         key(fragmentSession) {
@@ -126,11 +128,13 @@ internal fun QrScannerChrome(
                     .padding(start = 24.dp, end = 96.dp, bottom = 38.dp)
                     .background(colors.surface.copy(alpha = 0.75f), MaterialTheme.shapes.large).padding(12.dp))
         }
-        if (largeFrame != null && largeFrame >= 0 && visual.received < visual.total) {
+        if (largeFrame != null && largeFrame >= 0 && visual.phase == QrScannerPhase.Receiving) {
             Surface(modifier = Modifier.align(Alignment.BottomStart).windowInsetsPadding(WindowInsets.navigationBars).padding(start = 16.dp, end = 96.dp, bottom = 12.dp),
                 shape = MaterialTheme.shapes.large) {
                 Column(Modifier.padding(8.dp)) {
-                    Text(stringResource(R.string.qrf_missing, largeFrame + 1, firstMissing + 1))
+                    if (visual.received < visual.total) {
+                        Text(stringResource(R.string.qrf_missing, largeFrame + 1, firstMissing + 1))
+                    }
                     androidx.compose.material3.TextButton(onClick = onCancelLarge) { Text(stringResource(R.string.btn_cancel)) }
                 }
             }

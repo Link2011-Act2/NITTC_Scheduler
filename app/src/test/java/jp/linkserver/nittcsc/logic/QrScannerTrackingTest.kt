@@ -65,6 +65,21 @@ class QrScannerTrackingTest {
         assertNull(tracker.detect(corners(100f, 100f).apply { this[0] = Float.NaN }, 0))
     }
 
+    @Test fun onlyVerifiedTransfersReachOneHundredPercent() {
+        for (total in listOf(1, 128, 2187, 34953)) {
+            val receiving = QrScannerVisualState(QrScannerPhase.Receiving, null, total - 1, total)
+            assertEquals((total - 1) * 100 / total, receiving.percent)
+            assertTrue(receiving.progress < 1f)
+            val verifying = receiving.copy(received = total)
+            assertEquals(99, verifying.percent)
+            assertEquals(0.99f, verifying.copy(phase = QrScannerPhase.Failed).progress, 0f)
+            val completed = verifying.copy(phase = QrScannerPhase.Completed)
+            assertEquals(100, completed.percent)
+            assertEquals(1f, completed.progress, 0f)
+        }
+        assertEquals(0, QrScannerVisualState(QrScannerPhase.Idle, null, 0, 0).percent)
+    }
+
     @Test fun repeatedClockwiseTurnsKeepFollowingTheShortDirection() {
         val tracker = QrScannerTracker()
         var previous = tracker.detect(corners(100f, 100f), 0)!!

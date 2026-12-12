@@ -1,4 +1,4 @@
-Google Material Symbols (Person Raised Hand and Assignment)
+Google Material Symbols (including Person Raised Hand, Assignment and Content Copy)
 Source: https://github.com/google/material-design-icons
 SVGs adapted to Android VectorDrawable resources.
 

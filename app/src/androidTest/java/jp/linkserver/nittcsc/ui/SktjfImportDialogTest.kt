@@ -39,6 +39,7 @@ class SktjfImportDialogTest {
     }
 
     @get:Rule val compose = createComposeRule()
+    private fun text(id: Int, vararg args: Any) = ApplicationProvider.getApplicationContext<Context>().getString(id, *args)
     private fun existingRow() = LessonEntity(id = 1, academicYear = 2026, timetableTerm = TimetableTerm.FIRST,
         dayOfWeek = 1, slotIndex = 0, mode = LessonMode.WEEKLY, weeklySubject = "物理", weeklyTeacher = "",
         aSubject = "", aTeacher = "", bSubject = "", bTeacher = "")
@@ -102,7 +103,7 @@ class SktjfImportDialogTest {
         compose.onNodeWithText("卒研").performTextClearance()
         compose.onNodeWithText("授業名").performTextInput("別科目")
         compose.onNodeWithText("保存").performClick()
-        compose.onNodeWithText("関連する課題と予定の科目名も変更しますか？").assertExists()
+        compose.onNodeWithText(text(R.string.lesson_rename_related_message)).assertExists()
         compose.onNodeWithText("授業のみ変更").performClick()
         compose.waitForIdle()
         assertEquals("別科目", saved?.subject)
@@ -144,7 +145,7 @@ class SktjfImportDialogTest {
         compose.runOnIdle { result = SktjfFetchResult.InvalidData }
         compose.onNodeWithText("配信を確認").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("配信を読み込めませんでした").assertExists()
+        compose.onNodeWithText(text(R.string.sktjf_invalid_data)).assertExists()
         assertEquals(0, previewCount)
         assertEquals(0, applyCount)
     }
@@ -393,7 +394,7 @@ class SktjfImportDialogTest {
                 { SktjfPreviewResult.Blocked }, { _, selected, _ -> choices = selected; SktjfApplyResult.Applied }, {}, {},
                 initialPreview = prepared, automaticUpdate = true)
         } }
-        compose.onNodeWithText("新しい内容をまとめて選ぶ").performClick()
+        compose.onNodeWithText(text(R.string.sktjf_apply_all)).performClick()
         compose.onNodeWithTag("sktjf-merge-1-1").performClick()
         compose.onNodeWithText("現在の内容を残す").performClick()
         compose.onNodeWithText("閉じる").performClick()
@@ -448,7 +449,7 @@ class SktjfImportDialogTest {
         } }
         compose.onNodeWithText("A A授業\nB 手動B").assertExists()
         compose.onNodeWithTag("sktjf-merge-1-1").performClick()
-        compose.onNodeWithText("新しい内容を適用").performClick()
+        compose.onNodeWithText(text(R.string.sktjf_apply_incoming)).performClick()
         compose.onNodeWithText("閉じる").performClick()
         compose.onNodeWithText("毎週授業").assertExists()
         compose.onNodeWithText("A A授業\nB 手動B").assertDoesNotExist()
@@ -474,7 +475,7 @@ class SktjfImportDialogTest {
         } }
         compose.onNodeWithText("選択した内容を適用").assertIsEnabled()
         compose.onNodeWithText("現在を維持").assertExists()
-        compose.onNodeWithText("新しい内容をまとめて選ぶ").performClick()
+        compose.onNodeWithText(text(R.string.sktjf_apply_all)).performClick()
         compose.onNodeWithText("配信を採用").assertExists()
         compose.onNodeWithText("数学").assertExists()
         compose.onNodeWithText("選択した内容を適用").performClick()
@@ -552,7 +553,7 @@ class SktjfImportDialogTest {
         compose.onAllNodesWithText("を選択中", substring = true).assertCountEquals(0)
         compose.onAllNodesWithText("対象:", substring = true).assertCountEquals(0)
         compose.onAllNodesWithText("ファイルを選択").assertCountEquals(0)
-        compose.onAllNodesWithText("「学校と所属」でこの年度の所属を設定してください").assertCountEquals(0)
+        compose.onAllNodesWithText(text(R.string.sktjf_profile_required)).assertCountEquals(0)
     }
 
     @Test fun missingAffiliationShowsPlainHeadingAndGuidance() {
@@ -567,10 +568,10 @@ class SktjfImportDialogTest {
         // 現在が2026年度後期なので、次学期の2027年度前期が推奨。2027年度の所属は未設定。
         compose.onNodeWithContentDescription("2027年度 前期").assertIsSelected()
         compose.onNodeWithText("取り込む学期").assertExists()
-        compose.onNodeWithText("「学校と所属」でこの年度の所属を設定してください").assertExists()
+        compose.onNodeWithText(text(R.string.sktjf_profile_required)).assertExists()
         compose.onNodeWithContentDescription("2026年度 後期").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("1-4の学期を選択").assertExists()
-        compose.onAllNodesWithText("「学校と所属」でこの年度の所属を設定してください").assertCountEquals(0)
+        compose.onAllNodesWithText(text(R.string.sktjf_profile_required)).assertCountEquals(0)
     }
 }

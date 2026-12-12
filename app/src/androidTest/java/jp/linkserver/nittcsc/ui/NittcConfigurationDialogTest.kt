@@ -67,8 +67,8 @@ class NittcConfigurationDialogTest {
         click("鶴岡高専")
         compose.onNodeWithText("保存").assertIsNotEnabled()
         // 現在の所属は年度を選ばずに設定する。
-        compose.onNodeWithText("学年度").assertDoesNotExist()
-        compose.onNodeWithText("現在の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_academic_year)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.nittc_current_affiliation)).assertExists()
         pickClass("2")
         click("保存")
         val result = requireNotNull(saved())
@@ -91,7 +91,7 @@ class NittcConfigurationDialogTest {
     @Test fun pastClassesCanBeEditedAndAddedWithoutTouchingCurrent() {
         // 4月1日を過ぎ、旧年度の所属が自動的に過去のクラスへ移った状態。
         val saved = show(nittc, listOf(first), LocalDate.of(2027, 4, 1))
-        compose.onNodeWithText("2027年度の所属が未設定です").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_year_missing, 2027)).assertExists()
         click("過去のクラス")
         compose.onNodeWithText("2026年度").assertExists()
         compose.onNodeWithText("1-3").assertExists()
@@ -129,8 +129,8 @@ class NittcConfigurationDialogTest {
         compose.onNodeWithText(context.getString(R.string.nittc_next_year_unavailable)).assertDoesNotExist()
         click("来年度")
         compose.onNodeWithText(context.getString(R.string.nittc_next_year_unavailable)).assertExists()
-        compose.onNodeWithText("来年度の所属").assertDoesNotExist()
-        compose.onNodeWithText("現在の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_next_year_affiliation)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.nittc_current_affiliation)).assertExists()
         click("キャンセル")
         assertNull(saved())
     }
@@ -139,7 +139,7 @@ class NittcConfigurationDialogTest {
         // 来年度の所属を設定済みなら、1月1日より前でも通常どおり開ける。
         show(nittc, listOf(first, NittcProfileEntity(2027, "UNDERGRADUATE", 2, "2M", false, false)), LocalDate.of(2026, 12, 31))
         click("来年度")
-        compose.onNodeWithText("来年度の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_next_year_affiliation)).assertExists()
         compose.onNodeWithText(context.getString(R.string.nittc_next_year_unavailable)).assertDoesNotExist()
     }
 
@@ -150,10 +150,10 @@ class NittcConfigurationDialogTest {
         click("過去のクラス")
         compose.onNodeWithText("2025年度").assertExists()
         systemBack()
-        compose.onNodeWithText("現在の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_current_affiliation)).assertExists()
         click("過去のクラス")
         click("戻る")
-        compose.onNodeWithText("現在の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_current_affiliation)).assertExists()
         // 過去のクラスの追加・編集 ↔ 一覧
         click("過去のクラス")
         click("2025年度")
@@ -167,12 +167,12 @@ class NittcConfigurationDialogTest {
         click("戻る")
         // 来年度 ↔ メイン
         click("来年度")
-        compose.onNodeWithText("来年度の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_next_year_affiliation)).assertExists()
         systemBack()
-        compose.onNodeWithText("現在の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_current_affiliation)).assertExists()
         click("来年度")
         click("戻る")
-        compose.onNodeWithText("現在の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_current_affiliation)).assertExists()
         // タイトルとボタンも本文と一緒に戻る。
         compose.onNodeWithText("学校とクラス").assertExists()
         compose.onNodeWithText("保存").assertExists()
@@ -198,7 +198,7 @@ class NittcConfigurationDialogTest {
     @Test fun advanceReleaseOpensNextYearBeforeJanuary() {
         show(nittc, listOf(first), LocalDate.of(2026, 12, 31), announced = true)
         click("来年度")
-        compose.onNodeWithText("来年度の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_next_year_affiliation)).assertExists()
         compose.onNodeWithText("対象：2027年度").assertExists()
     }
 
@@ -207,7 +207,7 @@ class NittcConfigurationDialogTest {
         click("来年度")
         compose.onNodeWithText("対象：2027年度").assertExists()
         // 対象年度は表示するだけで選ばせない。
-        compose.onNodeWithText("学年度").assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.nittc_academic_year)).assertDoesNotExist()
         compose.onNodeWithText("完了").assertIsNotEnabled()
         pickClass("3")
         click("完了")
@@ -222,7 +222,7 @@ class NittcConfigurationDialogTest {
         click("来年度")
         pickClass("1")
         click("戻る")
-        compose.onNodeWithText("現在の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_current_affiliation)).assertExists()
         click("保存")
         assertEquals(emptyList<NittcProfileEntity>(), saved()?.profiles)
     }

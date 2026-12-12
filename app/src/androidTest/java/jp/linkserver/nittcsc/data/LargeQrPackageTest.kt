@@ -95,6 +95,49 @@ class LargeQrPackageTest {
         } finally { store.discard(session); directory.deleteRecursively() }
     }
 
+    @Test fun scannerFeedbackFollowsVerifiedNewFrames() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val directory = kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile()
+        val payload = QrSharePayload(2026, emptySet(), 10, 1)
+        try {
+            val source = File(directory, "source").apply { writeBytes(Random(41).nextBytes(961)) }
+            LargeQrFrames.Sender(source).use { sender ->
+                val parts = (0 until sender.total).map { LargeQrFrames.parse(sender.frame(it)) }
+                var pulses = 0
+                var rejectPackage = false
+                suspend fun accept(receiver: LargeQrFrames.Receiver, part: LargeQrFrames.Part) =
+                    jp.linkserver.nittcsc.ui.receiveLargeQrFrame(receiver, part,
+                        unpack = { assertEquals(sender.total, receiver.received); check(!rejectPackage); payload },
+                        onStored = {},
+                        onNewFrame = { assertEquals(android.os.Looper.getMainLooper(), android.os.Looper.myLooper()); pulses++ })
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    LargeQrFrames.Receiver(directory).use { r ->
+                        assertNull(accept(r, parts[2]))
+                        assertEquals(1, pulses)
+                        assertNull(accept(r, parts[2]))
+                        assertTrue(runCatching { accept(r, parts[2].copy(bytes = byteArrayOf(parts[2].bytes[0].inc()))) }.isFailure)
+                        assertTrue(runCatching { accept(r, parts[0].copy(header = parts[0].header.copy(id = "0".repeat(32)))) }.isFailure)
+                        assertEquals(1, pulses)
+                        assertNull(accept(r, parts[0]))
+                        assertEquals(payload, accept(r, parts[1]))
+                        assertEquals(3, pulses)
+                    }
+                    for (badPackage in listOf(false, true)) {
+                        rejectPackage = badPackage
+                        LargeQrFrames.Receiver(directory).use { r ->
+                            accept(r, parts[0]); accept(r, parts[1])
+                            val before = pulses
+                            val last = if (badPackage) parts[2] else parts[2].copy(bytes = byteArrayOf(parts[2].bytes[0].inc()))
+                            assertTrue(runCatching { accept(r, last) }.isFailure)
+                            assertEquals(before, pulses)
+                        }
+                    }
+                }
+            }
+            assertTrue(directory.listFiles().orEmpty().isEmpty())
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun readsMarkedGifOverLegacyFrameLimit() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val dir = File(app.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }

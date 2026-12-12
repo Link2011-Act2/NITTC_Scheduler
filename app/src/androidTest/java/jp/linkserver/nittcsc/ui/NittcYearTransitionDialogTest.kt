@@ -6,6 +6,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import android.view.KeyEvent
 import androidx.test.platform.app.InstrumentationRegistry
+import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.NittcProfileEntity
 import jp.linkserver.nittcsc.data.NittcYearOutcome
 import jp.linkserver.nittcsc.data.UsageModeEntity
@@ -16,6 +17,7 @@ import org.junit.Test
 
 class NittcYearTransitionDialogTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val previous = NittcProfileEntity(2026, "UNDERGRADUATE", 2, "2E", true, true)
     private val profiles = mutableStateOf(listOf(previous))
     private var recorded: NittcYearOutcome? = null
@@ -45,7 +47,7 @@ class NittcYearTransitionDialogTest {
     @Test fun firstYearMustSelectACourseBeforeSaving() {
         profiles.value = listOf(previous.copy(grade = 1, classId = "1-4"))
         show()
-        compose.onNodeWithText("2027年度の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_year_affiliation_title, 2027)).assertExists()
         compose.onNode(hasContentDescription("学年") and hasStateDescription("2年")).assertExists()
         compose.onNodeWithText("進級").assertDoesNotExist()
         compose.onNodeWithText("保存").assertIsNotEnabled()
@@ -109,7 +111,7 @@ class NittcYearTransitionDialogTest {
 
     @Test fun backDismissesWithoutRecordingOrSaving() {
         show()
-        compose.onNodeWithText("2027年度の所属").assertExists()
+        compose.onNodeWithText(context.getString(R.string.nittc_year_affiliation_title, 2027)).assertExists()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.waitForIdle()
         assertTrue(dismissed)

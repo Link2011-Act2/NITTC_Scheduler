@@ -214,7 +214,7 @@ internal fun QrScannerVisuals(state: QrScannerVisualState, preview: PreviewView?
                 canvas.drawPath(progressPath, stroke)
             }
         }
-        AnimatedVisibility(visible = !terminal && tracking, enter = fadeIn(), exit = fadeOut(),
+        AnimatedVisibility(visible = completed || (!terminal && tracking), enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.fillMaxWidth().offset {
                 IntOffset((x - screenWidth / 2f).roundToInt(),
                     (y + maxOf(w, h) / 2f + with(density) { 12.dp.toPx() }).coerceIn(0f, (screenHeight - with(density) { 150.dp.toPx() }).coerceAtLeast(0f)).roundToInt())
@@ -223,14 +223,14 @@ internal fun QrScannerVisuals(state: QrScannerVisualState, preview: PreviewView?
                 // 表示だけのラベルは、背後のカメラへのピンチ操作を遮らない。
                 Box(Modifier.background(labelBackground.copy(alpha = 0.9f), MaterialTheme.shapes.large)) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        AnimatedContent(targetState = (state.progress * 100).roundToInt(), transitionSpec = {
+                        AnimatedContent(targetState = state.percent, transitionSpec = {
                             (fadeIn(tween(120)) + slideInVertically(tween(120)) { it / 5 }) togetherWith fadeOut(tween(100))
                         }, label = "qrPercent") { percent -> Text(stringResource(R.string.qr_scan_percent, percent), style = MaterialTheme.typography.headlineMedium, color = primary) }
                         if (state.total > 0) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(stringResource(R.string.qr_part_number, state.received, state.total),
                                     style = MaterialTheme.typography.labelMedium, color = primary)
-                                AnimatedVisibility(visible = showReceivingHint, modifier = Modifier.weight(1f, fill = false),
+                                AnimatedVisibility(visible = showReceivingHint && !terminal, modifier = Modifier.weight(1f, fill = false),
                                     enter = fadeIn(tween(100)), exit = fadeOut(tween(100))) {
                                     Text(stringResource(R.string.qr_scan_keep_aimed), style = MaterialTheme.typography.labelMedium,
                                         color = primary, maxLines = 2)

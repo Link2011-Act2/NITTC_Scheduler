@@ -4,7 +4,6 @@ import jp.linkserver.nittcsc.data.AttachmentStore
 import jp.linkserver.nittcsc.data.AppDatabase
 import jp.linkserver.nittcsc.data.LargeQrPackage
 import jp.linkserver.nittcsc.logic.LargeQrFrames
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
@@ -80,8 +79,6 @@ internal fun QrShareScanner(state: SchedulerUiState, viewModel: SchedulerViewMod
     var collector by remember { mutableStateOf(QrShareCollector()) }
     var largeReceiver by remember { mutableStateOf<LargeQrFrames.Receiver?>(null) }
     var sessionId by remember { mutableStateOf(UUID.randomUUID().toString()) }
-    var offer by remember { mutableStateOf<LargeQrFrames.Header?>(null) }
-    var consent by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var fileJob by remember { mutableStateOf<Job?>(null) }
     var frameJob by remember { mutableStateOf<Job?>(null) }
     var lastLargeFrame by remember { mutableIntStateOf(-1) }
@@ -115,23 +112,31 @@ internal fun QrShareScanner(state: SchedulerUiState, viewModel: SchedulerViewMod
     }
     var hasCameraPermission by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { hasCameraPermission = it }
-    DisposableEffect(largeReceiver) {
+    fun releaseLargeReceiver() {
+        val receiver = largeReceiver ?: return
         val id = sessionId
-        val receiver = largeReceiver
+        val camera = frameJob
+        val file = fileJob
+        largeReceiver = null
+        // A cancelled unpack may still be leaving its IO block. Retire its lease afterwards.
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            camera?.join()
+            file?.join()
+            receiver.close()
+            val store = AttachmentStore(context)
+            store.discard(id)
+            store.collectGarbage(AppDatabase.getInstance(context))
+        }
+    }
+    DisposableEffect(Unit) {
         onDispose {
-            if (receiver != null) kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-                receiver.close()
-                val store = AttachmentStore(context)
-                store.discard(id)
-                store.collectGarbage(AppDatabase.getInstance(context))
-            }
+            frameJob?.cancel()
+            fileJob?.cancel()
+            releaseLargeReceiver()
         }
     }
     fun reset() {
-        consent?.complete(false)
-        consent = null
-        offer = null
-        largeReceiver = null
+        releaseLargeReceiver()
         lastLargeFrame = -1
         sessionId = UUID.randomUUID().toString()
         collector = QrShareCollector()
@@ -146,26 +151,17 @@ internal fun QrShareScanner(state: SchedulerUiState, viewModel: SchedulerViewMod
             if (text.startsWith(LargeQrFrames.PREFIX)) {
                 if (collector.received > 0) throw QrShareException(QrShareFailure.DIFFERENT_TRANSFER)
                 val part = LargeQrFrames.parse(text)
-                if (largeReceiver == null) {
-                    val decision = CompletableDeferred<Boolean>()
-                    consent = decision
-                    offer = part.header
-                    val approved = decision.await()
-                    offer = null
-                    consent = null
-                    if (!approved) return true
-                    largeReceiver = LargeQrFrames.Receiver(qrWorkDirectory(context))
-                }
-                val receiver = checkNotNull(largeReceiver)
+                val receiver = largeReceiver ?: LargeQrFrames.Receiver(qrWorkDirectory(context)).also { largeReceiver = it }
                 val id = sessionId
-                val data = withContext(Dispatchers.IO) {
-                    val ctx = currentCoroutineContext()
-                    receiver.add(part) { ctx.ensureActive() }?.let { LargeQrPackage.unpack(it, AttachmentStore(context), id) }
-                }
-                received = receiver.received
-                total = part.header.total
-                lastLargeFrame = part.index
-                firstMissing = receiver.firstMissing
+                val data = receiveLargeQrFrame(receiver, part,
+                    unpack = { LargeQrPackage.unpack(it, AttachmentStore(context), id) },
+                    onStored = {
+                        received = receiver.received
+                        total = part.header.total
+                        lastLargeFrame = part.index
+                        firstMissing = receiver.firstMissing
+                    },
+                    onNewFrame = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) })
                 if (data != null) pending = data
                 return pending != null
             }
@@ -184,10 +180,10 @@ internal fun QrShareScanner(state: SchedulerUiState, viewModel: SchedulerViewMod
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             error = qrFailureMessage(resources, e)
-            if ((e as? QrShareException)?.failure != QrShareFailure.DIFFERENT_TRANSFER) {
-                collector = QrShareCollector(); received = 0; total = 0
-                receivedFragmentIndices = emptySet(); fragmentReceiptTimes = emptyMap()
-            }
+            // All frames may be on disk even when final verification rejects the package.
+            received = largeReceiver?.received ?: collector.received
+            total = largeReceiver?.header?.total ?: collector.total
+            if (largeReceiver == null) receivedFragmentIndices = collector.receivedFragmentIndices
             true
         }
     }
@@ -244,13 +240,6 @@ internal fun QrShareScanner(state: SchedulerUiState, viewModel: SchedulerViewMod
             delay(10 * 60_000L)
             cancelLarge()
         }
-    }
-    offer?.let { header ->
-        AlertDialog(onDismissRequest = { consent?.complete(false) }, title = { Text(stringResource(R.string.qrf_receive_title)) },
-            text = { Text(stringResource(R.string.qrf_receive_info, header.total,
-                android.text.format.Formatter.formatShortFileSize(context, header.size))) },
-            confirmButton = { TextButton(onClick = { consent?.complete(true) }) { Text(stringResource(R.string.qrf_receive)) } },
-            dismissButton = { TextButton(onClick = { consent?.complete(false); onBack() }) { Text(stringResource(R.string.btn_cancel)) } })
     }
     QrScannerChrome(largeFrame = if (largeReceiver != null) lastLargeFrame else null, firstMissing = firstMissing,
         onCancelLarge = ::cancelLarge, visual = visual, preview = preview, active = active,
@@ -319,4 +308,23 @@ internal fun QrShareScanner(state: SchedulerUiState, viewModel: SchedulerViewMod
             }
         )
     }
+}
+
+/** Called from the scanner's main coroutine for both camera and gallery frames. */
+internal suspend fun receiveLargeQrFrame(
+    receiver: LargeQrFrames.Receiver,
+    part: LargeQrFrames.Part,
+    unpack: suspend (java.io.File) -> QrSharePayload,
+    onStored: () -> Unit,
+    onNewFrame: () -> Unit
+): QrSharePayload? {
+    val before = receiver.received
+    val file = withContext(Dispatchers.IO) {
+        val context = currentCoroutineContext()
+        receiver.add(part) { context.ensureActive() }
+    }
+    onStored()
+    val data = file?.let { unpack(it) }
+    if (receiver.received > before) onNewFrame()
+    return data
 }

@@ -15,6 +15,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.test.platform.app.InstrumentationRegistry
+import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.sktjf.*
 import jp.linkserver.nittcsc.data.SktjfSelectionGroupEntity
 import jp.linkserver.nittcsc.data.UiDesignMode
@@ -26,6 +28,7 @@ import java.time.LocalDate
 
 class SktjfElectiveUiTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun unknownCandidatesShareSlotAndRemainIndividuallyClickable() {
         fun item(id: String, subject: String) = SktjfVisibleExtra(id, id,
@@ -81,7 +84,7 @@ class SktjfElectiveUiTest {
             SktjfElectiveImportDialog(candidate, emptySet(), emptySet(), listOf(old), { result = it }, {})
         } }
         compose.onNodeWithText("選択していた授業が配信から削除されました。時間割を確認してください。").assertIsDisplayed()
-        compose.onNodeWithText("確認").performClick()
+        compose.onNodeWithText(context.getString(R.string.sktjf_elective_acknowledge)).performClick()
         compose.runOnIdle { assertEquals(emptyMap<String, String?>(), result) }
     }
 

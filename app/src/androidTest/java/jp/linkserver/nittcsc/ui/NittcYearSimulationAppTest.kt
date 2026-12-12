@@ -156,7 +156,7 @@ class NittcYearSimulationAppTest {
     @Test fun deferredStudentCanSavePrefilledPromotionFromReminder() {
         start(R.string.year_simulation_scenario_deferred, current(2, "2E"))
         waitFor(text(R.string.nittc_year_missing, next))
-        click("所属を設定")
+        click(text(R.string.nittc_configure_affiliation))
         compose.onNode(hasContentDescription("コース") and hasStateDescription("3E")).assertExists()
         click("保存")
         waitGone(text(R.string.nittc_year_missing, next))
@@ -186,7 +186,7 @@ class NittcYearSimulationAppTest {
         assertFalse(NittcYearSimulationSession.panelOpen)
         compose.onNodeWithText(text(R.string.nittc_year_missing, next)).assertExists()
         compose.onNodeWithText(text(R.string.nittc_year_affiliation_title, next)).assertDoesNotExist()
-        click("所属を設定")
+        click(text(R.string.nittc_configure_affiliation))
         click("保存")
         waitGone(text(R.string.nittc_year_missing, next))
         compose.waitUntil(15_000) { NittcYearSimulationSession.lastCheck == R.string.year_simulation_check_none }

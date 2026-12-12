@@ -134,7 +134,7 @@ internal fun AttachmentSection(refs: List<TaskAttachment>, session: String, onCh
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         SectionLabel(stringResource(R.string.attachments), Modifier.weight(1f))
-        FilledTonalButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = job == null && refs.size < TaskAttachment.MAX_FILES) {
+        OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = job == null && refs.size < TaskAttachment.MAX_FILES) {
             Icon(Icons.Filled.Add, null, Modifier.size(ButtonDefaults.IconSize))
             Spacer(Modifier.width(ButtonDefaults.IconSpacing))
             Text(stringResource(R.string.attach_add))

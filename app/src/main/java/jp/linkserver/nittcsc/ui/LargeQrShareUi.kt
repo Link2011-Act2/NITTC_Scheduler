@@ -34,7 +34,7 @@ internal fun AttachmentChoiceDialog(choice: QrAttachmentChoice, onChoice: (Boole
         }, confirmButton = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { onChoice(false) }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.qrf_exclude)) }
-                FilledTonalButton(onClick = { onChoice(true) }, enabled = layout.supported, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { onChoice(true) }, enabled = layout.supported, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.qrf_include))
                 }
             }

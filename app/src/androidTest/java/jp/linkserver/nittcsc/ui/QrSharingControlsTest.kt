@@ -76,12 +76,17 @@ class QrSharingControlsTest(private val mode: UiDesignMode) {
     @Test fun cameraControlsStayInPlaceForLargeTransferProgress() {
         var large by mutableStateOf(false)
         var cancelled = false
+        var completed by mutableStateOf(false)
+        var session by mutableIntStateOf(0)
         compose.setContent {
-            AppTheme(mode, darkTheme = false, dynamicColor = false) {
+            AppTheme(mode, darkTheme = mode == UiDesignMode.MATERIAL_3_EXPRESSIVE, dynamicColor = false) {
                 QrScannerChrome(visual = jp.linkserver.nittcsc.logic.QrScannerVisualState(
-                    jp.linkserver.nittcsc.logic.QrScannerPhase.Receiving, null, 2, if (large) 34953 else 7),
+                    if (completed) jp.linkserver.nittcsc.logic.QrScannerPhase.Completed else jp.linkserver.nittcsc.logic.QrScannerPhase.Receiving,
+                    jp.linkserver.nittcsc.logic.QrScanTarget(250f, 380f, 200f, 200f, 0f),
+                    if (large) (if (completed) 34953 else 34952) else (if (completed) 7 else 2), if (large) 34953 else 7),
                     largeFrame = if (large) 2 else null, onCancelLarge = { cancelled = true },
-                    preview = null, active = false, fragmentSession = Unit, receivedFragmentIndices = setOf(0, 2),
+                    preview = null, active = true, fragmentSession = session,
+                    receivedFragmentIndices = if (!large && completed) (0..6).toSet() else setOf(0, 2),
                     fragmentReceiptTimes = emptyMap(), hasPermission = true, cameraError = false, loading = false,
                     galleryEnabled = true, backEnabled = true, snackbar = remember { androidx.compose.material3.SnackbarHostState() },
                     onBack = {}, onGallery = {}, onPermission = {}, onRetryCamera = {}) {}
@@ -95,6 +100,22 @@ class QrSharingControlsTest(private val mode: UiDesignMode) {
         capture(compose.onRoot(), "large-receive")
         compose.onNodeWithText(text(R.string.btn_cancel)).performClick()
         compose.runOnIdle { assertTrue(cancelled) }
+        compose.onNodeWithText(context.getString(R.string.qr_scan_percent, 99)).assertExists()
+        for (isLarge in listOf(true, false)) {
+            compose.runOnIdle { completed = true; large = isLarge }
+            compose.waitForIdle()
+            compose.onNodeWithText(context.getString(R.string.qr_scan_percent, 100)).assertExists()
+            capture(compose.onRoot(), if (isLarge) "large-complete" else "normal-complete")
+        }
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnIdle { session++; completed = false }
+            compose.mainClock.advanceTimeByFrame()
+            compose.onNodeWithText(context.getString(R.string.qr_scan_percent, 100)).assertDoesNotExist()
+            compose.onNodeWithContentDescription(text(R.string.qr_scan_complete)).assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
     }
 
     @Test fun shareButtonSpeedAndFrameUseTheSameLayout() {

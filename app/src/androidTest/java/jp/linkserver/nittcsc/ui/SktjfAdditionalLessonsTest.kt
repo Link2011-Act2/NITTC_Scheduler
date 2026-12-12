@@ -9,6 +9,8 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.test.platform.app.InstrumentationRegistry
+import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.logic.ClassSlot
 import jp.linkserver.nittcsc.sktjf.SktjfConditions
 import jp.linkserver.nittcsc.sktjf.SktjfCycle
@@ -23,6 +25,7 @@ import java.time.LocalTime
 
 class SktjfAdditionalLessonsTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun multipleLessonsInOneSlotRemainVisible() {
         val slot = ClassSlot(0, "1/2校時", LocalTime.of(8, 40), LocalTime.of(10, 10))
@@ -46,7 +49,7 @@ class SktjfAdditionalLessonsTest {
         compose.setContent { MaterialTheme { SktjfAdditionalLessons(listOf(Triple(slot, lesson("数学"), false), Triple(slot, lesson("英語"), false)), false) { selected, draft ->
             savedId = selected.id; savedDraft = draft; true
         } } }
-        compose.onNodeWithContentDescription("数学の時間割を編集").performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.sktjf_extra_edit_description, "数学")).performClick()
         compose.onNode(hasSetTextAction() and hasText("数学")).performTextReplacement("代数")
         compose.onNodeWithText("保存").performClick()
         compose.waitForIdle()

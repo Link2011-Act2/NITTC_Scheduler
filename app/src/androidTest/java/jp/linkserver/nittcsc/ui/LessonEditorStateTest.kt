@@ -10,6 +10,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.*
 import jp.linkserver.nittcsc.ui.theme.AppTheme
 import org.junit.Assert.assertEquals
@@ -18,6 +20,7 @@ import org.junit.Test
 
 class LessonEditorStateTest {
     @get:Rule val compose = createComposeRule()
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun changingLessonsInitializesFieldsWithoutSavingAndCancelsOldDraft() {
         val weekly = lesson(1, LessonMode.WEEKLY, "数学")
@@ -72,7 +75,7 @@ class LessonEditorStateTest {
         }
         compose.onNodeWithText("英語II").performTextReplacement("物理")
         compose.onNodeWithText("保存").performClick()
-        compose.onNodeWithText("関連する課題と予定の科目名も変更しますか？").assertExists()
+        compose.onNodeWithText(context.getString(R.string.lesson_rename_related_message)).assertExists()
         compose.onNodeWithText("課題・予定も変更").performClick()
         compose.runOnIdle { assertEquals(true, decision) }
     }
