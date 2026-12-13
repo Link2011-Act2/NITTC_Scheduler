@@ -52,6 +52,8 @@ internal fun SktjfV2Candidate.sourceBaseline(): SktjfStoredBaseline {
 }
 
 internal object SktjfV2CandidateJson {
+    private val seriesIdPattern = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
     fun parse(bytes: ByteArray): SktjfV2Candidate = parseInternal(bytes, allowUnconfirmed = false)
 
     /** For local inspection only; a candidate with incomplete evidence is not applyable. */
@@ -86,14 +88,17 @@ internal object SktjfV2CandidateJson {
         root.put("schemaVersion", 1)
         val document = SktjfJson.localDocument(root.toString().byteInputStream())
         val sourceIds = document.sources.map { it.id }.toSet()
+        val lessonsById = document.lessons.associateBy { it.id }
+        require(lessonsById.size == document.lessons.size)
         val series = mutableListOf<SktjfV2WeekSeries>()
+        val seriesIds = mutableSetOf<String>()
         val assigned = mutableSetOf<String>()
         require((seriesArray?.length() ?: 0) <= 1000)
         for (index in 0 until (seriesArray?.length() ?: 0)) {
             val item = requireNotNull(seriesArray).getJSONObject(index)
             item.fields(setOf("id", "dayOfWeek", "periods", "lessonIds", "cycle", "sources"), setOf("countingPolicy"))
             val id = item.text("id", 128)
-            require(Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$").matches(id) && series.none { it.id == id })
+            require(seriesIdPattern.matches(id) && seriesIds.add(id))
             val day = item.integer("dayOfWeek", 1..7)
             val periodArray = item.getJSONArray("periods"); require(periodArray.length() in 1..12)
             val periods = (0 until periodArray.length()).map { i ->
@@ -106,7 +111,7 @@ internal object SktjfV2CandidateJson {
                 (membersArray.get(i) as? String ?: error("Invalid lesson id")).also { require(assigned.add(it)) }
             }.toSet().also { require(it.size == membersArray.length()) }
             val cycle = SktjfCycle.valueOf(item.text("cycle", 16))
-            val mapped = members.map { member -> document.lessons.single { it.id == member } }
+            val mapped = members.map { member -> requireNotNull(lessonsById[member]) }
             require(mapped.all { it.dayOfWeek == day && it.period in periods &&
                 (cycle == SktjfCycle.WEEKLY || it.cycle == SktjfCycle.WEEKLY || it.cycle == cycle) })
             require(periods.all { period -> mapped.any { it.period == period } })
@@ -142,7 +147,7 @@ internal object SktjfV2CandidateJson {
             }
             require(weeks.put(day, SktjfV2Week(item.integer("week", 1..999), sources)) == null)
         }
-        require(ranges.keys.all { id -> document.lessons.any { it.id == id } })
+        require(ranges.keys.all { it in lessonsById })
         val sourceCalendar = SktjfCalendarBaseline(document.academicYear, document.term, document.classId,
             document.calendar.associate { it.date to it.content() })
         val groupByLesson = series.flatMap { group -> group.lessonIds.map { it to group } }.toMap()
@@ -190,10 +195,11 @@ internal object SktjfV2CandidateJson {
                 }
             }
         }
-        for ((index, a) in document.lessons.withIndex()) for (b in document.lessons.drop(index + 1)) {
-            if (selectionGroups.any { a.id in it && b.id in it }) continue
+        val bySlot = if (ranges.isEmpty()) emptyMap() else document.lessons.groupBy { it.dayOfWeek to it.period }
+        for (slot in bySlot.values) for ((index, a) in slot.withIndex()) for (other in index + 1 until slot.size) {
+            val b = slot[other]
             if (a.id !in ranges && b.id !in ranges) continue
-            if (a.dayOfWeek != b.dayOfWeek || a.period != b.period) continue
+            if (selectionGroups.any { a.id in it && b.id in it }) continue
             if (a.conditions.all.any { it in b.conditions.none } || b.conditions.all.any { it in a.conditions.none }) continue
             for (day in document.calendar) {
                 if (day.dayType == SktjfDayType.HOLIDAY && listOf(a, b).none { lesson ->

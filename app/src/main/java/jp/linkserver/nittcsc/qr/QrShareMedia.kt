@@ -154,9 +154,11 @@ object QrShareMedia {
             out.toByteArray()
         } ?: throw QrShareException(QrShareFailure.INVALID)
         var found = false
+        var pixels = IntArray(0)
         suspend fun scan(bitmap: Bitmap): Boolean {
             currentCoroutineContext().ensureActive()
-            val pixels = IntArray(bitmap.width * bitmap.height)
+            val size = bitmap.width * bitmap.height
+            if (pixels.size != size) pixels = IntArray(size)
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             val source = RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
             // 自分で生成したPNG/GIFは、探索せず固定位置のQRを直接復号する。

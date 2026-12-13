@@ -39,6 +39,7 @@ class SchedulerBackupAttachmentTest {
             val before = target.upsertTask(row.copy(title = "維持", attachments = emptyList()))
             val plain = target.backup().export(File(root, "out1"))
             assertEquals("json", plain.extension)
+            assertEquals(target.exportAllData(), plain.readText())
             plain.inputStream().use { target.backup().restore(it, File(root, "in"), false) }
             val archive = source.backup().export(File(root, "out2"))
             assertEquals("zip", archive.extension)

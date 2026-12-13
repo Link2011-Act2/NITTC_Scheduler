@@ -41,12 +41,14 @@ class SktjfTimedSchedule private constructor(private val entries: List<Entry>) {
         }
 
     internal fun resolve(year: Int, term: TimetableTerm, day: Int, period: Int, date: LocalDate, cycle: SktjfCycle): SktjfTimedSlotResult {
-        val matches = managedSlots[LessonKey(year, term, day, period - 1)].orEmpty().filter {
-            it.group.cycle == SktjfCycle.WEEKLY || it.group.cycle == cycle
+        val candidates = managedSlots[LessonKey(year, term, day, period - 1)] ?: return SktjfTimedSlotResult.Unmanaged
+        var match: Entry? = null
+        for (item in candidates) {
+            if (item.group.cycle != SktjfCycle.WEEKLY && item.group.cycle != cycle) continue
+            if (match != null) return SktjfTimedSlotResult.Managed(SktjfWeekSelection.Conflict)
+            match = item
         }
-        if (matches.isEmpty()) return SktjfTimedSlotResult.Unmanaged
-        if (matches.size != 1) return SktjfTimedSlotResult.Managed(SktjfWeekSelection.Conflict)
-        val entry = matches.single()
+        val entry = match ?: return SktjfTimedSlotResult.Unmanaged
         val draft = entry.draft ?: return SktjfTimedSlotResult.Managed(SktjfWeekSelection.UnconfirmedWeek)
         return SktjfTimedSlotResult.Managed(resolveSktjfTimedStorageDraft(draft, entry.group.id, period, date, cycle, entry.attributes))
     }
@@ -61,21 +63,26 @@ class SktjfTimedSchedule private constructor(private val entries: List<Entry>) {
 
     companion object {
         internal fun create(mode: SchedulerUsageMode?, profiles: List<NittcProfileEntity>, states: List<SktjfSourceStateEntity>,
-            rows: List<LessonEntity>, extras: List<SktjfExtraLessonEntity>): SktjfTimedSchedule {
+            rows: List<LessonEntity>, extras: List<SktjfExtraLessonEntity>) =
+            create(mode, SktjfScheduleData(states, extras, profiles), rows)
+
+        internal fun create(mode: SchedulerUsageMode?, data: SktjfScheduleData,
+            rows: List<LessonEntity>): SktjfTimedSchedule {
+            val profiles = data.profiles
             if (mode != SchedulerUsageMode.NITTC) return SktjfTimedSchedule(emptyList())
             val byYear = profiles.associateBy { it.academicYear }
-            val installed = installedSktjfSources(states)
+            val installed = data.installed
             val entries = mutableListOf<Entry>()
-            for (state in states) {
+            for (state in data.states) {
                 val profile = byYear[state.academicYear] ?: continue
                 val activeClass = installed[state.academicYear to state.term]?.classId ?: profile.classId
                 if (activeClass != state.classId) continue
-                val source = runCatching { SktjfBaselineCodec.decode(state.baselineJson) }.getOrNull() ?: continue
+                val source = runCatching { data.decode(state.baselineJson) }.getOrNull() ?: continue
                 if (source.series.isEmpty()) continue
                 val term = if (state.term == "S") TimetableTerm.FIRST else if (state.term == "F") TimetableTerm.SECOND else continue
                 val partitionRows = rows.filter { it.academicYear == state.academicYear && it.timetableTerm == term }
-                val partitionExtras = extras.filter { it.academicYear == state.academicYear && it.term == state.term && it.classId == state.classId }
-                val draft = restoreSktjfTimedStorage(state, partitionRows, partitionExtras)
+                val partitionExtras = data.extras.filter { it.academicYear == state.academicYear && it.term == state.term && it.classId == state.classId }
+                val draft = restoreSktjfTimedStorage(state, partitionRows, partitionExtras, data)
                 val attributes = profile.attributes()
                 val replacedSlots = decodeReplacedTimedSlots(state.replacedTimedSlotsJson)
                 val decodedById = draft?.decodedAlternatives.orEmpty().associateBy { it.localKey.removePrefix("extra:") }

@@ -16,8 +16,10 @@ internal fun lessonWeekApplies(
     range: LessonWeekRange,
     date: LocalDate,
     confirmedWeeks: Map<LocalDate, Int>,
-): Boolean? {
+): Boolean? = lessonWeekApplies(range, confirmedWeeks[date])
+
+internal fun lessonWeekApplies(range: LessonWeekRange, number: Int?): Boolean? {
     if (range.start == null && range.end == null) return true
-    val week = confirmedWeeks[date]?.takeIf { it > 0 } ?: return null
+    val week = number?.takeIf { it > 0 } ?: return null
     return (range.start == null || week >= range.start) && (range.end == null || week <= range.end)
 }

@@ -150,7 +150,6 @@ private fun Content(data: WidgetData) {
             }
 
             slots.forEach { slot ->
-                val lesson = WidgetDataHelper.resolveLesson(data, data.today, slot.index)
                 val individualLessons = WidgetDataHelper.resolveLessons(data, data.today, slot.index)
                 val isCancelled = !isExamToday && data.cancelledLessons.contains(data.today to slot.index)
                 val hasTasks = individualLessons.any { WidgetDataHelper.hasTasksForLesson(data, it) }
@@ -177,7 +176,7 @@ private fun Content(data: WidgetData) {
                         style = TextStyle(
                             color = if (isCancelled) WidgetCancelledTextColor else GlanceTheme.colors.onBackground,
                             fontSize = bodySize,
-                            fontWeight = if (lesson != null && !isCancelled) FontWeight.Medium else FontWeight.Normal,
+                            fontWeight = if (individualLessons.isNotEmpty() && !isCancelled) FontWeight.Medium else FontWeight.Normal,
                             textDecoration = if (isCancelled) TextDecoration.LineThrough else null
                         ),
                         modifier = GlanceModifier.defaultWeight(),

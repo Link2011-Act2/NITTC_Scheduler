@@ -3,6 +3,7 @@ package jp.linkserver.nittcsc.data
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import jp.linkserver.nittcsc.sktjf.SktjfBaselineCodec
+import jp.linkserver.nittcsc.sktjf.SktjfScheduleData
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -19,9 +20,9 @@ data class SktjfExtraLessonEntity(
 
 internal object SktjfExtraLessonBackup {
     private val idPattern = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-    fun validate(lesson: SktjfExtraLessonEntity) {
+    fun validate(lesson: SktjfExtraLessonEntity, data: SktjfScheduleData? = null) {
         require(idPattern.matches(lesson.id) && (lesson.sourceLessonId == null || idPattern.matches(lesson.sourceLessonId)))
-        val content = SktjfBaselineCodec.decode(lesson.contentJson)
+        val content = data?.decode(lesson.contentJson) ?: SktjfBaselineCodec.decode(lesson.contentJson)
         require(content.lessons.academicYear == lesson.academicYear && content.lessons.term == lesson.term && content.lessons.classId == lesson.classId)
         require(content.lessons.lessons.keys == setOf(lesson.id) && content.calendar.days.isEmpty())
     }
@@ -49,9 +50,9 @@ internal object SktjfExtraLessonBackup {
         validateList(lessons); return lessons
     }
 
-    fun validateList(lessons: List<SktjfExtraLessonEntity>) {
+    fun validateList(lessons: List<SktjfExtraLessonEntity>, data: SktjfScheduleData? = null) {
         require(lessons.size <= 10000)
-        lessons.forEach(::validate)
+        lessons.forEach { validate(it, data) }
         require(lessons.map { it.id }.distinct().size == lessons.size)
         val sources = lessons.filter { it.sourceLessonId != null }.map { listOf(it.academicYear.toString(), it.term, it.classId, it.sourceLessonId) }
         require(sources.distinct().size == sources.size)

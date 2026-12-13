@@ -7,6 +7,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.test.platform.app.InstrumentationRegistry
+import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.TaskEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -33,7 +35,8 @@ class LessonTaskLinkTest {
         val date = LocalDate.of(2026, 4, 6)
         val draft = TaskEntity(subject = "数学", title = "課題", dueDate = date, createdDate = date)
         compose.setContent { MaterialTheme { AddTaskScreen(task = draft, onSave = { saved = it }, onBack = {}) } }
-        val field = compose.onNodeWithText("提出先URL")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val field = compose.onNodeWithText(context.getString(R.string.submission_url))
         field.performScrollTo().performTextReplacement("file:///private")
         compose.onNodeWithText("保存").assertIsNotEnabled()
         field.performTextReplacement(" https://example.edu/?x=%20#fine ")

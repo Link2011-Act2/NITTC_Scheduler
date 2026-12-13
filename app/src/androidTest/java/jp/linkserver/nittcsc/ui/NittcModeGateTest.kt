@@ -2,7 +2,6 @@ package jp.linkserver.nittcsc.ui
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -12,6 +11,7 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import android.content.Context
+import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.*
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import kotlinx.coroutines.runBlocking
@@ -40,14 +40,24 @@ class NittcModeGateTest {
             lateinit var model: SchedulerViewModel
             compose.runOnIdle { model = SchedulerViewModel(repository); store.put("mode-gate", model) }
             compose.setContent { MaterialTheme { if (visible.value) NittcSchedulerApp(model) } }
-            compose.waitUntil(15_000) { compose.onAllNodesWithText(context.getString(jp.linkserver.nittcsc.R.string.nittc_settings_title)).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("保存").assertIsNotEnabled()
+            fun waitForText(id: Int) {
+                val text = context.getString(id)
+                compose.waitUntil(15_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+            }
+            waitForText(R.string.migration_title)
+            val start = context.getString(R.string.migration_start)
+            compose.onNodeWithText(start).assertDoesNotExist()
             compose.onNodeWithText("キャンセル").assertDoesNotExist()
-            compose.onNodeWithText("選択").performClick()
-            compose.onNodeWithText(context.getString(jp.linkserver.nittcsc.R.string.nittc_mode_generic)).performClick()
-            compose.onNodeWithText("保存").performClick()
+            runBlocking { assertNull(db.schedulerDao().getUsageMode()) }
+            compose.onNodeWithText(context.getString(R.string.setup_school_other)).performClick()
+            waitForText(R.string.migration_other_ready)
+            runBlocking { assertNull(db.schedulerDao().getUsageMode()) }
+            compose.onNodeWithText(start).performClick()
             compose.waitUntil(15_000) { runBlocking { db.schedulerDao().getUsageMode()?.mode == "GENERIC" } }
-            runBlocking { assertEquals("課題", db.schedulerDao().getTaskById(42)?.title) }
+            runBlocking {
+                assertEquals(UsageModeEntity(mode = "GENERIC", migratedFromLegacy = false), db.schedulerDao().getUsageMode())
+                assertEquals("課題", db.schedulerDao().getTaskById(42)?.title)
+            }
         } finally {
             compose.runOnIdle { visible.value = false }
             compose.waitForIdle()

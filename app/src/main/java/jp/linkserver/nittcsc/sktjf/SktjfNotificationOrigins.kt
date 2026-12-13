@@ -13,10 +13,15 @@ internal class SktjfNotificationOrigins private constructor(private val origins:
         origins[OriginSlot(year, term, day, period, cycle)]
 
     companion object {
-        fun create(mode: SchedulerUsageMode?, profiles: List<NittcProfileEntity>, states: List<SktjfSourceStateEntity>): SktjfNotificationOrigins {
+        fun create(mode: SchedulerUsageMode?, profiles: List<NittcProfileEntity>, states: List<SktjfSourceStateEntity>) =
+            create(mode, SktjfScheduleData(states, emptyList(), profiles))
+
+        fun create(mode: SchedulerUsageMode?, data: SktjfScheduleData): SktjfNotificationOrigins {
+            val profiles = data.profiles
+            val states = data.states
             if (mode != SchedulerUsageMode.NITTC) return SktjfNotificationOrigins(emptyMap())
             val classes = profiles.associate { it.academicYear to it.classId }
-            val installed = installedSktjfSources(states)
+            val installed = data.installed
             val result = mutableMapOf<OriginSlot, SktjfLessonOrigin>()
             for (state in states) {
                 val profileClass = classes[state.academicYear] ?: continue
@@ -24,9 +29,9 @@ internal class SktjfNotificationOrigins private constructor(private val origins:
                 if (state.requiresRelinking || activeClass != state.classId) continue
                 // Unusable provenance must never suppress a user's manual notification.
                 runCatching {
-                    SktjfSourceStateBackup.validate(state)
-                    val baseline = SktjfBaselineCodec.decode(state.baselineJson).lessons.lessons
-                    SktjfSourceLinks.decode(state.linksJson).map { link ->
+                    val validated = SktjfSourceStateBackup.validated(state, data)
+                    val baseline = validated.baseline.lessons.lessons
+                    validated.links.map { link ->
                         val source = baseline.getValue(link.sourceLessonId)
                         OriginSlot(state.academicYear, state.term, link.day, link.period, link.cycle) to
                             SktjfLessonOrigin(source.kind, source.subject)

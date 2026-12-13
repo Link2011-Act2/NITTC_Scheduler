@@ -10,14 +10,14 @@ internal fun prepareLegacyExtraMigration(
     state: SktjfSourceStateEntity?, extras: List<SktjfExtraLessonEntity>, referencedIds: Set<String>
 ): SktjfSourceStateEntity? = runCatching {
     require(state != null && extras.isNotEmpty())
-    SktjfSourceStateBackup.validate(state)
-    SktjfExtraLessonBackup.validateList(extras)
-    val baseline = SktjfBaselineCodec.decode(state.baselineJson)
+    val baseline = SktjfSourceStateBackup.validated(state).baseline
+    val data = SktjfScheduleData(emptyList(), extras)
+    SktjfExtraLessonBackup.validateList(extras, data)
     val removedSources = extras.map { extra ->
         require(extra.academicYear == state.academicYear && extra.term == state.term && extra.classId == state.classId)
         require(extra.id !in referencedIds)
         val source = requireNotNull(extra.sourceLessonId)
-        val content = SktjfBaselineCodec.decode(extra.contentJson).lessons.lessons.getValue(extra.id)
+        val content = data.decode(extra.contentJson).lessons.lessons.getValue(extra.id)
         require(baseline.lessons.lessons[source] == content)
         source
     }.toSet()

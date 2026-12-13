@@ -28,23 +28,39 @@ private fun vacationDay(date: LocalDate, existing: DayTypeEntity?): DayTypeEntit
     return existing?.copy(dayType = DayType.HOLIDAY) ?: DayTypeEntity(date, DayType.HOLIDAY)
 }
 
-internal fun List<DayTypeEntity>.withSchoolVacations(vacations: List<SchoolVacationEntity>): List<DayTypeEntity> {
+internal fun List<DayTypeEntity>.withSchoolVacations(
+    vacations: List<SchoolVacationEntity>,
+    start: LocalDate = LocalDate.MIN,
+    end: LocalDate = LocalDate.MAX
+): List<DayTypeEntity> {
     val periods = vacations.mapNotNull { it.local }
     if (periods.isEmpty()) return this
     val days = associateByTo(mutableMapOf()) { it.date }
     for (period in periods) {
-        var date = period.start
-        while (date <= period.confirmedThrough) {
+        var date = maxOf(start, period.start)
+        val through = minOf(end, period.confirmedThrough)
+        while (date <= through) {
             days[date] = vacationDay(date, days[date])
+            if (date == through) break
             date = date.plusDays(1)
         }
     }
     return days.values.sortedBy { it.date }
 }
 
-internal suspend fun SchedulerDao.getEffectiveDayTypes(): List<DayTypeEntity> {
+internal suspend fun SchedulerDao.getEffectiveDayTypes(): List<DayTypeEntity> =
+    getEffectiveDayTypes(getUsageMode()?.mode == SchedulerUsageMode.NITTC.name)
+
+internal suspend fun SchedulerDao.getEffectiveDayTypes(nittc: Boolean): List<DayTypeEntity> {
     val days = getDayTypesOnce()
-    return if (getUsageMode()?.mode == SchedulerUsageMode.NITTC.name) days.withSchoolVacations(getSchoolVacations()) else days
+    return if (nittc) days.withSchoolVacations(getSchoolVacations()) else days
+}
+
+internal suspend fun SchedulerDao.getEffectiveDayTypesInRange(
+    nittc: Boolean, start: LocalDate, end: LocalDate
+): List<DayTypeEntity> {
+    val days = getDayTypesInRange(start, end)
+    return if (nittc) days.withSchoolVacations(getSchoolVacationsInRange(start, end), start, end) else days
 }
 
 internal suspend fun SchedulerDao.getEffectiveDayType(date: LocalDate): DayTypeEntity? {

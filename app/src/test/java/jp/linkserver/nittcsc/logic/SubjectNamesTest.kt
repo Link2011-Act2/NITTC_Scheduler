@@ -2,8 +2,17 @@ package jp.linkserver.nittcsc.logic
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.text.Normalizer
 
 class SubjectNamesTest {
+    @Test fun onlyRomanNumeralGlyphsAreNormalizedWithinMixedText() {
+        val prefix = "Ａ１🐧㍍"
+        val numerals = ('\u2160'..'\u217f').joinToString("")
+        assertEquals(prefix, normalizeSubjectRomanNumerals(prefix))
+        assertEquals(prefix + Normalizer.normalize(numerals, Normalizer.Form.NFKC) + prefix,
+            normalizeSubjectRomanNumerals(prefix + numerals + prefix))
+    }
+
     @Test fun romanGlyphsCompareWithoutChangingOtherCharacters() {
         assertTrue(sameSubject("英語II", "英語Ⅱ"))
         assertTrue(sameSubject("数学IV", "数学Ⅳ"))

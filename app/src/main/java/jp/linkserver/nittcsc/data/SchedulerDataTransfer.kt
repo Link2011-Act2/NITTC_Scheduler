@@ -36,7 +36,12 @@ internal class SchedulerDataTransfer(
         val SYNC_DATASET_KEYS = SchedulerRepository.SYNC_DATASET_KEYS
     }
 
-    suspend fun exportAllData(includeAttachments: Boolean = false): String = db.withTransaction {
+    suspend fun exportAllData(): String = db.withTransaction {
+        buildExportRoot(includeAttachments = false).toString(2)
+    }
+
+    // The caller keeps the snapshot and any attachment pins in the same transaction.
+    suspend fun buildExportRoot(includeAttachments: Boolean): org.json.JSONObject {
         val settings = dao.getSettings()
         val lessons = dao.getLessonsOnce()
         val longBreaks = dao.getLongBreaksOnce()
@@ -295,7 +300,7 @@ internal class SchedulerDataTransfer(
             }
         })
 
-        root.toString(2)
+        return root
     }
 
     suspend fun exportSyncPayload(): org.json.JSONObject = db.withTransaction {
@@ -528,9 +533,12 @@ internal class SchedulerDataTransfer(
         val touchedDatasets = mutableSetOf<String>()
 
         // Sync replaces timetable rows and may replace calendar days; source linkage must be re-established.
-        if (payload.lessonPartitionKeys().isNotEmpty() || payload.has(DATASET_DAY_TYPES)) dao.requireSktjfRelinking()
+        val partitions = payload.lessonPartitionKeys().sorted()
+        if (partitions.isNotEmpty() || payload.has(DATASET_DAY_TYPES)) dao.requireSktjfRelinking()
 
-        payload.lessonPartitionKeys().sorted().forEach { key ->
+        // Tasks and plans are only replaced after all timetable partitions have been applied.
+        val referencedIds = if (partitions.isEmpty()) emptySet() else dao.getReferencedLessonIds().toHashSet()
+        partitions.forEach { key ->
             val partition = checkNotNull(lessonSyncPartition(key))
             val arr = payload.getJSONArray(key)
             val importedLessons = mutableListOf<LessonEntity>()
@@ -582,19 +590,21 @@ internal class SchedulerDataTransfer(
             val extras = SktjfExtraLessonBackup.decode(extraRecords)
             val selections = SktjfSelectionGroupBackup.decode(selectionRecords)
             val termCode = if (partition.term == TimetableTerm.FIRST) "S" else "F"
-            val localStates = dao.getSktjfSourceStates().filter { it.academicYear == partition.academicYear && it.term == termCode }
+            val localStates = dao.getSktjfSourceStatesForPartition(partition.academicYear, termCode)
             if (localStates.isNotEmpty()) dao.upsertSktjfSourceStates(localStates.map {
                 it.copy(replacedTimedSlotsJson = timedReplacements[it.classId] ?: "[]")
             })
             require(extras.all { it.academicYear == partition.academicYear && it.term == termCode }) { "時間割の年度・学期が一致しません。" }
             require(selections.all { it.academicYear == partition.academicYear && it.term == termCode }) { "時間割の年度・学期が一致しません。" }
-            val otherIds = dao.getSktjfExtraLessons().filter { it.academicYear != partition.academicYear || it.term != termCode }.map { it.id }.toSet()
-            require(extras.none { it.id in otherIds }) { "追加授業の識別子が重複しています。" }
+            if (extras.isNotEmpty()) {
+                val otherIds = dao.getOtherSktjfExtraLessonIds(partition.academicYear, termCode).toHashSet()
+                require(extras.none { it.id in otherIds }) { "追加授業の識別子が重複しています。" }
+            }
             touchedDatasets += key
-            val previousRows = dao.getLessonsOnce().filter { it.academicYear == partition.academicYear && it.timetableTerm == partition.term }
+            val previousRows = dao.getLessonsForYears(partition.academicYear, partition.academicYear)
+                .filter { it.timetableTerm == partition.term }
             val previousByKey = previousRows.associateBy { it.lessonKey() }
             val importedKeys = importedLessons.map { it.lessonKey() }.toSet()
-            val referencedIds = (dao.getTasksOnce().mapNotNull { it.lessonId } + dao.getPlansOnce().mapNotNull { it.lessonId }).toSet()
             val retainedEmptyRows = previousRows.filter {
                 it.lessonKey() !in importedKeys && (it.id in referencedIds || it.inactiveModeDraftsJson != "[]")
             }.map {
@@ -830,10 +840,11 @@ internal class SchedulerDataTransfer(
         }
     }
 
-    suspend fun importAllData(json: String, requireSettings: Boolean = false,
-        verifiedAttachments: Map<String, Long>? = null) {
-        val root = org.json.JSONObject(json)
+    suspend fun importAllData(json: String, requireSettings: Boolean = false) =
+        importAllData(org.json.JSONObject(json), requireSettings, verifiedAttachments = null)
 
+    suspend fun importAllData(root: org.json.JSONObject, requireSettings: Boolean,
+        verifiedAttachments: Map<String, Long>?) {
         val importVersion = if (root.has("version") && !root.isNull("version")) {
             root.optInt("version", -1)
         } else {

@@ -18,8 +18,10 @@ import jp.linkserver.nittcsc.data.SchedulerDao
 import jp.linkserver.nittcsc.data.taskReminderTimes
 import jp.linkserver.nittcsc.logic.ReminderDeliveryGate
 import jp.linkserver.nittcsc.logic.TaskReminderKind
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -53,8 +55,12 @@ internal open class ItemReminderScheduler(
         if (kind == TaskReminderKind.MANUAL) "${prefix}_reminder_$id" else "${prefix}_reminder_${kind.name}_$id"
 
     fun cancel(context: Context, itemId: Long) {
-        TaskReminderKind.entries.forEach { cancelKind(context.applicationContext, itemId, it) }
+        cancelReminders(context.applicationContext, itemId)
         NotificationManagerCompat.from(context).cancel(requestCode(itemId))
+    }
+
+    private fun cancelReminders(context: Context, itemId: Long) {
+        TaskReminderKind.entries.forEach { cancelKind(context, itemId, it) }
     }
 
     private fun cancelKind(context: Context, itemId: Long, kind: TaskReminderKind, clearNotification: Boolean = true) {
@@ -64,14 +70,18 @@ internal open class ItemReminderScheduler(
         if (clearNotification) NotificationManagerCompat.from(context).cancel(workName(itemId, kind), 0)
     }
 
-    protected suspend fun syncItem(context: Context, itemId: Long) {
+    protected suspend fun syncItem(context: Context, itemId: Long) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val appContext = context.applicationContext
             val dao = AppDatabase.getInstance(appContext).schedulerDao()
-            val schedule = EffectiveSchoolSchedule.load(dao) ?: return
+            val settings = dao.getSettings() ?: return@withLock
             // UIが保存前のデータを渡しても、常に確定済みのDBを正とする。
             val saved = loadItem(dao, itemId)
-            if (saved == null) cancel(appContext, itemId) else sync(appContext, saved, schedule)
+            when {
+                saved == null -> cancel(appContext, itemId)
+                saved.isCompleted -> cancelReminders(appContext, itemId)
+                else -> sync(appContext, saved, EffectiveSchoolSchedule.load(dao, settings))
+            }
         }
     }
 
@@ -111,14 +121,18 @@ internal open class ItemReminderScheduler(
         mutex.withLock {
             val appContext = context.applicationContext
             val dao = AppDatabase.getInstance(appContext).schedulerDao()
-            val schedule = EffectiveSchoolSchedule.load(dao) ?: return
+            val settings = dao.getSettings() ?: return
             val items = if (isPlan) dao.getPlansOnce() else dao.getTasksOnce()
             val preferences = appContext.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
             val ids = items.map { it.id.toString() }.toSet()
             (preferences.getStringSet("scheduled_ids", emptySet()).orEmpty() - ids).forEach {
                 it.toLongOrNull()?.let { id -> cancel(appContext, id) }
             }
-            items.forEach { sync(appContext, it, schedule, forceWorkUpdate) }
+            val schedule = if (items.any { !it.isCompleted }) EffectiveSchoolSchedule.load(dao, settings) else null
+            for (item in items) {
+                if (item.isCompleted) cancelReminders(appContext, item.id)
+                else sync(appContext, item, requireNotNull(schedule), forceWorkUpdate)
+            }
             preferences.edit().putStringSet("scheduled_ids", ids).apply()
         }
     }

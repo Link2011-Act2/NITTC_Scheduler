@@ -40,14 +40,14 @@ internal fun officialOpportunityOrdinalsForTerm(
     officialDays: List<OfficialOpportunityDay>,
     confirmedNonTeachingDates: Set<LocalDate> = emptySet(),
     missingWithOverrides: Set<LocalDate> = emptySet(),
-): Map<LocalDate, Int?> = teachingOpportunityOrdinalsForTerm(
-    start, end,
-    officialDays.map { day ->
+): Map<LocalDate, Int?> {
+    val periods = series.periodIndices.sorted()
+    val days = officialDays.map { day ->
         TeachingOpportunityDay(day.date, day.effectiveWeekday, day.cycleMatches, day.dayCounts,
-            series.periodIndices.sorted().map { day.periodCounts[it] })
-    },
-    series.weekday, confirmedNonTeachingDates, missingWithOverrides,
-)
+            periods.map { day.periodCounts[it] })
+    }
+    return teachingOpportunityOrdinalsForTerm(start, end, days, series.weekday, confirmedNonTeachingDates, missingWithOverrides)
+}
 
 /**
  * Convert verified calendar and lesson facts into counting inputs for one lesson series.
@@ -57,17 +57,18 @@ internal fun officialOpportunityOrdinalsForTerm(
 internal fun teachingOpportunityCalendar(
     days: List<TeachingOpportunityDay>,
     seriesWeekday: DayOfWeek,
-): List<TeachingOpportunity> = days.map { day ->
-    require(day.periodsCount.isNotEmpty())
-    val status = when {
-        day.effectiveWeekday != null && day.effectiveWeekday != seriesWeekday -> TeachingOpportunityStatus.EXCLUDED
-        day.dayCounts == false || day.cycleMatches == false -> TeachingOpportunityStatus.EXCLUDED
-        day.effectiveWeekday == null || day.dayCounts == null || day.cycleMatches == null -> TeachingOpportunityStatus.UNKNOWN
-        day.periodsCount.all { it == true } -> TeachingOpportunityStatus.INCLUDED
-        day.periodsCount.all { it == false } -> TeachingOpportunityStatus.EXCLUDED
+): List<TeachingOpportunity> = days.map { day -> TeachingOpportunity(day.date, day.statusFor(seriesWeekday)) }
+
+private fun TeachingOpportunityDay.statusFor(seriesWeekday: DayOfWeek): TeachingOpportunityStatus {
+    require(periodsCount.isNotEmpty())
+    return when {
+        effectiveWeekday != null && effectiveWeekday != seriesWeekday -> TeachingOpportunityStatus.EXCLUDED
+        dayCounts == false || cycleMatches == false -> TeachingOpportunityStatus.EXCLUDED
+        effectiveWeekday == null || dayCounts == null || cycleMatches == null -> TeachingOpportunityStatus.UNKNOWN
+        periodsCount.all { it == true } -> TeachingOpportunityStatus.INCLUDED
+        periodsCount.all { it == false } -> TeachingOpportunityStatus.EXCLUDED
         else -> TeachingOpportunityStatus.UNKNOWN
     }
-    TeachingOpportunity(day.date, status)
 }
 
 /**
@@ -88,19 +89,19 @@ internal fun teachingOpportunityOrdinalsForTerm(
     require(confirmedNonTeachingDates.all { it in start..end })
     val byDate = days.associateBy { it.date }
     require(byDate.size == days.size)
-    val events = mutableListOf<TeachingOpportunity>()
+    val counter = TeachingOpportunityCounter()
     var date = start
     while (!date.isAfter(end)) {
         val day = byDate[date]
-        events += when {
-            day == null -> TeachingOpportunity(date, if (date !in missingWithOverrides &&
+        val status = when {
+            day == null -> if (date !in missingWithOverrides &&
                 (date in confirmedNonTeachingDates || date.dayOfWeek.value >= 6))
-                TeachingOpportunityStatus.EXCLUDED else TeachingOpportunityStatus.UNKNOWN)
-            date in confirmedNonTeachingDates && day.dayCounts != false ->
-                TeachingOpportunity(date, TeachingOpportunityStatus.UNKNOWN)
-            else -> teachingOpportunityCalendar(listOf(day), seriesWeekday).single()
+                TeachingOpportunityStatus.EXCLUDED else TeachingOpportunityStatus.UNKNOWN
+            date in confirmedNonTeachingDates && day.dayCounts != false -> TeachingOpportunityStatus.UNKNOWN
+            else -> day.statusFor(seriesWeekday)
         }
+        counter.add(date, status)
         date = date.plusDays(1)
     }
-    return teachingOpportunityOrdinals(events)
+    return counter.ordinals
 }

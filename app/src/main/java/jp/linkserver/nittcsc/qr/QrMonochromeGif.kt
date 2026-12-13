@@ -11,6 +11,8 @@ internal class QrMonochromeGif(
     marker: ByteArray? = null
 ) {
     private var finished = false
+    // 接頭コード×次の色(0/1)で直接引ける辞書。最大12ビット、4096コード。
+    private val transitions = IntArray(4096 * 2)
 
     init {
         require(width in 1..2048 && height in 1..2048 && intervalMs in 10..655350)
@@ -48,8 +50,7 @@ internal class QrMonochromeGif(
     }
 
     private fun compress(pixels: IntArray) {
-        // 接頭コード×次の色(0/1)で直接引ける辞書。最大12ビット、4096コード。
-        val transitions = IntArray(4096 * 2) { -1 }
+        transitions.fill(-1)
         val blocks = GifBlocks(output)
         var nextCode = 6
         var codeSize = 3

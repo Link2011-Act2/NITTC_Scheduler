@@ -7,6 +7,7 @@ import jp.linkserver.nittcsc.sktjf.SktjfLessonOrigin
 import jp.linkserver.nittcsc.sktjf.SktjfNotificationOrigins
 import jp.linkserver.nittcsc.sktjf.shouldNotifySktjfLesson
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSchedule
+import jp.linkserver.nittcsc.sktjf.SktjfScheduleData
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSlotResult
 import jp.linkserver.nittcsc.sktjf.SktjfWeekSelection
 import jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule
@@ -48,6 +49,7 @@ class EffectiveSchoolSchedule internal constructor(
     private val originalLessons = lessons.associateBy { it.lessonKey() }
     private val lessons = lessons.map { it.forTimetable(settings.enableAbTimetable) }.associateBy { it.lessonKey() }
     val basicSlots = settings.basicClassSlots()
+    val departureTime = schoolDepartureTime(validSchoolTime(settings.departureHour, settings.departureMinute), basicSlots)
 
     fun lessonsOn(date: LocalDate): List<UpcomingLessonCandidate<ResolvedLesson>> {
         if (date < settings.termStart || date > settings.termEnd) return emptyList()
@@ -118,7 +120,7 @@ class EffectiveSchoolSchedule internal constructor(
         val extra = basicSlots.flatMap { slot ->
             if (date to slot.index in cancelled || slot.index !in 0..11) return@flatMap emptyList()
             val cycle = if (effectiveType == DayType.B) SktjfCycle.B else SktjfCycle.A
-            if (timedSchedule?.resolve(year, term, effectiveDay, slot.index + 1, date, cycle) is SktjfTimedSlotResult.Managed)
+            if (timedSchedule?.manages(year, term, effectiveDay, slot.index + 1, cycle) == true)
                 return@flatMap emptyList()
             extraResolver.lessonsOn(date, slot.index + 1, effective, settings.enableSemesterTimetables,
                 settings.secondTermStartMonth, settings.secondTermStartDay).mapNotNull { item ->
@@ -131,6 +133,7 @@ class EffectiveSchoolSchedule internal constructor(
             }
         }
         // One notification per time slot keeps alarm and Live Update delivery identities stable.
+        if (extra.isEmpty()) return ordinary
         return (ordinary + extra).groupBy { it.slotIndex }.toSortedMap().values.map { group ->
             if (group.size == 1) group.single() else group.first().copy(content = ResolvedLesson(
                 group.joinToString("、") { it.content.subject },
@@ -139,10 +142,12 @@ class EffectiveSchoolSchedule internal constructor(
         }
     }
 
-    fun arrivalTime(date: LocalDate): LocalTime = schoolArrivalTime(
-        settings.manualArrivalTime() ?: examArrivalTime(date),
-        lessonsOn(date).map { ClassSlot(it.slotIndex, it.slotLabel, it.start, it.end) }, basicSlots
-    )
+    fun arrivalTime(date: LocalDate): LocalTime {
+        settings.manualArrivalTime()?.let { return it }
+        examArrivalTime(date)?.let { return it }
+        return schoolArrivalTime(null,
+            lessonsOn(date).map { ClassSlot(it.slotIndex, it.slotLabel, it.start, it.end) }, basicSlots)
+    }
 
     /** 試験日に保存した登校時刻も手動指定として保持する。通常日の初期値8:30とは別設定。 */
     private fun examArrivalTime(date: LocalDate): LocalTime? {
@@ -154,21 +159,23 @@ class EffectiveSchoolSchedule internal constructor(
 
     companion object {
         suspend fun load(dao: SchedulerDao): EffectiveSchoolSchedule? {
-            val settings = dao.getSettings() ?: return null
+            return load(dao, dao.getSettings() ?: return null)
+        }
+
+        internal suspend fun load(dao: SchedulerDao, settings: SettingsEntity): EffectiveSchoolSchedule {
             val mode = dao.getUsageMode()?.mode?.let { value -> SchedulerUsageMode.entries.firstOrNull { it.name == value } }
-            val profiles = dao.getNittcProfilesOnce()
-            val states = dao.getSktjfSourceStates()
-            val origins = SktjfNotificationOrigins.create(mode, profiles, states)
-            val extraLessons = dao.getSktjfExtraLessons()
-            val selectionGroups = dao.getSktjfSelectionGroups()
-            val extraResolver = runCatching { SktjfExtraLessonResolver.create(mode, profiles, extraLessons, selectionGroups, states) }.getOrNull()
-            val electiveSchedule = runCatching { SktjfElectiveSchedule.create(mode,profiles,selectionGroups,extraLessons,states) }.getOrNull()
+            val data = SktjfScheduleData.load(dao, mode)
+            val origins = SktjfNotificationOrigins.create(mode, data)
+            val extraResolver = runCatching { SktjfExtraLessonResolver.create(mode, data) }.getOrNull()
+            val electiveSchedule = runCatching { SktjfElectiveSchedule.create(mode, data) }.getOrNull()
             val lessons = dao.getLessonsOnce()
-            val timedSchedule = SktjfTimedSchedule.create(mode, profiles, states, lessons, extraLessons)
-            return EffectiveSchoolSchedule(settings, dao.getEffectiveDayTypes().associateBy { it.date },
+            val timedSchedule = SktjfTimedSchedule.create(mode, data, lessons)
+            return EffectiveSchoolSchedule(settings, dao.getEffectiveDayTypes(mode == SchedulerUsageMode.NITTC).associateBy { it.date },
                 lessons, dao.getChangedLessonsOnce().associateBy { it.date to it.slotIndex },
                 dao.getCancelledLessonsOnce().map { it.date to it.slotIndex }.toSet(),
-                dao.getExamDaySchedulesOnce().associateBy { it.date }, dao.getExamLessonsOnce().groupBy { it.date }, origins, mode, extraResolver, timedSchedule, electiveSchedule)
+                if (settings.enableExamTimetable) dao.getExamDaySchedulesOnce().associateBy { it.date } else emptyMap(),
+                if (settings.enableExamTimetable) dao.getExamLessonsOnce().groupBy { it.date } else emptyMap(),
+                origins, mode, extraResolver, timedSchedule, electiveSchedule)
         }
     }
 }

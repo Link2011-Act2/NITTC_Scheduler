@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Query
 import androidx.room.Upsert
+import jp.linkserver.nittcsc.logic.LessonKey
 import kotlinx.coroutines.flow.Flow
 import java.time.LocalDate
 
@@ -52,6 +53,9 @@ interface SchedulerDao {
     @Query("SELECT * FROM sktjf_extra_lessons ORDER BY academicYear, term, classId, id")
     suspend fun getSktjfExtraLessons(): List<SktjfExtraLessonEntity>
 
+    @Query("SELECT id FROM sktjf_extra_lessons WHERE academicYear != :year OR term != :term")
+    suspend fun getOtherSktjfExtraLessonIds(year: Int, term: String): List<String>
+
     @Query("SELECT * FROM sktjf_extra_lessons WHERE id = :id LIMIT 1")
     suspend fun getSktjfExtraLesson(id: String): SktjfExtraLessonEntity?
 
@@ -69,6 +73,9 @@ interface SchedulerDao {
 
     @Query("SELECT * FROM sktjf_source_state ORDER BY academicYear, term, classId")
     suspend fun getSktjfSourceStates(): List<SktjfSourceStateEntity>
+
+    @Query("SELECT * FROM sktjf_source_state WHERE academicYear = :year AND term = :term ORDER BY classId")
+    suspend fun getSktjfSourceStatesForPartition(year: Int, term: String): List<SktjfSourceStateEntity>
 
     @Query("SELECT * FROM sktjf_source_state ORDER BY academicYear, term, classId")
     fun observeSktjfSourceStates(): Flow<List<SktjfSourceStateEntity>>
@@ -124,6 +131,9 @@ interface SchedulerDao {
     @Query("SELECT * FROM day_types")
     suspend fun getDayTypesOnce(): List<DayTypeEntity>
 
+    @Query("SELECT * FROM day_types WHERE date BETWEEN :start AND :end")
+    suspend fun getDayTypesInRange(start: LocalDate, end: LocalDate): List<DayTypeEntity>
+
     @Query("SELECT * FROM day_types WHERE date = :date")
     suspend fun getDayType(date: LocalDate): DayTypeEntity?
 
@@ -147,6 +157,9 @@ interface SchedulerDao {
 
     @Query("SELECT * FROM cancelled_lessons ORDER BY date, slotIndex")
     suspend fun getCancelledLessonsOnce(): List<CancelledLessonEntity>
+
+    @Query("SELECT * FROM cancelled_lessons WHERE date BETWEEN :start AND :end")
+    suspend fun getCancelledLessonsInRange(start: LocalDate, end: LocalDate): List<CancelledLessonEntity>
 
     @Query("SELECT * FROM cancelled_lessons WHERE date = :date AND slotIndex = :slotIndex LIMIT 1")
     suspend fun getCancelledLesson(date: LocalDate, slotIndex: Int): CancelledLessonEntity?
@@ -205,6 +218,9 @@ interface SchedulerDao {
     @Query("SELECT * FROM exam_day_schedules ORDER BY date")
     suspend fun getExamDaySchedulesOnce(): List<ExamDayScheduleEntity>
 
+    @Query("SELECT * FROM exam_day_schedules WHERE date BETWEEN :start AND :end ORDER BY date")
+    suspend fun getExamDaySchedulesInRange(start: LocalDate, end: LocalDate): List<ExamDayScheduleEntity>
+
     @Query("SELECT * FROM exam_day_schedules WHERE date = :date LIMIT 1")
     suspend fun getExamDaySchedule(date: LocalDate): ExamDayScheduleEntity?
 
@@ -222,6 +238,9 @@ interface SchedulerDao {
 
     @Query("SELECT * FROM exam_lessons ORDER BY date, slotIndex")
     suspend fun getExamLessonsOnce(): List<ExamLessonEntity>
+
+    @Query("SELECT * FROM exam_lessons WHERE date BETWEEN :start AND :end ORDER BY date, slotIndex")
+    suspend fun getExamLessonsInRange(start: LocalDate, end: LocalDate): List<ExamLessonEntity>
 
     @Query("SELECT * FROM exam_lessons WHERE date = :date ORDER BY slotIndex")
     suspend fun getExamLessonsForDate(date: LocalDate): List<ExamLessonEntity>
@@ -265,6 +284,9 @@ interface SchedulerDao {
     @Query("SELECT * FROM school_vacations WHERE local_start <= :date AND local_confirmedThrough >= :date")
     suspend fun getSchoolVacationsOn(date: LocalDate): List<SchoolVacationEntity>
 
+    @Query("SELECT * FROM school_vacations WHERE local_start <= :end AND local_confirmedThrough >= :start")
+    suspend fun getSchoolVacationsInRange(start: LocalDate, end: LocalDate): List<SchoolVacationEntity>
+
     @Upsert
     suspend fun upsertSchoolVacations(vacations: List<SchoolVacationEntity>)
 
@@ -285,6 +307,18 @@ interface SchedulerDao {
 
     @Query("SELECT * FROM lessons ORDER BY academicYear, timetableTerm, dayOfWeek, slotIndex")
     suspend fun getLessonsOnce(): List<LessonEntity>
+
+    @Query("SELECT academicYear, timetableTerm, dayOfWeek, slotIndex FROM lessons WHERE academicYear = :year")
+    suspend fun getLessonKeys(year: Int): List<LessonKey>
+
+    @Query("SELECT * FROM lessons WHERE academicYear BETWEEN :firstYear AND :lastYear")
+    suspend fun getLessonsForYears(firstYear: Int, lastYear: Int): List<LessonEntity>
+
+    @Query("""
+        SELECT lessonId FROM tasks WHERE lessonId IS NOT NULL
+        UNION SELECT lessonId FROM plans WHERE lessonId IS NOT NULL
+    """)
+    suspend fun getReferencedLessonIds(): List<Long>
 
     @Query("SELECT * FROM lessons WHERE academicYear = :academicYear AND timetableTerm = :timetableTerm AND dayOfWeek = :dayOfWeek AND slotIndex = :slotIndex LIMIT 1")
     suspend fun getLesson(
@@ -328,10 +362,13 @@ interface SchedulerDao {
     suspend fun getTasksInRange(fromDate: LocalDate, toDate: LocalDate): List<TaskEntity>
 
     @Query("SELECT * FROM tasks WHERE isCompleted = 0 ORDER BY dueDate, dueHour, dueMinute, priority DESC")
-    fun observeIncompleteTasks(): Flow<List<TaskEntity>>
-
-    @Query("SELECT * FROM tasks WHERE isCompleted = 0 ORDER BY dueDate, dueHour, dueMinute, priority DESC")
     suspend fun getIncompleteTasksOnce(): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE isCompleted = 0 AND dueDate BETWEEN :start AND :end ORDER BY dueDate, dueHour, dueMinute, priority DESC")
+    suspend fun getIncompleteTasksInRange(start: LocalDate, end: LocalDate): List<TaskEntity>
+
+    @Query("SELECT * FROM tasks WHERE isCompleted = 0 ORDER BY dueDate, dueHour, dueMinute, priority DESC LIMIT :limit")
+    suspend fun getUpcomingTasks(limit: Int): List<TaskEntity>
 
     @Query("SELECT * FROM tasks WHERE lessonId = :lessonId ORDER BY dueDate, dueHour, dueMinute, priority DESC")
     suspend fun getTasksByLessonId(lessonId: Long): List<TaskEntity>
@@ -370,10 +407,10 @@ interface SchedulerDao {
     suspend fun getPlansInRange(fromDate: LocalDate, toDate: LocalDate): List<PlanEntity>
 
     @Query("SELECT * FROM plans WHERE isCompleted = 0 ORDER BY dueDate, dueHour, dueMinute, priority DESC")
-    fun observeIncompletePlans(): Flow<List<PlanEntity>>
-
-    @Query("SELECT * FROM plans WHERE isCompleted = 0 ORDER BY dueDate, dueHour, dueMinute, priority DESC")
     suspend fun getIncompletePlansOnce(): List<PlanEntity>
+
+    @Query("SELECT * FROM plans WHERE isCompleted = 0 AND dueDate BETWEEN :start AND :end ORDER BY dueDate, dueHour, dueMinute, priority DESC")
+    suspend fun getIncompletePlansInRange(start: LocalDate, end: LocalDate): List<PlanEntity>
 
     @Query("SELECT * FROM plans WHERE lessonId = :lessonId ORDER BY dueDate, dueHour, dueMinute, priority DESC")
     suspend fun getPlansByLessonId(lessonId: Long): List<PlanEntity>

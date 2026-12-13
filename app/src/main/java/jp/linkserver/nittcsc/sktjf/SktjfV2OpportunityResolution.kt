@@ -15,7 +15,7 @@ internal fun resolveLocalSktjfOpportunity(
     attributes: Set<String>,
     ordinals: (() -> Map<LocalDate, Int?>)? = null,
 ): SktjfWeekSelection<SktjfLocalLesson> {
-    val group = baseline.series.singleOrNull { it.id == seriesId } ?: return SktjfWeekSelection.UnconfirmedWeek
+    val group = baseline.seriesById[seriesId] ?: return SktjfWeekSelection.UnconfirmedWeek
     val localSlot = localLessons.filter { lesson ->
         lesson.content.dayOfWeek == group.dayOfWeek && lesson.content.period == period &&
             (lesson.content.cycle == SktjfCycle.WEEKLY || lesson.content.cycle == cycle) &&
@@ -64,7 +64,7 @@ internal fun resolveStoredSktjfOpportunity(
     termEnd: LocalDate,
     ordinals: (() -> Map<LocalDate, Int?>)? = null,
 ): SktjfWeekSelection<String> {
-    val group = baseline.series.singleOrNull { it.id == seriesId } ?: return SktjfWeekSelection.UnconfirmedWeek
+    val group = baseline.seriesById[seriesId] ?: return SktjfWeekSelection.UnconfirmedWeek
     if (period !in group.periods) return SktjfWeekSelection.Empty
     val policy = group.countingPolicy ?: return SktjfWeekSelection.UnconfirmedWeek
     if (policy.confirmedNonTeachingDates.any { it !in termStart..termEnd } ||
@@ -78,7 +78,7 @@ internal fun resolveStoredSktjfOpportunity(
     val counts = ordinals?.invoke() ?: storedSktjfOrdinals(baseline, group, termStart, termEnd)
     if (date !in counts) return SktjfWeekSelection.Empty
     val number = counts[date] ?: return SktjfWeekSelection.UnconfirmedWeek
-    return selectSktjfWeekCandidate(options, date, cycle, attributes, mapOf(date to number))
+    return selectSktjfWeekCandidate(options, cycle, attributes, number)
 }
 
 /** 系列の公式回次。呼び出し側で公式の期間と集計条件を検証する。 */

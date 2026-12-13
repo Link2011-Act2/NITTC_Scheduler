@@ -29,6 +29,7 @@ import jp.linkserver.nittcsc.data.SktjfExtraLessonEntity
 import jp.linkserver.nittcsc.data.SktjfSourceStateEntity
 import jp.linkserver.nittcsc.sktjf.SktjfExtraLessonResolver
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSchedule
+import jp.linkserver.nittcsc.sktjf.SktjfScheduleData
 import jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra
 import jp.linkserver.nittcsc.sktjf.SktjfExtraLessonDraft
 import jp.linkserver.nittcsc.sktjf.SchoolVacationCheck
@@ -83,6 +84,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
@@ -131,9 +133,8 @@ private data class SyncAndDesignState(
 )
 
 private data class ExtraLessonState(val resolver: SktjfExtraLessonResolver?, val invalid: Boolean,
-    val mode: UsageModeEntity?, val profiles: List<NittcProfileEntity>,
-    val lessons: List<SktjfExtraLessonEntity>, val sources: List<SktjfSourceStateEntity>, val timed: SktjfTimedSchedule? = null,
-    val groups: List<SktjfSelectionGroupEntity> = emptyList(), val elective: jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule? = null)
+    val mode: UsageModeEntity?, val data: SktjfScheduleData, val timed: SktjfTimedSchedule? = null,
+    val elective: jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule? = null)
 
 data class SchedulerUiState(
     val settings: SettingsEntity? = null,
@@ -373,15 +374,15 @@ class SchedulerViewModel(
         repository.sktjfSelectionGroupsFlow.distinctUntilChanged()
     ) { storedMode, profiles, lessons, sources, groups ->
         val mode = storedMode?.mode?.let { value -> SchedulerUsageMode.entries.firstOrNull { it.name == value } }
+        val data = SktjfScheduleData(sources, lessons, profiles, groups)
         val result = runCatching {
-            SktjfExtraLessonResolver.create(mode, profiles, lessons, groups, sources) to
-                jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule.create(mode, profiles, groups, lessons, sources)
+            SktjfExtraLessonResolver.create(mode, data) to jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule.create(mode, data)
         }
         ExtraLessonState(result.getOrNull()?.first, result.isFailure || (mode == null && storedMode?.mode != null),
-            storedMode, profiles, lessons, sources, groups = groups, elective = result.getOrNull()?.second)
+            storedMode, data, elective = result.getOrNull()?.second)
     }.combine(lessonRows) { extra, rows ->
         val mode = extra.mode?.mode?.let { value -> SchedulerUsageMode.entries.firstOrNull { it.name == value } }
-        extra.copy(timed = SktjfTimedSchedule.create(mode, extra.profiles, extra.sources, rows, extra.lessons))
+        extra.copy(timed = SktjfTimedSchedule.create(mode, extra.data, rows))
     }.flowOn(Dispatchers.Default)
 
     private val timetableDataFlow = combine(
@@ -406,11 +407,13 @@ class SchedulerViewModel(
     }.flowOn(Dispatchers.Default)
 
     private val coreDataFlow = combine(
-        combine(timetableDataFlow, repository.tasksFlow, repository.incompleteTasksFlow, ::Triple),
-        repository.plansFlow, repository.incompletePlansFlow, repository.lessonNotesFlow
-    ) { (timetable, tasks, incompleteTasks), plans, incompletePlans, notes ->
+        timetableDataFlow,
+        repository.tasksFlow.map { tasks -> tasks to tasks.filterNot { it.isCompleted } },
+        repository.plansFlow.map { plans -> plans to plans.filterNot { it.isCompleted } },
+        repository.lessonNotesFlow
+    ) { timetable, (tasks, incompleteTasks), (plans, incompletePlans), notes ->
         CoreDataState(timetable, tasks, incompleteTasks, plans, incompletePlans, notes)
-    }
+    }.flowOn(Dispatchers.Default)
 
     val uiState: StateFlow<SchedulerUiState> = combine(
         combine(
@@ -441,21 +444,21 @@ class SchedulerViewModel(
         },
         repository.syncProfileFlow,
         repository.syncRegisteredDevicesFlow,
-        repository.cancelledLessonsFlow,
+        repository.cancelledLessonsFlow.map { rows -> rows.mapTo(mutableSetOf()) { it.date to it.slotIndex } },
         syncAndDesignFlow
     ) { base, syncProfile, registeredDevices, cancelledLessons, syncAndDesign ->
         base.copy(
             syncProfile = syncProfile,
             registeredDevices = registeredDevices,
-            cancelledLessons = cancelledLessons.map { it.date to it.slotIndex }.toSet(),
+            cancelledLessons = cancelledLessons,
             syncDiagnostics = syncAndDesign.syncDiagnostics,
             uiDesignMode = syncAndDesign.uiDesignMode
         )
     }.combine(extraLessonFlow) { state, extra ->
         state.copy(sktjfExtraResolver = extra.resolver, sktjfTimedSchedule = extra.timed, sktjfElectiveSchedule = extra.elective,
-            sktjfSelectionGroups = extra.groups, sktjfExtraDataError = extra.invalid, sktjfExtraLessons = extra.lessons,
-            sktjfSourceStates = extra.sources,
-            usageMode = extra.mode, nittcProfiles = extra.profiles)
+            sktjfSelectionGroups = extra.data.groups, sktjfExtraDataError = extra.invalid, sktjfExtraLessons = extra.data.extras,
+            sktjfSourceStates = extra.data.states,
+            usageMode = extra.mode, nittcProfiles = extra.data.profiles)
     }.combine(repository.nittcYearTransitionsFlow) { state, transitions ->
         state.copy(nittcYearTransitions = transitions)
     }.combine(appUpdates?.state ?: MutableStateFlow(GoldyState())) { state, update ->

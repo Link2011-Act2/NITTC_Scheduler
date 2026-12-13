@@ -23,7 +23,7 @@ internal fun prepareSktjfCalendarMerge(
 }
 
 internal fun sktjfCalendarBaseline(document: SktjfDocument, state: SktjfSourceStateEntity): SktjfCalendarBaseline {
-    SktjfSourceStateBackup.validate(state)
+    val validated = SktjfSourceStateBackup.validated(state)
     require(state.academicYear == document.academicYear && state.term == document.term)
-    return SktjfBaselineCodec.decode(state.baselineJson).calendar.copy(classId = document.classId)
+    return validated.baseline.calendar.copy(classId = document.classId)
 }

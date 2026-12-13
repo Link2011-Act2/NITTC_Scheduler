@@ -44,11 +44,12 @@ internal object LargeQrGif {
             file.outputStream().use { raw ->
                 raw.buffered().use { output ->
                     val encoder = QrMonochromeGif(output, SIDE, SIDE, QrImageEncoding.GIF_FRAME_INTERVAL_MS, marker)
+                    val pixels = IntArray(SIDE * SIDE)
                     for (index in 0 until sender.total) {
                         currentCoroutineContext().ensureActive()
                         require(raw.channel.position() + MAX_FRAME <= MAX_MEDIA)
                         if (index % 16 == 0) require(dir.usableSpace > 16L * 1024 * 1024)
-                        encoder.add(QrImageEncoding.pixels(sender.frame(index), SIDE))
+                        encoder.add(QrImageEncoding.pixels(sender.frame(index), SIDE, pixels))
                         progress(index + 1)
                     }
                     encoder.finish()

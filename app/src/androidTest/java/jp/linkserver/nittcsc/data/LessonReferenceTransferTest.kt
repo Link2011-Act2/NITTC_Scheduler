@@ -83,6 +83,36 @@ class LessonReferenceTransferTest {
         } finally { db.close() }
     }
 
+    @Test fun syncPreservesTaskAndPlanReferencesAcrossYearsAndTerms() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val repository = SchedulerRepository(db, UiDesignPreferences(context))
+            val dao = db.schedulerDao()
+            val earlier = lesson(71, 1, "数学").copy(academicYear = 2025, timetableTerm = TimetableTerm.SECOND)
+            val later = lesson(72, 1, "物理")
+            dao.upsertLesson(earlier)
+            dao.upsertLesson(later)
+            dao.upsertLesson(lesson(73, 2, "英語"))
+            dao.upsertTask(TaskEntity(lessonId = 71, subject = "数学", title = "課題",
+                dueDate = date, createdDate = date, isCompleted = true))
+            dao.upsertPlan(PlanEntity(lessonId = 72, subject = "物理", title = "予定",
+                dueDate = date, createdDate = date))
+            val payload = JSONObject().putCurrentSyncProtocolVersion().put(SECOND_TERM_START_SYNC_KEY, "10-1")
+            for (row in listOf(earlier, later)) {
+                payload.put(LessonSyncPartition(row.academicYear, row.timetableTerm).datasetKey, org.json.JSONArray())
+            }
+
+            repository.applySyncPayload(payload)
+
+            val rows = dao.getLessonsOnce()
+            assertEquals(listOf(71L, 72L), rows.map { it.id })
+            assertTrue(rows.all { it.weeklySubject.isEmpty() })
+            assertEquals(71L, dao.getTasksOnce().single().lessonId)
+            assertEquals(72L, dao.getPlansOnce().single().lessonId)
+        } finally { db.close() }
+    }
+
     @Test fun syncMapsRemoteReferencesAndKeepsLocalIdsWhenOnlyLessonsChange() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val source = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()

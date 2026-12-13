@@ -42,7 +42,7 @@ private class JsonGuard(private val text: String) {
         if (take('}')) return
         while (true) {
             space(); require(pos < text.length && text[pos] == '"')
-            val key = string(); require(seen.add(key)); space(); require(take(':')); value(depth); space()
+            val key = string(key = true); require(seen.add(key)); space(); require(take(':')); value(depth); space()
             if (take('}')) return
             require(take(','))
         }
@@ -51,13 +51,19 @@ private class JsonGuard(private val text: String) {
         pos++; space(); if (take(']')) return
         while (true) { value(depth); space(); if (take(']')) return; require(take(',')) }
     }
-    private fun string(): String {
+    private fun string(key: Boolean = false): String {
         val start = pos++
+        var escaped = false
         while (pos < text.length) {
             val c = text[pos++]
-            if (c == '"') return JSONTokener(text.substring(start, pos)).nextValue() as String
+            if (c == '"') {
+                // エスケープされたキーも復号後の値で重複判定する。通常の値は後続のJSONObjectが読む。
+                if (escaped) return JSONTokener(text.substring(start, pos)).nextValue() as String
+                return if (key) text.substring(start + 1, pos - 1) else ""
+            }
             require(c >= ' ')
             if (c == '\\') {
+                escaped = true
                 require(pos < text.length)
                 val escape = text[pos++]
                 require(escape in "\"\\/bfnrtu")
@@ -79,8 +85,7 @@ private class JsonGuard(private val text: String) {
 }
 
 internal fun JSONObject.fields(required: Set<String>, optional: Set<String> = emptySet()) {
-    val keys = keys().asSequence().toSet()
-    require(keys.containsAll(required) && keys.all { it in required || it in optional })
+    require(required.all { has(it) } && keys().asSequence().all { it in required || it in optional })
 }
 internal fun JSONObject.text(key: String, max: Int = 1024): String =
     (get(key) as? String)?.also { require(it.isNotBlank() && it.length <= max) }

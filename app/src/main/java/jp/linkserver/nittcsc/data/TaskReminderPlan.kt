@@ -22,7 +22,7 @@ interface ReminderItem {
 fun taskReminderTimes(task: ReminderItem?, schedule: EffectiveSchoolSchedule): Map<TaskReminderKind, LocalDateTime> {
     if (task == null || task.isCompleted || task.id <= 0L) return emptyMap()
     return automaticTaskReminderTimes(task.dueDate, schedule.arrivalTime(task.dueDate),
-        schedule.settings.departureTime()).toMutableMap().apply {
+        schedule.departureTime).toMutableMap().apply {
         val reminderDate = task.reminderDate
         if (task.reminderEnabled && reminderDate != null &&
             task.reminderHour in 0..23 && task.reminderMinute in 0..59) {

@@ -36,10 +36,11 @@ import java.time.LocalDate
 
 class TaskHugeWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val data = WidgetDataHelper.load(context)
+        val today = LocalDate.now()
+        val tasks = WidgetDataHelper.loadTasks(context, limit = 3)
         provideContent {
             GlanceTheme {
-                Content(data)
+                Content(tasks, today)
             }
         }
     }
@@ -50,8 +51,7 @@ class TaskHugeWidgetReceiver : GlanceAppWidgetReceiver() {
 }
 
 @Composable
-private fun Content(data: WidgetData) {
-    val tasks = data.incompleteTasks.take(3)
+private fun Content(tasks: List<TaskEntity>, today: LocalDate) {
     val context = LocalContext.current
 
     Column(
@@ -90,7 +90,7 @@ private fun Content(data: WidgetData) {
             tasks.forEach { task ->
                 TaskRow(
                     task = task,
-                    today = data.today,
+                    today = today,
                     context = context
                 )
                 Spacer(modifier = GlanceModifier.height(6.dp))

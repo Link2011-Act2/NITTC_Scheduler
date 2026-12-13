@@ -18,9 +18,14 @@ internal object QrImageEncoding {
             EncodeHintType.MARGIN to 4
         ))
 
-    fun pixels(frame: String, size: Int): IntArray {
+    fun pixels(frame: String, size: Int, target: IntArray = IntArray(size * size)): IntArray {
+        require(target.size == size * size)
         val matrix = matrix(frame, size)
-        return IntArray(size * size) { i -> if (matrix[i % size, i / size]) 0xff000000.toInt() else 0xffffffff.toInt() }
+        var index = 0
+        for (y in 0 until size) for (x in 0 until size) {
+            target[index++] = if (matrix[x, y]) 0xff000000.toInt() else 0xffffffff.toInt()
+        }
+        return target
     }
 
     fun animation(output: OutputStream, width: Int, height: Int) = Animation(output, width, height)

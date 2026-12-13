@@ -26,20 +26,32 @@ internal fun <T> selectSktjfWeekCandidate(
     cycle: SktjfCycle,
     attributes: Set<String>,
     confirmedWeeks: Map<LocalDate, Int>,
+): SktjfWeekSelection<T> = selectSktjfWeekCandidate(candidates, cycle, attributes, confirmedWeeks[date])
+
+internal fun <T> selectSktjfWeekCandidate(
+    candidates: List<SktjfWeekCandidate<T>>,
+    cycle: SktjfCycle,
+    attributes: Set<String>,
+    number: Int?,
 ): SktjfWeekSelection<T> {
     require(cycle != SktjfCycle.WEEKLY)
-    val eligible = candidates.filter {
-        (it.cycle == SktjfCycle.WEEKLY || it.cycle == cycle) && it.conditions.matches(attributes)
+    var selected: SktjfWeekCandidate<T>? = null
+    var conflict = false
+    for (candidate in candidates) {
+        if (candidate.cycle != SktjfCycle.WEEKLY && candidate.cycle != cycle) continue
+        if (!candidate.conditions.matches(attributes)) continue
+        if (candidate.weeks != null) {
+            val active = lessonWeekApplies(candidate.weeks, number) ?: return SktjfWeekSelection.UnconfirmedWeek
+            if (!active) continue
+        }
+        // 後続に未確定の候補があるときは競合よりも未確定を優先する。
+        if (selected != null) conflict = true
+        selected = candidate
     }
-    val evaluated = eligible.map { candidate ->
-        candidate to if (candidate.weeks == null) true else lessonWeekApplies(candidate.weeks, date, confirmedWeeks)
-    }
-    if (evaluated.any { it.second == null }) return SktjfWeekSelection.UnconfirmedWeek
-    val active = evaluated.filter { it.second == true }
-    return when (active.size) {
-        0 -> SktjfWeekSelection.Empty
-        1 -> SktjfWeekSelection.Selected(active.single().first.value)
-        else -> SktjfWeekSelection.Conflict
+    return when {
+        conflict -> SktjfWeekSelection.Conflict
+        selected == null -> SktjfWeekSelection.Empty
+        else -> SktjfWeekSelection.Selected(selected.value)
     }
 }
 
@@ -62,5 +74,5 @@ internal fun <T> selectSktjfOfficialOpportunityCandidate(
     val counts = sktjfOfficialOpportunityOrdinals(baseline, termStart, termEnd, series, seriesCycle, confirmedNonTeachingDates, missingWithOverrides, decide)
     if (date !in counts) return SktjfWeekSelection.Empty
     val number = counts[date] ?: return SktjfWeekSelection.UnconfirmedWeek
-    return selectSktjfWeekCandidate(candidates, date, cycle, attributes, mapOf(date to number))
+    return selectSktjfWeekCandidate(candidates, cycle, attributes, number)
 }

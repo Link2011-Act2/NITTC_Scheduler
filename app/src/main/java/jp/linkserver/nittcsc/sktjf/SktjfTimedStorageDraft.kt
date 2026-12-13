@@ -12,39 +12,59 @@ import java.time.LocalDate
 import java.util.UUID
 
 /** A read-only draft. It must not be committed until every display path resolves its conditions. */
-internal data class SktjfTimedStorageDraft(
+internal class SktjfTimedStorageDraft(
     val ordinary: SktjfTimetableProjection.Ready,
     val alternatives: List<SktjfExtraLessonEntity>,
     val source: SktjfStoredBaseline,
+    data: SktjfScheduleData? = null,
 ) {
     internal val decodedAlternatives by lazy {
         alternatives.map { extra -> SktjfLocalLesson("extra:${extra.id}", extra.sourceLessonId,
-            SktjfBaselineCodec.decode(extra.contentJson).lessons.lessons.getValue(extra.id)) }
+            (data?.decode(extra.contentJson) ?: SktjfBaselineCodec.decode(extra.contentJson)).lessons.lessons.getValue(extra.id)) }
     }
-    val alternativesBySlot by lazy { decodedAlternatives.groupBy { it.content.dayOfWeek to it.content.period } }
-    val rowsBySlot by lazy { ordinary.rows.groupBy { it.dayOfWeek to it.slotIndex + 1 } }
-    val ordinalsBySeries = source.series.filter { it.countingPolicy != null }.associate { group ->
-        group.id to lazy {
-            val bounds = requireNotNull(source.termBounds)
-            storedSktjfOrdinals(source, group, bounds.start, bounds.end)
+    // ローカルの編集内容はこのドラフトの全日で同じ。回次と所属による選択だけを日ごとに行う。
+    private val alternativesBySlot by lazy { decodedAlternatives.groupBy { it.content.dayOfWeek to it.content.period } }
+    private val localBySlot by lazy {
+        val rows = ordinary.rows.groupBy { it.dayOfWeek to it.slotIndex + 1 }
+        ordinary.metadata.mapValues { (slot, anchors) ->
+            val row = rows[slot]?.singleOrNull()
+            val local = mutableListOf<SktjfLocalLesson>()
+            for (anchor in anchors) {
+                if (row == null) return@mapValues null
+                val (subject, teacher, room) = when (anchor.content.cycle) {
+                    SktjfCycle.WEEKLY -> Triple(row.weeklySubject, row.weeklyTeacher, row.weeklyLocation)
+                    SktjfCycle.A -> Triple(row.aSubject, row.aTeacher, row.aLocation)
+                    SktjfCycle.B -> Triple(row.bSubject, row.bTeacher, row.bLocation)
+                }
+                if (subject.isBlank()) continue
+                val content = anchor.content.copy(subject = subject, teachers = listOfNotNull(teacher.takeIf { it.isNotBlank() }),
+                    rooms = listOfNotNull(room?.takeIf { it.isNotBlank() }))
+                local += SktjfLocalLesson(anchor.localKey ?: "draft:${anchor.sourceLessonId}", anchor.sourceLessonId, content)
+            }
+            local += alternativesBySlot[slot].orEmpty()
+            local
         }
     }
+
+    fun localLessons(slot: Pair<Int, Int>): List<SktjfLocalLesson>? =
+        if (slot in ordinary.metadata) localBySlot[slot] else alternativesBySlot[slot].orEmpty()
 }
 
 /** Reconstruct local values from persisted rows while retaining the separate official snapshot. */
 internal fun restoreSktjfTimedStorage(
     state: SktjfSourceStateEntity, rows: List<LessonEntity>, alternatives: List<SktjfExtraLessonEntity>,
+    data: SktjfScheduleData = SktjfScheduleData(listOf(state), alternatives),
 ): SktjfTimedStorageDraft? = runCatching {
     require(!state.requiresRelinking)
-    SktjfSourceStateBackup.validate(state)
-    val source = SktjfBaselineCodec.decode(state.baselineJson)
+    val validated = SktjfSourceStateBackup.validated(state, data)
+    val source = validated.baseline
     require(source.termBounds != null && source.series.isNotEmpty())
     val term = if (state.term == "S") TimetableTerm.FIRST else TimetableTerm.SECOND
     require(rows.all { it.id > 0 && it.academicYear == state.academicYear && it.timetableTerm == term })
     require(rows.map { it.dayOfWeek to it.slotIndex }.distinct().size == rows.size)
     require(alternatives.all { it.academicYear == state.academicYear && it.term == state.term && it.classId == state.classId })
-    SktjfExtraLessonBackup.validateList(alternatives)
-    val links = SktjfSourceLinks.decode(state.linksJson).associateBy { Triple(it.day, it.period, it.cycle) }
+    SktjfExtraLessonBackup.validateList(alternatives, data)
+    val links = validated.links.associateBy { Triple(it.day, it.period, it.cycle) }
     val metadata = linkedMapOf<Pair<Int, Int>, MutableList<SktjfMergedLesson>>()
     for (row in rows) {
         val cycles = if (row.mode == LessonMode.WEEKLY) listOf(SktjfCycle.WEEKLY) else listOf(SktjfCycle.A, SktjfCycle.B)
@@ -66,7 +86,7 @@ internal fun restoreSktjfTimedStorage(
                 SktjfMergedLesson(sktjfLegacyKey(row.id, cycle), link?.sourceLessonId, content)
         }
     }
-    SktjfTimedStorageDraft(SktjfTimetableProjection.Ready(rows, metadata), alternatives, source)
+    SktjfTimedStorageDraft(SktjfTimetableProjection.Ready(rows, metadata), alternatives, source, data)
 }.getOrNull()
 
 /** Resolve the draft's local values using only the stored official source calendar. */
@@ -74,25 +94,10 @@ internal fun resolveSktjfTimedStorageDraft(
     draft: SktjfTimedStorageDraft, seriesId: String, period: Int, date: LocalDate,
     cycle: SktjfCycle, attributes: Set<String>,
 ): SktjfWeekSelection<SktjfLocalLesson> {
-    val group = draft.source.series.singleOrNull { it.id == seriesId } ?: return SktjfWeekSelection.UnconfirmedWeek
-    val local = mutableListOf<SktjfLocalLesson>()
-    val slot = group.dayOfWeek to period
-    val row = draft.rowsBySlot[slot]?.singleOrNull()
-    for (anchor in draft.ordinary.metadata[slot].orEmpty()) {
-        if (row == null) return SktjfWeekSelection.UnconfirmedWeek
-        val (subject, teacher, room) = when (anchor.content.cycle) {
-            SktjfCycle.WEEKLY -> Triple(row.weeklySubject, row.weeklyTeacher, row.weeklyLocation)
-            SktjfCycle.A -> Triple(row.aSubject, row.aTeacher, row.aLocation)
-            SktjfCycle.B -> Triple(row.bSubject, row.bTeacher, row.bLocation)
-        }
-        if (subject.isBlank()) continue
-        val content = anchor.content.copy(subject = subject, teachers = listOfNotNull(teacher.takeIf { it.isNotBlank() }),
-            rooms = listOfNotNull(room?.takeIf { it.isNotBlank() }))
-        local += SktjfLocalLesson(anchor.localKey ?: "draft:${anchor.sourceLessonId}", anchor.sourceLessonId, content)
-    }
-    local += draft.alternativesBySlot[slot].orEmpty()
+    val group = draft.source.seriesById[seriesId] ?: return SktjfWeekSelection.UnconfirmedWeek
+    val local = draft.localLessons(group.dayOfWeek to period) ?: return SktjfWeekSelection.UnconfirmedWeek
     return resolveLocalSktjfOpportunity(draft.source, local, seriesId, period, date, cycle, attributes,
-        ordinals = draft.ordinalsBySeries[seriesId]?.let { counts -> { counts.value } })
+        ordinals = draft.source.ordinalsBySeries[seriesId]?.let { counts -> { counts.value } })
 }
 
 internal fun draftSktjfTimedStorage(

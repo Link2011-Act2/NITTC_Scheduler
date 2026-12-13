@@ -11,7 +11,16 @@ internal data class SktjfStoredBaseline(
     val weeks: Map<LocalDate, SktjfV2Week> = emptyMap(),
     val series: List<SktjfV2WeekSeries> = emptyList(),
     val termBounds: SktjfTermBounds? = null,
-)
+) {
+    // コピーや再読込で公式情報が変わった場合は索引も作り直す。
+    val seriesById by lazy { series.groupBy { it.id }.mapValues { it.value.singleOrNull() } }
+    val ordinalsBySeries by lazy {
+        val bounds = termBounds ?: return@lazy emptyMap()
+        series.filter { it.countingPolicy != null }.associate { group ->
+            group.id to lazy { storedSktjfOrdinals(this, group, bounds.start, bounds.end) }
+        }
+    }
+}
 
 internal data class SktjfTermBounds(val start: LocalDate, val end: LocalDate)
 
@@ -93,7 +102,7 @@ internal object SktjfBaselineCodec {
                 (array.get(i) as? String ?: error("Invalid text")).also { require(it.isNotBlank() && it.length <= 1000 && (!ids || idPattern.matches(it))) }
             }.also { if (ids) require(it.distinct().size == it.size) }
         }
-        fun fields(obj: JSONObject, vararg keys: String) { require(obj.keys().asSequence().toSet() == keys.toSet()) }
+        fun fields(obj: JSONObject, vararg keys: String) { require(obj.length() == keys.size && keys.all { obj.has(it) }) }
         fun optionalText(obj: JSONObject, key: String) = if (obj.isNull(key)) null else text(obj, key)
         val version = integer(root, "version", 1..4)
         require((version == 4) == root.has("termBounds"))
@@ -110,11 +119,11 @@ internal object SktjfBaselineCodec {
         val classId = text(root, "classId", 128).also { require(classPattern.matches(it)) }
         val lessons = linkedMapOf<String, SktjfLessonContent>()
         val lessonArray = root.getJSONArray("lessons"); require(lessonArray.length() <= 1000)
+        val baseKeys = setOf("id", "day", "period", "cycle", "subject", "teachers", "rooms", "all", "none", "kind", "remote")
+        val optionalKeys = setOf("weekRange")
         for (i in 0 until lessonArray.length()) {
             val item = lessonArray.getJSONObject(i)
-            val baseKeys = setOf("id", "day", "period", "cycle", "subject", "teachers", "rooms", "all", "none", "kind", "remote")
-            val lessonKeys = item.keys().asSequence().toSet()
-            require(lessonKeys == baseKeys || lessonKeys == baseKeys + "weekRange")
+            item.fields(baseKeys, optionalKeys)
             require(version >= 2 || !item.has("weekRange"))
             val id = text(item, "id", 128).also { require(idPattern.matches(it)) }
             val all = strings(item, "all", true).toSet(); val none = strings(item, "none", true).toSet()
@@ -166,10 +175,11 @@ internal object SktjfBaselineCodec {
         val assigned = mutableSetOf<String>()
         if (root.has("weekSeries")) {
             val array = root.getJSONArray("weekSeries"); require(array.length() in 1..1000)
+            val seriesIds = mutableSetOf<String>()
             for (i in 0 until array.length()) {
                 val item = array.getJSONObject(i)
                 item.fields(setOf("id", "dayOfWeek", "periods", "lessonIds", "cycle", "sources"), setOf("countingPolicy"))
-                val id = text(item, "id", 128).also { require(idPattern.matches(it) && series.none { value -> value.id == it }) }
+                val id = text(item, "id", 128).also { require(idPattern.matches(it) && seriesIds.add(it)) }
                 val day = integer(item, "dayOfWeek", 1..7)
                 val rawPeriods = item.getJSONArray("periods"); require(rawPeriods.length() in 1..12)
                 val periods = (0 until rawPeriods.length()).map { index ->

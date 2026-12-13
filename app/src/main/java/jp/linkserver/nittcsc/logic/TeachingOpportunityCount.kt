@@ -13,24 +13,27 @@ internal data class TeachingOpportunity(val date: LocalDate, val status: Teachin
  * the later ordinal unknown; this function does not guess how school weeks are defined.
  */
 internal fun teachingOpportunityOrdinals(events: List<TeachingOpportunity>): Map<LocalDate, Int?> {
-    val grouped = events.groupBy { it.date }.toSortedMap()
-    var count = 0
-    var certain = true
-    val result = linkedMapOf<LocalDate, Int?>()
-    for ((date, rows) in grouped) {
+    val counter = TeachingOpportunityCounter()
+    for ((date, rows) in events.groupBy { it.date }.toSortedMap()) {
         // Conflicting classifications for adjacent periods cannot establish an ordinal.
-        val states = rows.map { it.status }.toSet()
-        when {
-            states == setOf(TeachingOpportunityStatus.EXCLUDED) -> Unit
-            states == setOf(TeachingOpportunityStatus.INCLUDED) -> {
-                if (certain) count++
-                result[date] = count.takeIf { certain }
-            }
-            else -> {
-                certain = false
-                result[date] = null
-            }
-        }
+        val first = rows.first().status
+        counter.add(date, if (rows.all { it.status == first }) first else TeachingOpportunityStatus.UNKNOWN)
     }
-    return result
+    return counter.ordinals
+}
+
+/** 同一系列について、時限を集約した日付を昇順で1回ずつ渡す。 */
+internal class TeachingOpportunityCounter {
+    private val result = linkedMapOf<LocalDate, Int?>()
+    private var count: Int? = 0
+    val ordinals: Map<LocalDate, Int?> get() = result
+
+    fun add(date: LocalDate, status: TeachingOpportunityStatus) {
+        count = when (status) {
+            TeachingOpportunityStatus.EXCLUDED -> return
+            TeachingOpportunityStatus.INCLUDED -> count?.plus(1)
+            TeachingOpportunityStatus.UNKNOWN -> null
+        }
+        result[date] = count
+    }
 }

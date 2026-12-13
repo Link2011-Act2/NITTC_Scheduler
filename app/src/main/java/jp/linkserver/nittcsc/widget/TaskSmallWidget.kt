@@ -31,13 +31,16 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import jp.linkserver.nittcsc.MainActivity
+import jp.linkserver.nittcsc.data.TaskEntity
+import java.time.LocalDate
 
 class TaskSmallWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val data = WidgetDataHelper.load(context)
+        val today = LocalDate.now()
+        val tasks = WidgetDataHelper.loadTasks(context, limit = 2)
         provideContent {
             GlanceTheme {
-                Content(data)
+                Content(tasks, today)
             }
         }
     }
@@ -48,8 +51,7 @@ class TaskSmallWidgetReceiver : GlanceAppWidgetReceiver() {
 }
 
 @Composable
-private fun Content(data: WidgetData) {
-    val tasks = data.incompleteTasks.take(2)
+private fun Content(tasks: List<TaskEntity>, today: LocalDate) {
     val context = LocalContext.current
 
     Column(
@@ -111,7 +113,7 @@ private fun Content(data: WidgetData) {
                             )
                         )
                         Text(
-                            text = " | ${WidgetDataHelper.formatDueDate(task, data.today)}",
+                            text = " | ${WidgetDataHelper.formatDueDate(task, today)}",
                             style = TextStyle(
                                 color = GlanceTheme.colors.error,
                                 fontSize = 10.sp,

@@ -7,16 +7,33 @@ import java.time.LocalDate
 
 class Converters {
     @TypeConverter
-    fun fromAttachments(value: List<TaskAttachment>): String = value.toAttachmentJson().toString()
+    fun fromAttachments(value: List<TaskAttachment>): String =
+        if (value.isEmpty()) "[]" else value.toAttachmentJson().toString()
 
     @TypeConverter
-    fun toAttachments(value: String): List<TaskAttachment> = org.json.JSONArray(value).readAttachments()
+    fun toAttachments(value: String): List<TaskAttachment> =
+        if (value == "[]") emptyList() else org.json.JSONArray(value).readAttachments()
 
     @TypeConverter
     fun fromLocalDate(value: LocalDate?): String? = value?.toString()
 
     @TypeConverter
-    fun toLocalDate(value: String?): LocalDate? = value?.let(LocalDate::parse)
+    fun toLocalDate(value: String?): LocalDate? {
+        if (value == null) return null
+        // Roomで頻出する yyyy-MM-dd は中間の日時解析オブジェクトを作らない。
+        if (value.length == 10 && value[4] == '-' && value[7] == '-') {
+            for (index in value.indices) {
+                if (index != 4 && index != 7 && value[index] !in '0'..'9') return LocalDate.parse(value)
+            }
+            fun pair(index: Int) = (value[index] - '0') * 10 + (value[index + 1] - '0')
+            try {
+                return LocalDate.of(pair(0) * 100 + pair(2), pair(5), pair(8))
+            } catch (_: java.time.DateTimeException) {
+                // 不正な日付も従来と同じパーサーで扱う。
+            }
+        }
+        return LocalDate.parse(value)
+    }
 
     @TypeConverter
     fun fromDayType(value: DayType): String = value.name

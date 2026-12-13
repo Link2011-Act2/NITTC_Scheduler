@@ -43,6 +43,22 @@ class TeachingOpportunityCalendarTest {
         }
     }
 
+    @Test fun `unordered consecutive periods match grouped counting including conflicting days`() {
+        val days = (0L..120L).map { offset ->
+            day(offset, periods = when {
+                offset == 81L -> listOf(true, false)
+                offset % 3 == 1L -> listOf(false, false)
+                else -> listOf(true, true)
+            })
+        }.reversed()
+        val separate = days.flatMap { d -> d.periodsCount.map { d.copy(periodsCount = listOf(it)) } }
+        val reference = teachingOpportunityOrdinals(teachingOpportunityCalendar(separate, monday))
+        val result = teachingOpportunityOrdinalsForTerm(start, start.plusDays(120), days, monday)
+        assertEquals(reference.entries.toList(), result.entries.toList())
+        assertEquals(54, result[start.plusDays(80)])
+        assertNull(result[start.plusDays(120)])
+    }
+
     @Test fun `missing date is excluded only when explicitly confirmed`() {
         val days = listOf(day(0), day(2))
         val unknown = teachingOpportunityOrdinalsForTerm(start, start.plusDays(2), days, monday)

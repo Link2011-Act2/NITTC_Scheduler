@@ -29,6 +29,14 @@ class SktjfWeekSelectionTest {
         assertEquals(SktjfWeekSelection.UnconfirmedWeek, selectSktjfWeekCandidate(ambiguous, day, SktjfCycle.A, emptySet(), emptyMap()))
     }
 
+    @Test fun `a later unconfirmed condition takes precedence over a conflict`() {
+        val choices = listOf(course("英語"), course("数学"), course("情報", from = 3))
+        assertEquals(SktjfWeekSelection.UnconfirmedWeek,
+            selectSktjfWeekCandidate(choices, day, SktjfCycle.A, emptySet(), emptyMap()))
+        assertEquals(SktjfWeekSelection.Conflict,
+            selectSktjfWeekCandidate(choices, day, SktjfCycle.A, emptySet(), mapOf(day to 2)))
+    }
+
     @Test fun `cycle and student conditions filter before week resolution`() {
         val choices = listOf(course("通常", from = 9, cycle = SktjfCycle.A, none = setOf("DD")),
             course("DD", from = 9, cycle = SktjfCycle.A, all = setOf("DD")),

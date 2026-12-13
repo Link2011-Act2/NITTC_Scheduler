@@ -107,6 +107,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.animateContentSize
 import jp.linkserver.nittcsc.data.TaskEntity
 import jp.linkserver.nittcsc.data.UiDesignMode
+import jp.linkserver.nittcsc.logic.TaskPlanSearchIndex
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import jp.linkserver.nittcsc.ui.components.AppFloatingActionButton
 import jp.linkserver.nittcsc.ui.theme.ExpressiveTaskHeroShape
 import jp.linkserver.nittcsc.ui.theme.LocalUiDesignMode
@@ -119,6 +122,22 @@ import java.time.temporal.ChronoUnit
 
 private val LegacyTaskBadgeContainer = Color(0xFF93000A)
 private val LegacyTaskBadgeOnContainer = Color(0xFFFFDAD6)
+
+@Composable
+internal fun <T> rememberTaskPlanSearchResults(
+    items: List<T>,
+    tokens: List<String>,
+    focused: Boolean,
+    locale: java.util.Locale,
+    text: (T) -> String
+): List<T> {
+    if (!focused && tokens.isEmpty()) return items
+    val index = remember(items, locale, text) { TaskPlanSearchIndex(items, text) }
+    LaunchedEffect(index) {
+        withContext(Dispatchers.Default) { index.prepare() }
+    }
+    return remember(index, tokens) { index.search(tokens) }
+}
 
 @Composable
 fun TaskScreen(
@@ -148,7 +167,8 @@ fun TaskScreen(
     val overdueTasks = remember(tasks, today) { tasks.filter { it.dueDate.isBefore(today) } }
     val todayTasks = remember(tasks, today) { tasks.filter { it.dueDate == today } }
     val upcomingTasks = remember(tasks, today) { tasks.filter { it.dueDate.isAfter(today) } }
-    val completedTasksSorted = remember(completedTasks, today) {
+    val completedTasksSorted = remember(completedTasks, today, expandCompleted) {
+        if (!expandCompleted) return@remember completedTasks
         completedTasks.sortedWith(
             compareBy<TaskEntity> { abs(ChronoUnit.DAYS.between(today, it.dueDate)) }
                 .thenBy { it.dueDate }

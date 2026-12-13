@@ -20,9 +20,9 @@ internal fun prepareSktjfLessonMerge(
 ): SktjfLessonPreparation {
     val term = when (document.term) { "S" -> TimetableTerm.FIRST; "F" -> TimetableTerm.SECOND; else -> return SktjfLessonPreparation.Blocked(SktjfLocalProjectionIssue.INVALID_PARTITION) }
     val decoded = if (state == null) null else runCatching {
-        SktjfSourceStateBackup.validate(state)
+        val validated = SktjfSourceStateBackup.validated(state)
         require(state.academicYear == document.academicYear && state.term == document.term && state.classId == document.classId)
-        SktjfBaselineCodec.decode(state.baselineJson) to SktjfSourceLinks.decode(state.linksJson)
+        validated.baseline to validated.links
     }.getOrElse { return SktjfLessonPreparation.Blocked(SktjfLocalProjectionIssue.INVALID_SOURCE_LINKS) }
     val baseline = decoded?.first?.lessons
     val projection = projectSktjfLocalTimetable(document.academicYear, term, document.classId, rows,
@@ -30,10 +30,11 @@ internal fun prepareSktjfLessonMerge(
     if (projection is SktjfLocalProjection.Blocked) return SktjfLessonPreparation.Blocked(projection.issue)
     val local = (projection as SktjfLocalProjection.Ready).timetable
     val additional = runCatching {
-        SktjfExtraLessonBackup.encode(extras) // Validate duplicates and every stored record before merging.
+        val data = SktjfScheduleData(emptyList(), extras)
+        SktjfExtraLessonBackup.validateList(extras, data)
         extras.map { extra ->
             require(extra.academicYear == document.academicYear && extra.term == document.term && extra.classId == document.classId)
-            val content = SktjfBaselineCodec.decode(extra.contentJson).lessons.lessons.getValue(extra.id)
+            val content = data.decode(extra.contentJson).lessons.lessons.getValue(extra.id)
             SktjfLocalLesson("extra:${extra.id}", extra.sourceLessonId, content)
         }
     }.getOrElse { return SktjfLessonPreparation.Blocked(SktjfLocalProjectionIssue.INVALID_SOURCE_LINKS) }

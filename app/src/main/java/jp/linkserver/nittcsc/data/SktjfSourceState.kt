@@ -3,6 +3,9 @@ package jp.linkserver.nittcsc.data
 import androidx.room.Entity
 import androidx.room.ColumnInfo
 import jp.linkserver.nittcsc.sktjf.SktjfBaselineCodec
+import jp.linkserver.nittcsc.sktjf.SktjfScheduleData
+import jp.linkserver.nittcsc.sktjf.SktjfSourceLink
+import jp.linkserver.nittcsc.sktjf.SktjfStoredBaseline
 import jp.linkserver.nittcsc.sktjf.SktjfSourceLinks
 import jp.linkserver.nittcsc.sktjf.parseSktjfRevision
 import org.json.JSONArray
@@ -46,12 +49,20 @@ internal fun encodeReplacedTimedSlots(slots: Set<Pair<Int, Int>>): String =
     } }.toString()
 
 internal object SktjfSourceStateBackup {
+    class Validated(val baseline: SktjfStoredBaseline, val links: List<SktjfSourceLink>)
+
     fun validate(state: SktjfSourceStateEntity) {
-        val baseline = SktjfBaselineCodec.decode(state.baselineJson)
+        validated(state)
+    }
+
+    fun validated(state: SktjfSourceStateEntity, data: SktjfScheduleData? = null): Validated {
+        val baseline = data?.decode(state.baselineJson) ?: SktjfBaselineCodec.decode(state.baselineJson)
         require(baseline.lessons.academicYear == state.academicYear && baseline.lessons.term == state.term && baseline.lessons.classId == state.classId)
         require(parseSktjfRevision(state.revision)?.let { it.year == state.academicYear && it.term == state.term } == true)
-        require(SktjfSourceLinks.decode(state.linksJson).all { it.sourceLessonId in baseline.lessons.lessons })
+        val links = SktjfSourceLinks.decode(state.linksJson)
+        require(links.all { it.sourceLessonId in baseline.lessons.lessons })
         decodeReplacedTimedSlots(state.replacedTimedSlotsJson)
+        return Validated(baseline, links)
     }
 
     fun encode(states: List<SktjfSourceStateEntity>): JSONArray {

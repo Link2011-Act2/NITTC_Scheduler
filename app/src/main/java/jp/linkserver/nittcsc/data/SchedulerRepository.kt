@@ -4,6 +4,7 @@ import jp.linkserver.nittcsc.logic.NittcAffiliationChange
 import jp.linkserver.nittcsc.logic.NittcAffiliationPlanner
 import jp.linkserver.nittcsc.logic.NittcAffiliationState
 import jp.linkserver.nittcsc.logic.sameSubject
+import jp.linkserver.nittcsc.logic.subjectIdentityKey
 import jp.linkserver.nittcsc.logic.linkedLessonSubjectRename
 import jp.linkserver.nittcsc.logic.isClearlyRelatedSubjectRename
 
@@ -26,19 +27,23 @@ import jp.linkserver.nittcsc.logic.resolveTimetableSlot
 import jp.linkserver.nittcsc.logic.resolveOrdinaryLesson
 import jp.linkserver.nittcsc.logic.firstSemesterRange
 import jp.linkserver.nittcsc.logic.formatExamPeriodLabel
-import jp.linkserver.nittcsc.logic.ClassSlot
 import jp.linkserver.nittcsc.logic.rebuildDayType
 import jp.linkserver.nittcsc.logic.shouldAdvanceAcademicYear
 import jp.linkserver.nittcsc.logic.timetableTermForDate
 import jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra
 import jp.linkserver.nittcsc.sktjf.SktjfExtraLessonDraft
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSchedule
-import jp.linkserver.nittcsc.sktjf.SktjfTimedSlotResult
+import jp.linkserver.nittcsc.sktjf.SktjfScheduleData
+import jp.linkserver.nittcsc.sktjf.SktjfExtraLessonResolver
+import jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule
 import jp.linkserver.nittcsc.sktjf.SktjfCycle
 import jp.linkserver.nittcsc.sktjf.editSktjfExtraLesson as editSktjfExtraLessonContent
 import jp.linkserver.nittcsc.sktjf.installedSktjfSources
 import jp.linkserver.nittcsc.sktjf.blockedSktjfApply
 import androidx.room.withTransaction
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -106,9 +111,7 @@ class SchedulerRepository(
     val longBreaksFlow: Flow<List<LongBreakEntity>> = dao.observeLongBreaks()
     val lessonsFlow: Flow<List<LessonEntity>> = dao.observeLessons()
     val tasksFlow: Flow<List<TaskEntity>> = dao.observeTasks()
-    val incompleteTasksFlow: Flow<List<TaskEntity>> = dao.observeIncompleteTasks()
     val plansFlow: Flow<List<PlanEntity>> = dao.observePlans()
-    val incompletePlansFlow: Flow<List<PlanEntity>> = dao.observeIncompletePlans()
     val syncProfileFlow: Flow<SyncProfileEntity?> = dao.observeSyncProfile()
     val syncRegisteredDevicesFlow: Flow<List<SyncRegisteredDeviceEntity>> = dao.observeSyncRegisteredDevices()
     val usageModeFlow: Flow<UsageModeEntity?> = dao.observeUsageMode()
@@ -270,11 +273,8 @@ class SchedulerRepository(
 
     suspend fun initialize(today: LocalDate = LocalDate.now()) {
         db.withTransaction {
-            var settings = dao.getSettings()
-            if (settings == null) {
-                settings = defaultSettings(today)
-                dao.upsertSettings(settings)
-            }
+            val stored = dao.getSettings()
+            var settings = stored ?: defaultSettings(today)
             val normalizedActiveYear = settings.activeAcademicYear.takeIf { it > 0 }
                 ?: academicYearForDate(settings.termStart)
             if (normalizedActiveYear != settings.activeAcademicYear) {
@@ -304,15 +304,15 @@ class SchedulerRepository(
             ) {
                 settings = settings.copy(enableAbTimetable = true, enableExamTimetable = true)
             }
-            dao.upsertSettings(settings)
-            if (ensureLessonRows(settings.activeAcademicYear, TimetableTerm.entries.toSet())) {
+            if (settings != stored) dao.upsertSettings(settings)
+            if (ensureLessonRows(settings.activeAcademicYear, TimetableTerm.entries.toSet(), settings.periodsPerDay)) {
                 touchSyncDatasetMeta(
                     *TimetableTerm.entries.map {
                         LessonSyncPartition(settings.activeAcademicYear, it).datasetKey
                     }.toTypedArray()
                 )
             }
-            syncDayTypes()
+            syncDayTypes(settings)
         }
     }
 
@@ -341,9 +341,10 @@ class SchedulerRepository(
             }
             val rowsChanged = ensureLessonRows(
                 settings.activeAcademicYear,
-                TimetableTerm.entries.toSet()
+                TimetableTerm.entries.toSet(),
+                settings.periodsPerDay
             )
-            syncDayTypes()
+            syncDayTypes(settings)
             if (advanced || rowsChanged) {
                 touchSyncDatasetMeta(DATASET_DAY_TYPES)
                 if (rowsChanged) touchSyncDatasetMeta(
@@ -372,7 +373,7 @@ class SchedulerRepository(
             dao.moveFirstTermLessonsToSecond(academicYear)
         }
 
-        ensureLessonRows(academicYear, TimetableTerm.entries.toSet())
+        ensureLessonRows(academicYear, TimetableTerm.entries.toSet(), settings.periodsPerDay)
         dao.upsertSettings(settings.copy(pendingLegacyTimetableYear = null))
         touchSyncDatasetMeta(
             LessonSyncPartition(academicYear, TimetableTerm.FIRST).datasetKey,
@@ -400,9 +401,10 @@ class SchedulerRepository(
             val targetAcademicYear = settings.activeAcademicYear + 1
             val rowsChanged = ensureLessonRows(
                 targetAcademicYear,
-                setOf(TimetableTerm.FIRST)
+                setOf(TimetableTerm.FIRST),
+                settings.periodsPerDay
             )
-            syncDayTypes()
+            syncDayTypes(settings)
             if (rowsChanged) {
                 touchSyncDatasetMeta(
                     LessonSyncPartition(targetAcademicYear, TimetableTerm.FIRST).datasetKey,
@@ -1131,10 +1133,12 @@ class SchedulerRepository(
         }
 
     suspend fun syncDayTypes() {
-        val settings = dao.getSettings() ?: return
+        syncDayTypes(dao.getSettings() ?: return)
+    }
+
+    private suspend fun syncDayTypes(settings: SettingsEntity) {
         val longBreaks = dao.getLongBreaksOnce()
         val breakRanges = longBreaks.map { it.startDate..it.endDate }
-        val existing = dao.getDayTypesOnce().associateBy { it.date }
 
         val activeAcademicYear = settings.activeAcademicYear.takeIf { it > 0 }
             ?: academicYearForDate(settings.termStart)
@@ -1148,42 +1152,24 @@ class SchedulerRepository(
             }
         }
 
+        val existing = dao.getDayTypesInRange(
+            ranges.minOf { it.start }, ranges.maxOf { maxOf(it.start, it.endInclusive) }
+        ).associateBy { it.date }
         val rebuilt = mutableListOf<DayTypeEntity>()
         for (date in ranges.flatMap { range -> range.start.toDateRange(range.endInclusive) }.distinct()) {
             val autoHoliday = isAutoHoliday(date, breakRanges)
             val manual = existing[date]
-            rebuilt += rebuildDayType(date, manual, autoHoliday)
+            val next = rebuildDayType(date, manual, autoHoliday)
+            if (next != manual) rebuilt += next
         }
 
-        dao.upsertDayTypes(rebuilt)
+        if (rebuilt.isNotEmpty()) dao.upsertDayTypes(rebuilt)
     }
 
     suspend fun generateLessons(range: ExportRange, today: LocalDate = LocalDate.now()): List<GeneratedLesson> {
         syncDayTypes()
 
         val settings = dao.getSettings() ?: return emptyList()
-        val mode = dao.getUsageMode()?.mode?.let { value -> SchedulerUsageMode.entries.firstOrNull { it.name == value } }
-        val profiles = dao.getNittcProfilesOnce()
-        val extraLessons = dao.getSktjfExtraLessons()
-        val storedLessons = dao.getLessonsOnce()
-        val selectionGroups = dao.getSktjfSelectionGroups()
-        val sources = dao.getSktjfSourceStates()
-        val extraResolver = jp.linkserver.nittcsc.sktjf.SktjfExtraLessonResolver.create(mode, profiles, extraLessons, selectionGroups, sources)
-        val electiveSchedule = jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule.create(mode, profiles, selectionGroups, extraLessons, sources)
-        val timedSchedule = SktjfTimedSchedule.create(mode, profiles, sources, storedLessons, extraLessons)
-        val dayTypeMap = dao.getEffectiveDayTypes().associateBy { it.date }
-        val lessons = storedLessons.map { it.forTimetable(settings.enableAbTimetable) }
-            .associateBy { it.lessonKey() }
-        val cancelledLessons = dao.getCancelledLessonsOnce()
-            .mapTo(mutableSetOf()) { it.date to it.slotIndex }
-        val examLessonsByDate = dao.getExamLessonsOnce().groupBy { it.date }
-        val examScheduleDates = dao.getExamDaySchedulesOnce()
-            .map { it.date }
-            .filterTo(mutableSetOf()) { date ->
-                settings.enableExamTimetable && examLessonsByDate[date].orEmpty().any { it.hasEnteredContent() } &&
-                    dayTypeMap[date]?.holidaySpecialLabel?.usesExamTimetable == true
-            }
-
         val dateBounds = when (range) {
             is ExportRange.Custom -> range.start..range.end
             is ExportRange.ThisWeek -> {
@@ -1201,11 +1187,37 @@ class SchedulerRepository(
 
         if (dateBounds.start > dateBounds.endInclusive) return emptyList()
 
+        val start = dateBounds.start
+        val end = dateBounds.endInclusive
+        val mode = dao.getUsageMode()?.mode?.let { value -> SchedulerUsageMode.entries.firstOrNull { it.name == value } }
+        val data = SktjfScheduleData.load(dao, mode)
+        val storedLessons = dao.getLessonsOnce()
+        val extraResolver = SktjfExtraLessonResolver.create(mode, data)
+        val electiveSchedule = SktjfElectiveSchedule.create(mode, data)
+        val timedSchedule = SktjfTimedSchedule.create(mode, data, storedLessons)
+        val dayTypeMap = dao.getEffectiveDayTypesInRange(mode == SchedulerUsageMode.NITTC, start, end)
+            .associateBy { it.date }
+        val lessons = storedLessons.map { it.forTimetable(settings.enableAbTimetable) }
+            .associateBy { it.lessonKey() }
+        val cancelledLessons = dao.getCancelledLessonsInRange(start, end)
+            .mapTo(mutableSetOf()) { it.date to it.slotIndex }
+        val examLessonsByDate = if (settings.enableExamTimetable) {
+            dao.getExamLessonsInRange(start, end).groupBy { it.date }
+        } else emptyMap()
+        val examScheduleDates = if (examLessonsByDate.isEmpty()) emptySet() else {
+            dao.getExamDaySchedulesInRange(start, end).mapNotNullTo(mutableSetOf()) { schedule ->
+                schedule.date.takeIf { date ->
+                    examLessonsByDate[date].orEmpty().any { it.hasEnteredContent() } &&
+                        dayTypeMap[date]?.holidaySpecialLabel?.usesExamTimetable == true
+                }
+            }
+        }
+
         val slots = settings.basicClassSlots()
-        val changedLessons = dao.getChangedLessonsInRange(dateBounds.start, dateBounds.endInclusive)
+        val changedLessons = dao.getChangedLessonsInRange(start, end)
             .associateBy { it.date to it.slotIndex }
         val regular = buildList {
-            for (date in dateBounds.start.toDateRange(dateBounds.endInclusive)) {
+            for (date in start.toDateRange(end)) {
                 if (date in examScheduleDates) {
                     examLessonsByDate[date].orEmpty()
                         .sortedBy { it.slotIndex }
@@ -1261,14 +1273,16 @@ class SchedulerRepository(
                 }
             }
         }
+        if (extraResolver.isEmpty()) return regular
         val extras = jp.linkserver.nittcsc.sktjf.additionalCalendarLessons(dateBounds, settings, slots,
             dayTypeMap, cancelledLessons, examScheduleDates, extraResolver).filterNot { item ->
             val day = dayTypeMap[item.date]
             val effective = day?.overrideLessonDayOfWeek ?: item.date.dayOfWeek.value
             val cycle = if ((day?.overrideLessonDayType ?: day?.dayType) == DayType.B) SktjfCycle.B else SktjfCycle.A
             val term = timetableTermForDate(item.date, settings.enableSemesterTimetables, settings.secondTermStartMonth, settings.secondTermStartDay)
-            timedSchedule.resolve(academicYearForDate(item.date), term, effective, item.slot.index + 1, item.date, cycle) is SktjfTimedSlotResult.Managed
+            timedSchedule.manages(academicYearForDate(item.date), term, effective, item.slot.index + 1, cycle)
         }
+        if (extras.isEmpty()) return regular
         return (regular + extras).sortedWith(compareBy({ it.date }, { it.slot.index }, { it.extraLessonId ?: "" }))
     }
 
@@ -1276,15 +1290,15 @@ class SchedulerRepository(
         val settings = dao.getSettings() ?: return
         val activeAcademicYear = settings.activeAcademicYear.takeIf { it > 0 }
             ?: academicYearForDate(settings.termStart)
-        ensureLessonRows(activeAcademicYear, TimetableTerm.entries.toSet())
+        ensureLessonRows(activeAcademicYear, TimetableTerm.entries.toSet(), settings.periodsPerDay)
     }
 
     private suspend fun ensureLessonRows(
         academicYear: Int,
-        timetableTerms: Set<TimetableTerm>
+        timetableTerms: Set<TimetableTerm>,
+        periodsPerDay: Int
     ): Boolean {
-        val periodsPerDay = dao.getSettings()?.periodsPerDay ?: 4
-        val existing = dao.getLessonsOnce().associateBy { it.lessonKey() }
+        val existing = dao.getLessonKeys(academicYear).toHashSet()
         var changed = false
         for (timetableTerm in timetableTerms) {
             for (day in 1..5) {
@@ -1315,39 +1329,6 @@ class SchedulerRepository(
             }
         }
         return changed
-    }
-
-    private suspend fun resolveBaseLessonForDate(date: LocalDate, slotIndex: Int): ResolvedLesson? {
-        if (date.dayOfWeek.value !in 1..5) return null
-        val dayTypeEntity = dao.getEffectiveDayType(date)
-        val dayType = dayTypeEntity?.dayType ?: DayType.A
-        if (dayType == DayType.HOLIDAY) return null
-        val lessonDayOfWeek = dayTypeEntity?.overrideLessonDayOfWeek ?: date.dayOfWeek.value
-        val lessonDayType = dayTypeEntity?.overrideLessonDayType ?: dayType
-        val settings = dao.getSettings()
-        val timetableTerm = timetableTermForDate(
-            date,
-            settings?.enableSemesterTimetables == true,
-            settings?.secondTermStartMonth ?: 10,
-            settings?.secondTermStartDay ?: 1
-        )
-        val lesson = dao.getLesson(
-            academicYearForDate(date),
-            timetableTerm,
-            lessonDayOfWeek,
-            slotIndex
-        ) ?: return null
-        return resolveOrdinaryLesson(lesson.forTimetable(settings?.enableAbTimetable != false), lessonDayType)
-    }
-
-    private suspend fun resolveEffectiveLessonForDate(date: LocalDate, slotIndex: Int): ResolvedLesson? {
-        if (date.dayOfWeek.value !in 1..5) return null
-        val dayType = dao.getEffectiveDayType(date)?.dayType ?: DayType.A
-        if (dayType == DayType.HOLIDAY) return null
-        return applyChangedLesson(
-            baseLesson = resolveBaseLessonForDate(date, slotIndex),
-            changedLesson = dao.getChangedLesson(date, slotIndex)
-        )
     }
 
     private fun defaultSettings(today: LocalDate): SettingsEntity {
@@ -1629,8 +1610,8 @@ class SchedulerRepository(
         fromTime: LocalTime = LocalTime.now()
     ): Pair<LocalDate, LocalTime>? {
         val settings = dao.getSettings() ?: return null
-        return findLessonDateTime(subject, teacher.takeIf { useTeacherMatching }, fromDate.toDateRange(settings.termEnd),
-            settings.basicClassSlots()) { date, time -> date != fromDate || time >= fromTime }
+        return findLessonDateTime(subject, teacher.takeIf { useTeacherMatching }, settings,
+            fromDate, maxOf(fromDate, settings.termEnd)) { date, time -> date != fromDate || time >= fromTime }
     }
 
     suspend fun calculatePreviousLessonDateTime(
@@ -1641,9 +1622,8 @@ class SchedulerRepository(
         currentTime: LocalTime = LocalTime.now()
     ): Pair<LocalDate, LocalTime>? {
         val settings = dao.getSettings() ?: return null
-        val dates = generateSequence(fromDate) { it.minusDays(1) }.takeWhile { it >= settings.termStart }
-        return findLessonDateTime(subject, teacher.takeIf { useTeacherMatching }, dates,
-            settings.basicClassSlots().sortedByDescending { it.index }) { date, time -> date != fromDate || time < currentTime }
+        return findLessonDateTime(subject, teacher.takeIf { useTeacherMatching }, settings,
+            settings.termStart, fromDate, reverse = true) { date, time -> date != fromDate || time < currentTime }
     }
 
     suspend fun calculateNextLessonDateTimeSkipCurrent(
@@ -1655,54 +1635,74 @@ class SchedulerRepository(
     ): Pair<LocalDate, LocalTime>? {
         val settings = dao.getSettings() ?: return null
         // 当日の次の時限を優先し、翌日からは期間末までを調べる。
-        val dates = sequence {
-            yield(fromDate)
-            yieldAll(fromDate.plusDays(1).toDateRange(settings.termEnd))
-        }
-        return findLessonDateTime(subject, teacher.takeIf { useTeacherMatching }, dates,
-            settings.basicClassSlots()) { date, time -> date != fromDate || time > currentTime }
+        return findLessonDateTime(subject, teacher.takeIf { useTeacherMatching }, settings,
+            fromDate, maxOf(fromDate.plusDays(1), settings.termEnd)) { date, time -> date != fromDate || time > currentTime }
     }
 
     private suspend fun findLessonDateTime(
         subject: String,
         teacher: String?,
-        dates: Sequence<LocalDate>,
-        slots: List<ClassSlot>,
+        settings: SettingsEntity,
+        start: LocalDate,
+        end: LocalDate,
+        reverse: Boolean = false,
         include: (LocalDate, LocalTime) -> Boolean
-    ): Pair<LocalDate, LocalTime>? {
-        var subjectMatch: Pair<LocalDate, LocalTime>? = null
-        for (date in dates) {
-            if (date.dayOfWeek.value !in 1..5 || dao.getEffectiveDayType(date)?.dayType == DayType.HOLIDAY) continue
-            for (slot in slots) {
-                if (!include(date, slot.start) || dao.getCancelledLesson(date, slot.index) != null) continue
-                val resolved = resolveEffectiveLessonForDate(date, slot.index) ?: continue
-                if (!lessonMatchesSearch(resolved, subject, teacher, requireTeacherMatch = false)) continue
-                val match = date to slot.start
-                if (teacher.isNullOrBlank() || lessonMatchesSearch(resolved, subject, teacher, requireTeacherMatch = true))
-                    return match
-                if (subjectMatch == null) subjectMatch = match
+    ): Pair<LocalDate, LocalTime>? = withContext(Dispatchers.Default) {
+        if (end < start || subject.isBlank()) return@withContext null
+        val subjectKey = subjectIdentityKey(subject)
+        val teacherName = teacher?.trim().orEmpty()
+        val rows = dao.getLessonsForYears(academicYearForDate(start), academicYearForDate(end))
+            .associate { it.lessonKey() to it.forTimetable(settings.enableAbTimetable) }
+        val changed = dao.getChangedLessonsInRange(start, end).associateBy { it.date to it.slotIndex }
+        val hasSubject = rows.values.any { row ->
+            when (row.mode) {
+                LessonMode.WEEKLY -> subjectIdentityKey(row.weeklySubject) == subjectKey
+                LessonMode.ALTERNATING -> subjectIdentityKey(row.aSubject) == subjectKey ||
+                    subjectIdentityKey(row.bSubject) == subjectKey
             }
         }
-        return subjectMatch
+        if (!hasSubject && changed.values.none { subjectIdentityKey(it.subject) == subjectKey }) return@withContext null
+
+        val slots = settings.basicClassSlots().let { if (reverse) it.asReversed() else it }
+        val cancelled = dao.getCancelledLessonsInRange(start, end).mapTo(hashSetOf()) { it.date to it.slotIndex }
+        val nittc = dao.getUsageMode()?.mode == SchedulerUsageMode.NITTC.name
+        // 直近の1週間で見つかれば、残りの学期の日付行は読み込まない。
+        val windows = when {
+            end.toEpochDay() - start.toEpochDay() < 7 -> listOf(start to end)
+            reverse -> listOf(end.minusDays(6) to end, start to end.minusDays(7))
+            else -> listOf(start to start.plusDays(6), start.plusDays(7) to end)
+        }
+        var subjectMatch: Pair<LocalDate, LocalTime>? = null
+        for ((from, to) in windows) {
+            val byDate = dao.getEffectiveDayTypesInRange(nittc, from, to).associateBy { it.date }
+            val dates = if (reverse) generateSequence(to) { it.minusDays(1) }.takeWhile { it >= from }
+                else from.toDateRange(to)
+            for (date in dates) {
+                ensureActive()
+                val day = byDate[date]
+                if (date.dayOfWeek.value !in 1..5 || day?.dayType == DayType.HOLIDAY) continue
+                val weekday = day?.overrideLessonDayOfWeek ?: date.dayOfWeek.value
+                val type = day?.overrideLessonDayType ?: day?.dayType ?: DayType.A
+                val year = academicYearForDate(date)
+                val term = timetableTermForDate(date, settings.enableSemesterTimetables,
+                    settings.secondTermStartMonth, settings.secondTermStartDay)
+                for (slot in slots) {
+                    val key = date to slot.index
+                    if (!include(date, slot.start) || key in cancelled) continue
+                    val row = rows[LessonKey(year, term, weekday, slot.index)]
+                    val resolved = applyChangedLesson(row?.let { resolveOrdinaryLesson(it, type) }, changed[key]) ?: continue
+                    if (subjectIdentityKey(resolved.subject) != subjectKey) continue
+                    val match = date to slot.start
+                    if (teacherName.isEmpty() || teacherMatchesSearch(resolved.teacher, teacherName)) return@withContext match
+                    if (subjectMatch == null) subjectMatch = match
+                }
+            }
+        }
+        subjectMatch
     }
 
-    private fun lessonMatchesSearch(
-        resolved: ResolvedLesson,
-        subject: String,
-        teacher: String?,
-        requireTeacherMatch: Boolean
-    ): Boolean {
-        val normalizedResolvedSubject = resolved.subject.trim()
-        val normalizedSubject = subject.trim()
-        if (normalizedResolvedSubject.isBlank() || normalizedSubject.isBlank()) return false
-        if (!sameSubject(normalizedResolvedSubject, normalizedSubject)) return false
-
-        if (!requireTeacherMatch) return true
-
-        val normalizedTeacher = teacher?.trim().orEmpty()
-        if (normalizedTeacher.isBlank()) return true
-
-        val resolvedTeacher = resolved.teacher.trim()
+    private fun teacherMatchesSearch(teacher: String, normalizedTeacher: String): Boolean {
+        val resolvedTeacher = teacher.trim()
         if (resolvedTeacher.equals(normalizedTeacher, ignoreCase = true)) return true
 
         val resolvedTeacherCandidates = resolvedTeacher

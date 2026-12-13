@@ -1,6 +1,6 @@
 package jp.linkserver.nittcsc.widget
 
-import jp.linkserver.nittcsc.data.getEffectiveDayTypes
+import jp.linkserver.nittcsc.data.getEffectiveDayTypesInRange
 import jp.linkserver.nittcsc.logic.sameSubject
 
 import android.content.Context
@@ -34,7 +34,7 @@ import jp.linkserver.nittcsc.logic.generateClassSlots
 import jp.linkserver.nittcsc.logic.timetableTermForDate
 import jp.linkserver.nittcsc.sktjf.SktjfExtraLessonResolver
 import jp.linkserver.nittcsc.sktjf.SktjfTimedSchedule
-import jp.linkserver.nittcsc.sktjf.SktjfTimedSlotResult
+import jp.linkserver.nittcsc.sktjf.SktjfScheduleData
 import jp.linkserver.nittcsc.sktjf.SktjfCycle
 import jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule
 import jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult
@@ -71,32 +71,54 @@ data class NextLessonWidgetEntry(
 )
 
 object WidgetDataHelper {
+    private const val NEXT_LESSON_DAYS = 14
+
+    internal suspend fun loadTasks(context: Context, limit: Int): List<TaskEntity> =
+        AppDatabase.getInstance(context).schedulerDao().getUpcomingTasks(limit)
 
     suspend fun load(context: Context): WidgetData {
+        val today = LocalDate.now()
+        // 今日の時間割の印は、期限を問わずその授業の未完了項目を対象にする。
+        return load(context, today, today, today, allDueDates = true)
+    }
+
+    internal suspend fun loadWeek(context: Context): WidgetData {
+        val today = LocalDate.now()
+        val monday = today.with(DayOfWeek.MONDAY)
+        return load(context, today, monday, monday.plusDays(6))
+    }
+
+    internal suspend fun loadForNextLesson(context: Context): WidgetData {
+        val today = LocalDate.now()
+        return load(context, today, today, today.plusDays(NEXT_LESSON_DAYS.toLong()))
+    }
+
+    private suspend fun load(
+        context: Context, today: LocalDate, start: LocalDate, end: LocalDate, allDueDates: Boolean = false
+    ): WidgetData {
         val db = AppDatabase.getInstance(context)
         val dao = db.schedulerDao()
-        val today = LocalDate.now()
 
         val settings = dao.getSettings()
         val mode = dao.getUsageMode()?.mode?.let { value -> SchedulerUsageMode.entries.firstOrNull { it.name == value } }
-        val profiles = dao.getNittcProfilesOnce()
-        val extraLessons = dao.getSktjfExtraLessons()
-        val groups = dao.getSktjfSelectionGroups()
-        val states = dao.getSktjfSourceStates()
-        val extraResolver = runCatching { SktjfExtraLessonResolver.create(mode, profiles, extraLessons, groups, states) }.getOrNull()
-        val electiveSchedule = runCatching { SktjfElectiveSchedule.create(mode, profiles, groups, extraLessons, states) }.getOrNull()
-        val dayTypes = dao.getEffectiveDayTypes().map { it.forTimetable(settings?.enableAbTimetable != false) }
+        val data = SktjfScheduleData.load(dao, mode)
+        val extraResolver = runCatching { SktjfExtraLessonResolver.create(mode, data) }.getOrNull()
+        val electiveSchedule = runCatching { SktjfElectiveSchedule.create(mode, data) }.getOrNull()
+        val dayTypes = dao.getEffectiveDayTypesInRange(mode == SchedulerUsageMode.NITTC, start, end)
+            .map { it.forTimetable(settings?.enableAbTimetable != false) }
         val dayTypeEntities = dayTypes.associateBy { it.date }
         val dayTypeMap = dayTypes.associate { it.date to it.dayType }
-        val cancelledLessons = dao.getCancelledLessonsOnce().map { it.date to it.slotIndex }.toSet()
-        val changedLessons = dao.getChangedLessonsOnce().associateBy { it.date to it.slotIndex }
+        val cancelledLessons = dao.getCancelledLessonsInRange(start, end).mapTo(hashSetOf()) { it.date to it.slotIndex }
+        val changedLessons = dao.getChangedLessonsInRange(start, end).associateBy { it.date to it.slotIndex }
         val storedLessons = dao.getLessonsOnce()
-        val timedSchedule = SktjfTimedSchedule.create(mode, profiles, states, storedLessons, extraLessons)
+        val timedSchedule = SktjfTimedSchedule.create(mode, data, storedLessons)
         val lessons = storedLessons.map { it.forTimetable(settings?.enableAbTimetable != false) }.associateBy { it.lessonKey() }
-        val examDaySchedules = dao.getExamDaySchedulesOnce().filter { settings?.enableExamTimetable != false }.associateBy { it.date }
-        val examLessons = dao.getExamLessonsOnce().filter { settings?.enableExamTimetable != false }.associateBy { it.date to it.slotIndex }
-        val incompleteTasks = dao.getIncompleteTasksOnce()
-        val incompletePlans = dao.getIncompletePlansOnce()
+        val examsEnabled = settings?.enableExamTimetable != false
+        val examDaySchedules = if (examsEnabled) dao.getExamDaySchedulesInRange(start, end).associateBy { it.date } else emptyMap()
+        val examLessons = if (examDaySchedules.isEmpty()) emptyMap() else
+            dao.getExamLessonsInRange(start, end).associateBy { it.date to it.slotIndex }
+        val incompleteTasks = if (allDueDates) dao.getIncompleteTasksOnce() else dao.getIncompleteTasksInRange(start, end)
+        val incompletePlans = if (allDueDates) dao.getIncompletePlansOnce() else dao.getIncompletePlansInRange(start, end)
 
         val classSlots = if (settings != null) generateClassSlots(
             periodsPerDay = settings.periodsPerDay,
@@ -225,8 +247,8 @@ object WidgetDataHelper {
         val cycle = if ((day.overrideLessonDayType ?: day.dayType) == DayType.B) SktjfCycle.B else SktjfCycle.A
         val term = timetableTermForDate(date, data.settings?.enableSemesterTimetables == true,
             data.settings?.secondTermStartMonth ?: 10, data.settings?.secondTermStartDay ?: 1)
-        if (data.timedSchedule?.resolve(academicYearForDate(date), term, day.overrideLessonDayOfWeek ?: date.dayOfWeek.value,
-                slotIndex + 1, date, cycle) is SktjfTimedSlotResult.Managed) return listOfNotNull(base)
+        if (data.timedSchedule?.manages(academicYearForDate(date), term, day.overrideLessonDayOfWeek ?: date.dayOfWeek.value,
+                slotIndex + 1, cycle) == true) return listOfNotNull(base)
         val extra = data.extraResolver?.lessonsOn(date, slotIndex + 1, day,
             data.settings?.enableSemesterTimetables == true, data.settings?.secondTermStartMonth ?: 10,
             data.settings?.secondTermStartDay ?: 1).orEmpty().map {
@@ -236,8 +258,10 @@ object WidgetDataHelper {
         return listOfNotNull(base) + extra
     }
 
-    fun resolveLesson(data: WidgetData, date: LocalDate, slotIndex: Int): ResolvedLesson? {
-        val lessons = resolveLessons(data, date, slotIndex)
+    fun resolveLesson(data: WidgetData, date: LocalDate, slotIndex: Int): ResolvedLesson? =
+        combinedLesson(resolveLessons(data, date, slotIndex))
+
+    internal fun combinedLesson(lessons: List<ResolvedLesson>): ResolvedLesson? {
         return when (lessons.size) {
             0 -> null
             1 -> lessons.single()
@@ -263,15 +287,15 @@ object WidgetDataHelper {
         val now = LocalTime.now()
         val nowMinuteOfDay = now.hour * 60 + now.minute
         val todayEndMinute = effectiveSchoolEndMinuteOfDay(data)
-        for (dayOffset in 0..14) {
+        for (dayOffset in 0..NEXT_LESSON_DAYS) {
             val date = data.today.plusDays(dayOffset.toLong())
             if (date == data.today && nowMinuteOfDay >= todayEndMinute) continue
             val isExamDate = isExamScheduleDate(data, date)
             for (slot in classSlotsForDate(data, date)) {
                 if (!isExamDate && data.cancelledLessons.contains(date to slot.index)) continue
                 if (date == data.today && !slot.end.isAfter(now)) continue
-                val lesson = resolveLesson(data, date, slot.index) ?: continue
                 val individualLessons = resolveLessons(data, date, slot.index)
+                val lesson = combinedLesson(individualLessons) ?: continue
                 return NextLessonWidgetEntry(
                     date = date,
                     slot = slot,

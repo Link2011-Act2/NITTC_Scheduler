@@ -27,13 +27,13 @@ internal class SchedulerBackup(private val db: AppDatabase, private val data: Sc
         val operation = File(directory, session)
         check(operation.mkdir())
         try {
-            val (json, blobs) = db.withTransaction {
-                val json = data.exportAllData(includeAttachments = true)
-                val blobs = uniqueAttachmentRefs(JSONObject(json).allAttachmentRefs())
+            val (root, blobs) = db.withTransaction {
+                val root = data.buildExportRoot(includeAttachments = true)
+                val blobs = uniqueAttachmentRefs(root.allAttachmentRefs())
                 if (blobs.isNotEmpty()) store.pin(session, blobs)
-                json to blobs
+                root to blobs
             }
-            val bytes = json.toByteArray()
+            val bytes = root.toString(2).toByteArray()
             require(bytes.size <= MAX_JSON)
             val extension = if (blobs.isEmpty()) "json" else "zip"
             val file = File(operation, "nittcsc_settings_${LocalDateTime.now().format(stamp)}.$extension")
@@ -117,7 +117,8 @@ internal class SchedulerBackup(private val db: AppDatabase, private val data: Sc
                 require(manifest.getString("format") == FORMAT && manifest.getInt("version") == 1)
                 val json = zipFile.getInputStream(entries.getValue("backup.json")).use { readJson(it, MAX_JSON) }
                 require(digest(json.toByteArray()) == manifest.getString("backupSha256"))
-                val blobs = uniqueAttachmentRefs(JSONObject(json).allAttachmentRefs())
+                val root = JSONObject(json)
+                val blobs = uniqueAttachmentRefs(root.allAttachmentRefs())
                 val declared = manifest.getJSONArray("blobs")
                 require(blobs.isNotEmpty() && blobs.size == declared.length() && entries.size == blobs.size + 2)
                 val expected = blobs.associate { it.sha256 to it.size }
@@ -133,7 +134,7 @@ internal class SchedulerBackup(private val db: AppDatabase, private val data: Sc
                     require(entry.size == ref.size)
                     zipFile.getInputStream(entry).use { store.ingest(it, session, ref.name, ref.mime, ref.size, ref.sha256) }
                 }
-                data.importAllData(json, requireSettings, expected)
+                data.importAllData(root, requireSettings, expected)
             }
         } finally {
             archive.delete()

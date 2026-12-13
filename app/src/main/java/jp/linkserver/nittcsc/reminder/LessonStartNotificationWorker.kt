@@ -409,8 +409,7 @@ class LessonStartNotificationWorker(
         suspend fun rescheduleAll(context: Context, forceWorkUpdate: Boolean = false) = rescheduleMutex.withLock {
             val appContext = context.applicationContext
             val dao = AppDatabase.getInstance(appContext).schedulerDao()
-            val schedule = EffectiveSchoolSchedule.load(dao) ?: return@withLock
-            val settings = schedule.settings
+            val settings = dao.getSettings() ?: return@withLock
             val preferences = appContext.getSharedPreferences(ALARM_PREFERENCES, Context.MODE_PRIVATE)
             val workManager = WorkManager.getInstance(appContext)
             if (!preferences.contains(PLAN_KEY)) {
@@ -435,8 +434,9 @@ class LessonStartNotificationWorker(
             val next = org.json.JSONObject()
             val today = LocalDate.now()
             val now = LocalDateTime.now()
-            val exclusions = dao.getLessonNotificationExclusionsOnce()
             if (settings.lessonStartNotificationEnabled) {
+                val schedule = EffectiveSchoolSchedule.load(dao, settings)
+                val exclusions = dao.getLessonNotificationExclusionsOnce()
                 val end = minOf(settings.termEnd, today.plusDays(HORIZON_DAYS))
                 var date = maxOf(today, settings.termStart)
                 while (date <= end) {

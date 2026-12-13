@@ -2,6 +2,8 @@ package jp.linkserver.nittcsc.logic
 
 import jp.linkserver.nittcsc.data.PlanEntity
 import jp.linkserver.nittcsc.data.TaskEntity
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -9,6 +11,26 @@ import java.time.LocalDate
 
 class TaskPlanSearchTest {
     private val date = LocalDate.of(2026, 7, 13)
+
+    @Test fun repeatedQueriesReuseOnlyTheCurrentListAndPreserveOrder() = runBlocking {
+        val task = TaskEntity(subject = "情報Ⅲ", title = "レポート", dueDate = date, createdDate = date)
+        val items = listOf(task.copy(id = 2), task.copy(id = 1), task.copy(id = 3, subject = "英語"))
+        var conversions = 0
+        val index = TaskPlanSearchIndex(items) { conversions++; it.searchText() }
+        assertEquals(items, index.search(emptyList()))
+        assertEquals(0, conversions)
+        index.prepare()
+        for (query in listOf("レ", "レポート 情報III", "課題", "月曜", "予定", "英語")) {
+            val tokens = tokenizeSearchQuery(query)
+            assertEquals(items.filter { it.matchesTaskPlanSearch(tokens) }, index.search(tokens))
+        }
+        assertEquals(items.size, conversions)
+        val updated = TaskPlanSearchIndex(listOf(task.copy(subject = "数学")), TaskEntity::searchText)
+        assertTrue(updated.search(tokenizeSearchQuery("情報")).isEmpty())
+        val plan = PlanEntity(subject = "数学", title = "面談", dueDate = date, createdDate = date)
+        val plans = TaskPlanSearchIndex(listOf(plan), PlanEntity::searchText)
+        assertEquals(listOf(plan), plans.search(tokenizeSearchQuery("予定 面談")))
+    }
 
     @Test fun subjectSearchFindsEitherRomanRepresentation() {
         val task = TaskEntity(subject = "数学Ⅳ", title = "課題", dueDate = date, createdDate = date)

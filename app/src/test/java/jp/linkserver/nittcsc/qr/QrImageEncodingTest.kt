@@ -11,6 +11,18 @@ import java.util.Random
 import javax.imageio.ImageIO
 
 class QrImageEncodingTest {
+    @Test fun reusedBufferOverwritesEveryPixelOfThePreviousFrame() {
+        val side = 256
+        val target = IntArray(side * side) { 0x12345678 }
+        for (frame in listOf("first frame", "different content".repeat(30), "last")) {
+            assertSame(target, QrImageEncoding.pixels(frame, side, target))
+            val matrix = QrImageEncoding.matrix(frame, side)
+            val expected = IntArray(side * side) { if (matrix[it % side, it / side]) 0xff000000.toInt() else -1 }
+            assertArrayEquals(expected, target)
+        }
+        assertThrows(IllegalArgumentException::class.java) { QrImageEncoding.pixels("short", side, IntArray(1)) }
+    }
+
     @Test fun smallerCameraQrUsesFewerModulesAndDecodesAtLowResolution() {
         val original = Base64.getEncoder().encodeToString(ByteArray(2100).also { Random(52).nextBytes(it) })
         val transfer = QrShareCodec.create(original).copy(id = "4".repeat(32))

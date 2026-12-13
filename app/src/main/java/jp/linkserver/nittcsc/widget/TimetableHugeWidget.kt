@@ -43,7 +43,7 @@ private val WidgetCancelledTextColor = ColorProvider(ComposeColor(0xFF8A949B))
 
 class TimetableHugeWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val data = WidgetDataHelper.load(context)
+        val data = WidgetDataHelper.loadWeek(context)
         provideContent {
             GlanceTheme {
                 Content(data)
@@ -181,8 +181,8 @@ private fun Content(data: WidgetData) {
                     if (index > 0) {
                         Spacer(modifier = GlanceModifier.width(2.dp))
                     }
-                    val lesson = WidgetDataHelper.resolveLesson(data, date, slot.index)
                     val individualLessons = WidgetDataHelper.resolveLessons(data, date, slot.index)
+                    val lesson = WidgetDataHelper.combinedLesson(individualLessons)
                     val isExamDate = WidgetDataHelper.isExamScheduleDate(data, date)
                     val isCancelled = !isExamDate && data.cancelledLessons.contains(date to slot.index)
                     val hasTasks = individualLessons.any { WidgetDataHelper.hasTasksForDate(data, date, it) }

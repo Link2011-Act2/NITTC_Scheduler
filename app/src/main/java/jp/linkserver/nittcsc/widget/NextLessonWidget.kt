@@ -39,7 +39,7 @@ private val WidgetPlanColor = ColorProvider(ComposeColor(0xFF2E86C1))
 
 class NextLessonWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val data = WidgetDataHelper.load(context)
+        val data = WidgetDataHelper.loadForNextLesson(context)
         provideContent {
             GlanceTheme {
                 Content(data)
