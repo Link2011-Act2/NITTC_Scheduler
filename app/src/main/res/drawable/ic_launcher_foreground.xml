@@ -1,4 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
-    android:src="@drawable/icon_doc"
-    android:gravity="fill" />
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="3000"
+    android:viewportHeight="3000">
+    <!-- The original 2000-unit SVG fills the center 72dp of the 108dp layer. -->
+    <group
+        android:scaleX="49.05527"
+        android:scaleY="49.05527"
+        android:translateX="911.33685"
+        android:translateY="911.33685">
+        <path
+            android:fillColor="#E3E3E3"
+            android:pathData="M8.35,22L6.5,21.25L7.95,17.73C6.183,17.263 4.75,16.313 3.65,14.88C2.55,13.447 2,11.82 2,10L2,6C2,4.9 2.393,3.957 3.18,3.17C3.967,2.383 4.907,1.993 6,2C6.367,2 6.717,2.063 7.05,2.19C7.383,2.317 7.717,2.447 8.05,2.58L14,5L10,6.5L10,8L21,15L22,20L20,20L19,18L14,18L14,22L12,22L12,18L10,18L8.35,22ZM10,16L18.82,16L17.25,15L10,15C8.9,15 7.96,14.607 7.18,13.82C6.4,13.033 6.007,12.093 6,11L8,11C8,11.547 8.197,12.017 8.59,12.41C8.983,12.803 9.453,13 10,13L14.13,13L8,9.1L8,6C8,5.453 7.803,4.983 7.41,4.59C7.017,4.197 6.547,4 6,4C5.453,4 4.983,4.197 4.59,4.59C4.197,4.983 4,5.453 4,6L4,10C4,11.667 4.583,13.083 5.75,14.25C6.917,15.417 8.333,16 10,16ZM5.29,6.71C5.097,6.523 5,6.287 5,6C5,5.713 5.097,5.477 5.29,5.29C5.483,5.103 5.72,5.007 6,5C6.28,4.993 6.517,5.09 6.71,5.29C6.903,5.49 7,5.727 7,6C7,6.273 6.903,6.51 6.71,6.71C6.517,6.91 6.28,7.007 6,7C5.72,7 5.483,6.903 5.29,6.71Z" />
+    </group>
+</vector>

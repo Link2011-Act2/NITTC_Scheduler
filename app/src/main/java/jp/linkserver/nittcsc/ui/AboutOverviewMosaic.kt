@@ -26,7 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -216,12 +217,11 @@ internal fun AboutOverviewMosaic(
 
 @Composable
 private fun AboutAppIcon(modifier: Modifier) {
-    Surface(modifier = modifier, shape = CircleShape) {
+    Surface(modifier = modifier, shape = CircleShape, color = colorResource(R.color.ic_launcher_background)) {
         Image(
-            painter = painterResource(R.drawable.icon_doc),
+            painter = painterResource(R.drawable.ic_launcher_foreground),
             contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().scale(1.5f)
         )
     }
 }
