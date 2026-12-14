@@ -2,6 +2,9 @@
 <resources>
     <string name="title_edit_break">長期休みを編集</string>
     <string name="break_estimated_month">%1$d月?日</string>
+    <string name="break_spring">春休み</string>
+    <string name="break_summer">夏休み</string>
+    <string name="break_winter">冬休み</string>
     <string name="lesson_rename_related_title">課題・予定の教科名</string>
     <string name="lesson_rename_related_message">関連する課題と予定の教科名も変更しますか？</string>
     <string name="lesson_rename_related_confirm">課題・予定も変更</string>

@@ -297,6 +297,9 @@ interface SchedulerDao {
     @Upsert
     suspend fun upsertSchoolVacations(vacations: List<SchoolVacationEntity>)
 
+    @Query("DELETE FROM school_vacations WHERE id IN (:ids)")
+    suspend fun deleteSchoolVacations(ids: List<String>)
+
     @Query("DELETE FROM school_vacations")
     suspend fun deleteAllSchoolVacations()
 

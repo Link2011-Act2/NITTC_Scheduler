@@ -91,6 +91,46 @@ class SktjfVacationsTest {
         }
     }
 
+    @Test fun oldSplitReleasesRespectGapsAndNeverRestoreAnObsoleteSpring() {
+        val old = SktjfVacationJson.periods(document.toByteArray(), asset(document)).single()
+        val april = old.confirmedThrough.plusDays(1)
+        val last = april.plusDays(4)
+        val spring = old.copy(id = "2027-spring", type = "spring", name = "春季休業", start = april,
+            end = last, confirmedThrough = last, estimatedEndMonth = null, sources = old.sources.map { it.copy(page = 2) })
+        val prior = updatedSchoolVacations(revision, listOf(old), emptyList())
+        val merged = updatedSchoolVacations("2027.S.0", listOf(spring, old), emptyList()).single()
+        assertEquals(merged, updatedSchoolVacations("2027.S.0", listOf(spring), prior).single())
+        assertEquals(old.id, merged.id)
+        assertEquals(old.start, merged.base.start)
+        assertEquals(last, merged.base.end)
+        assertEquals(2, org.json.JSONArray(merged.sources).length())
+        val deleted = listOf(merged.copy(local = null))
+        for (tag in listOf("2027.S.0", "2027.S.0.Beta")) {
+            assertTrue(updatedSchoolVacations(tag, listOf(spring), deleted).isEmpty())
+        }
+        val separate = spring.copy(start = april.plusDays(1))
+        val split = updatedSchoolVacations("2027.S.1", listOf(old, separate), emptyList())
+        assertEquals(2, split.size)
+        assertTrue(supersededSpringIds(prior, split).isEmpty())
+        for (label in listOf("春季休業", "春期休業", "春休み", "学年末休業")) {
+            val day = DayTypeEntity(april, DayType.HOLIDAY, schoolEventName = label)
+            assertEquals(DayType.A, listOf(day).withSchoolVacations(deleted, april, april).single().dayType)
+            assertEquals(DayType.HOLIDAY, listOf(day).withSchoolVacations(listOf(merged), april, april).single().dayType)
+        }
+    }
+
+    @Test fun oldAndNewSeasonLabelsIdentifyTheSameOfficialHoliday() {
+        val old = SktjfVacationJson.periods(document.toByteArray(), asset(document)).single()
+        for ((type, season) in listOf("summer" to "夏", "winter" to "冬")) {
+            val period = old.copy(id = "2026-$type", type = type, name = "${season}休み")
+            val deleted = updatedSchoolVacations(revision, listOf(period), emptyList()).single().copy(local = null)
+            for (suffix in listOf("期休業", "季休業", "休み")) {
+                val day = DayTypeEntity(old.confirmedThrough, DayType.HOLIDAY, schoolEventName = season + suffix)
+                assertEquals(DayType.A, listOf(day).withSchoolVacations(listOf(deleted)).single().dayType)
+            }
+        }
+    }
+
     @Test fun keepsTransferredSchoolDays() {
         val period = SktjfVacationJson.periods(document.toByteArray(), asset(document)).single()
         val transferred = DayTypeEntity(period.start, DayType.A, overrideLessonDayOfWeek = 1)

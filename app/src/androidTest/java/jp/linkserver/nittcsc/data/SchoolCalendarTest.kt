@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import jp.linkserver.nittcsc.sktjf.SktjfVacation
+import jp.linkserver.nittcsc.sktjf.SktjfVacationSource
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -86,6 +88,46 @@ class SchoolCalendarTest {
         repo.deleteLongBreak(dao.getLongBreaksOnce().single())
         assertEquals(DayType.B, dao.getEffectiveDayType(end)?.dayType)
         assertNull(dao.getEffectiveDayType(next))
+    }
+
+    @Test fun restoredSplitSpringIsReplacedOnlyByNewerOfficialData() = runBlocking {
+        dao.upsertUsageMode(UsageModeEntity(mode = "NITTC"))
+        val march = LocalDate.of(2026, 3, 31)
+        val april = march.plusDays(1)
+        val old = SchoolVacationPeriod("学年末休業", march.minusWeeks(4), null, march, null)
+        val spring = SchoolVacationPeriod("春期休業", april, start, start, null)
+        val source = SktjfVacationSource("calendar.pdf", null, "a".repeat(64), 1)
+        val incoming = SktjfVacation("2025-year_end", "year_end", "春休み", old.start,
+            start.minusDays(1), start.minusDays(1), null, listOf(source, source.copy(page = 2)))
+        val split = listOf(
+            SchoolVacationEntity(incoming.id, "2025.F.0", "[{}]", old, null),
+            SchoolVacationEntity("2026-spring", "2026.S.0", "[{}]", spring, spring.copy(name = "編集済み"))
+        )
+        dao.upsertSchoolVacations(split)
+        repo.upsertLongBreak(null, "春休み", april.plusDays(1), april.plusDays(1))
+        dao.upsertDayType(DayTypeEntity(april, DayType.HOLIDAY, schoolEventName = "春期休業"))
+        val saved = repo.exportAllData()
+        dao.deleteAllSchoolVacations()
+        repo.importAllData(saved, requireSettings = true)
+        assertEquals(split.toSet(), dao.getSchoolVacations().toSet())
+        assertTrue(repo.applySchoolVacations("2026.S.1", listOf(incoming)))
+        val merged = dao.getSchoolVacations().single()
+        assertEquals(incoming.id, merged.id)
+        assertEquals(incoming.end, merged.local?.end)
+        assertEquals(2, JSONArray(merged.sources).length())
+        assertFalse(repo.editSchoolVacation(split.last(), null))
+        assertTrue(repo.editSchoolVacation(merged, merged.base.copy(end = march, confirmedThrough = march)))
+        assertFalse(repo.applySchoolVacations("2026.S.1", listOf(incoming)))
+        assertEquals(DayType.A, dao.getEffectiveDayType(april)?.dayType)
+        assertTrue(repo.editSchoolVacation(dao.getSchoolVacations().single(), null))
+        val deleted = repo.exportAllData()
+        repo.importAllData(deleted, requireSettings = true)
+        assertFalse(repo.applySchoolVacations("2026.S.1", listOf(incoming)))
+        assertNull(dao.getSchoolVacations().single().local)
+        assertEquals(DayType.HOLIDAY, dao.getEffectiveDayType(april.plusDays(1))?.dayType)
+        assertEquals("春休み", dao.getLongBreaksOnce().single().name)
+        assertTrue(repo.applySchoolVacations("2026.S.2", listOf(incoming)))
+        assertEquals(merged.base, dao.getSchoolVacations().single().local)
     }
 
     @Test fun syncInvalidatesOnlyChangedTermsAndBackupPreservesUnderlyingDays() = runBlocking {

@@ -21,7 +21,8 @@ internal object SchoolVacationBackup {
             val revision = item.getString("revision")
             require(id.matches(Regex("[0-9]{4}-(summer|winter|year_end|spring)")) && parseSktjfRevision(revision) != null)
             val sources = item.getJSONArray("sources")
-            require(sources.length() in 1..16 && sources.toString().length <= 48_000)
+            // 旧配信の学年末・春季休業を統合すると、各16件分の出典を持ち得る。
+            require(sources.length() in 1..32 && sources.toString().length <= 96_000)
             val base = decodePeriod(item.getJSONObject("base"))
             val local = if (item.isNull("local")) null else decodePeriod(item.getJSONObject("local"))
             SchoolVacationEntity(id, revision, sources.toString(), base, local)

@@ -13,7 +13,7 @@ internal fun updatedSchoolVacations(
     val release = requireNotNull(parseSktjfRevision(revision))
     require(periods.isNotEmpty() && periods.distinctBy { it.id }.size == periods.size)
     val byId = existing.associateBy { it.id }
-    return periods.mapNotNull { period ->
+    val updates = periods.mapNotNull { period ->
         val year = period.id.take(4).toInt()
         require(year == release.year || (period.type == "year_end" && year == release.year - 1))
         val previous = byId[period.id]
@@ -26,6 +26,41 @@ internal fun updatedSchoolVacations(
         }).toString()
         require(sources.length <= 48_000)
         SchoolVacationEntity(period.id, revision, sources, dates, dates)
+    }.associateByTo(mutableMapOf()) { it.id }
+
+    // 旧配信の春季休業も、同じ休みの学年末IDに集約する。端末で編集した期間は使わない。
+    val springId = "${release.year}-spring"
+    val previousId = "${release.year - 1}-year_end"
+    val spring = updates[springId]
+    val previous = updates[previousId] ?: byId[previousId]
+    if (spring != null && previous != null && spring.base.start <= previous.base.confirmedThrough.plusDays(1)) {
+        updates.remove(springId)
+        if (previousId in updates || compareVacationRevisions(revision, previous.revision) > 0) {
+            val dates = spring.base.copy(name = "春休み", start = previous.base.start)
+            require(dates.isValid())
+            val sources = listOf(previous, spring).flatMap { event ->
+                val array = JSONArray(event.sources)
+                List(array.length()) { array.getJSONObject(it) }
+            }.distinctBy { listOf(it.optString("name"), it.optString("url"), it.optString("sha256"), it.optString("page")) }
+            val encoded = JSONArray(sources).toString()
+            require(sources.size <= 32 && encoded.length <= 96_000)
+            updates[previousId] = SchoolVacationEntity(previousId, revision, encoded, dates, dates)
+        }
+    }
+    return updates.values.toList()
+}
+
+/** 新版で前年度の一件に置き換わった旧IDだけを、更新と同じトランザクションで取り除く。 */
+internal fun supersededSpringIds(
+    updates: List<SchoolVacationEntity>, existing: List<SchoolVacationEntity>
+): List<String> = updates.mapNotNull { update ->
+    if (!update.id.endsWith("-year_end")) return@mapNotNull null
+    val year = update.id.take(4).toInt() + 1
+    if (parseSktjfRevision(update.revision)?.year != year) return@mapNotNull null
+    val spring = existing.find { it.id == "$year-spring" } ?: return@mapNotNull null
+    spring.id.takeIf {
+        updates.none { it.id == spring.id } && compareVacationRevisions(update.revision, spring.revision) > 0 &&
+            spring.base.start <= update.base.confirmedThrough.plusDays(1)
     }
 }
 

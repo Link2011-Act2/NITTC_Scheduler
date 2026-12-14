@@ -25,9 +25,14 @@ data class SchoolVacationEntity(
     @Embedded(prefix = "local_") val local: SchoolVacationPeriod?
 )
 
-// A/B表の同名の休業だけが残っている日は、通常の日付の既定値に戻す。
-private val vacationTypes = mapOf("春季休業" to "spring", "夏季休業" to "summer",
-    "冬季休業" to "winter", "学年末休業" to "year_end")
+// A/B表と旧配信・バックアップの表記を共通に扱う。個人が変更した名称はそのまま使う。
+internal fun schoolVacationType(name: String?): String? = when (name) {
+    "春季休業", "春期休業", "春休み" -> "spring"
+    "学年末休業" -> "year_end"
+    "夏季休業", "夏期休業", "夏休み" -> "summer"
+    "冬季休業", "冬期休業", "冬休み" -> "winter"
+    else -> null
+}
 
 internal fun List<DayTypeEntity>.withSchoolVacations(
     vacations: List<SchoolVacationEntity>,
@@ -40,14 +45,18 @@ internal fun List<DayTypeEntity>.withSchoolVacations(
     val days = associateByTo(mutableMapOf()) { it.date }
     for (day in this) {
         val date = day.date
-        val type = vacationTypes[day.schoolEventName]
+        val type = schoolVacationType(day.schoolEventName)
         if (type != null && day.dayType == DayType.HOLIDAY && day.holidaySpecialLabel == null &&
             day.overrideLessonDayOfWeek == null && day.overrideLessonDayType == null) {
             val year = academicYearForDate(date)
-            val current = byId["$year-$type"]
-            // 翌年度の4月に記載された学年末休業も、前年度の同じ休業に対応する。
-            val event = if (type == "year_end" && date.monthValue == 4 && (current == null || date < current.base.start))
-                byId["${year - 1}-$type"] else current
+            val event = when {
+                type == "spring" && date.monthValue == 4 ->
+                    byId["$year-spring"] ?: byId["${year - 1}-year_end"]
+                type == "year_end" && date.monthValue == 4 ->
+                    byId["${year - 1}-year_end"] ?: byId["$year-spring"]
+                type == "spring" && date.monthValue <= 3 -> byId["$year-year_end"]
+                else -> byId["$year-$type"]
+            }
             if (event != null && event.local?.let { date in it.start..it.confirmedThrough } != true) {
                 days[date] = DayTypeEntity(date, defaultDayType(date))
             }

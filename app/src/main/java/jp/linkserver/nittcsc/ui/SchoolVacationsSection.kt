@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.LongBreakEntity
 import jp.linkserver.nittcsc.data.isValid
+import jp.linkserver.nittcsc.data.schoolVacationType
 import jp.linkserver.nittcsc.data.SchoolVacationEntity
 import jp.linkserver.nittcsc.data.SchoolVacationPeriod
 import jp.linkserver.nittcsc.ui.theme.appInsetContainerColor
@@ -31,10 +32,22 @@ internal fun BreakCards(
     onDelete: (LongBreakEntity) -> Unit,
     onChange: (SchoolVacationEntity, SchoolVacationPeriod?) -> Unit
 ) {
-    val items = remember(manual, official) {
+    val spring = stringResource(R.string.break_spring)
+    val summer = stringResource(R.string.break_summer)
+    val winter = stringResource(R.string.break_winter)
+    val items = remember(manual, official, spring, summer, winter) {
         (manual.map {
             BreakItem(SchoolVacationPeriod(it.name, it.startDate, it.endDate, it.endDate, null), manual = it)
-        } + official.mapNotNull { event -> event.local?.let { BreakItem(it, official = event) } })
+        } + official.mapNotNull { event ->
+            val period = event.local ?: return@mapNotNull null
+            val name = if (period.name != event.base.name) period.name else when (schoolVacationType(period.name)) {
+                "spring", "year_end" -> spring
+                "summer" -> summer
+                "winter" -> winter
+                else -> period.name
+            }
+            BreakItem(period.copy(name = name), official = event)
+        })
             .sortedBy { it.period.start }
     }
     var editing by remember { mutableStateOf<BreakItem?>(null) }

@@ -45,7 +45,7 @@ class BreakCardsTest {
                 }
             }
         }
-        val first = compose.onNodeWithText("学年末休業: 2027/02/20 - 4月?日")
+        val first = compose.onNodeWithText("春休み: 2027/02/20 - 4月?日")
         val second = compose.onNodeWithText("旅行: 2027/04/01 - 2027/04/02")
         val a = first.assertIsDisplayed().getUnclippedBoundsInRoot()
         val b = second.assertIsDisplayed().getUnclippedBoundsInRoot()
@@ -58,10 +58,10 @@ class BreakCardsTest {
             compose.onNodeWithText(context.getString(R.string.btn_save)).performClick()
             compose.waitForIdle()
         }
-        rename(first, "春休み")
+        rename(first, "帰省期間")
         assertNull(school.value.local?.end)
         assertEquals(through, school.value.local?.confirmedThrough)
-        compose.onNodeWithText("春休み: 2027/02/20 - 4月?日").assertIsDisplayed()
+        compose.onNodeWithText("帰省期間: 2027/02/20 - 4月?日").assertIsDisplayed()
         rename(second, "帰省")
         assertEquals(8L, personal.value.single().id)
         assertEquals("帰省", personal.value.single().name)
@@ -77,6 +77,6 @@ class BreakCardsTest {
             val final = pending.copy(end = through.plusDays(5), confirmedThrough = through.plusDays(5))
             school.value = initial.copy(revision = "2027.S.0.Beta", base = final, local = final)
         }
-        compose.onNodeWithText("学年末休業: 2027/02/20 - 2027/04/05").assertIsDisplayed()
+        compose.onNodeWithText("春休み: 2027/02/20 - 2027/04/05").assertIsDisplayed()
     }
 }

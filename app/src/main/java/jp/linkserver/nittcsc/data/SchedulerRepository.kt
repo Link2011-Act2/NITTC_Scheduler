@@ -1095,8 +1095,11 @@ class SchedulerRepository(
     internal suspend fun applySchoolVacations(revision: String, periods: List<jp.linkserver.nittcsc.sktjf.SktjfVacation>) =
         db.withTransaction {
             if (dao.getUsageMode()?.mode != SchedulerUsageMode.NITTC.name) return@withTransaction false
-            val updates = jp.linkserver.nittcsc.sktjf.updatedSchoolVacations(revision, periods, dao.getSchoolVacations())
+            val existing = dao.getSchoolVacations()
+            val updates = jp.linkserver.nittcsc.sktjf.updatedSchoolVacations(revision, periods, existing)
             if (updates.isEmpty()) return@withTransaction false
+            val obsolete = jp.linkserver.nittcsc.sktjf.supersededSpringIds(updates, existing)
+            if (obsolete.isNotEmpty()) dao.deleteSchoolVacations(obsolete)
             dao.upsertSchoolVacations(updates)
             true
         }
