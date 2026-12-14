@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.ui
 
+import jp.linkserver.nittcsc.BuildConfig
 import jp.linkserver.nittcsc.logic.sameSubject
 import jp.linkserver.nittcsc.logic.normalizeSubjectRomanNumerals
 
@@ -584,9 +585,10 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     var pendingNearbyPerms by remember { mutableStateOf<Array<String>>(emptyArray()) }
     var showVlmImport by rememberSaveable { mutableStateOf(false) }
     var showAbout by rememberSaveable { mutableStateOf(false) }
-    val transferModel: jp.linkserver.nittcsc.update.UpdateDownloadViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
-    val transferSelection by transferModel.selection.collectAsState()
-    val updateTransferState by transferModel.state.collectAsState()
+    val transferModel = if (BuildConfig.LEGACY) null else
+        androidx.lifecycle.viewmodel.compose.viewModel<jp.linkserver.nittcsc.update.UpdateDownloadViewModel>()
+    val transferSelection = transferModel?.selection?.collectAsState()?.value
+    val updateTransferState = transferModel?.state?.collectAsState()?.value
     val availableUpdate = uiState.appUpdate.availableUpdate ?: transferSelection
     var showUpdateOverview by rememberSaveable { mutableStateOf(false) }
     var showUpdatePrompt by rememberSaveable { mutableStateOf(false) }
@@ -939,6 +941,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     }
 
     fun openUpdateOverview() {
+        if (BuildConfig.LEGACY) return
         showUpdatePrompt = false
         viewModel.hideUpdateBanner()
         showOssLicenses = false
@@ -1049,7 +1052,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
         }
     }
 
-    val calendarSettings = rawUiState.settings
+    val calendarSettings = rawUiState.settings.takeUnless { BuildConfig.LEGACY }
     val exportChanges = remember(calendarSettings, rawUiState.lessons, rawUiState.sktjfExtraResolver,
         rawUiState.sktjfTimedSchedule, rawUiState.sktjfElectiveSchedule, rawUiState.dayTypeEntities,
         rawUiState.changedLessons, rawUiState.cancelledLessons, rawUiState.examDaySchedules, rawUiState.examLessons,
@@ -1137,7 +1140,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
         uiState.tasks.isNotEmpty() || uiState.plans.isNotEmpty()
     LaunchedEffect(needsNotifications) {
         if (consumeSetupNotificationRequest()) return@LaunchedEffect
-        if (!needsNotifications) return@LaunchedEffect
+        if (BuildConfig.LEGACY || !needsNotifications) return@LaunchedEffect
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             if (context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -1148,7 +1151,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
 
     // アプリ起動時にNearby Connections権限を確認し、スタンバイ広告を確実に開始する
     LaunchedEffect(uiState.syncProfile != null) {
-        if (uiState.syncProfile == null) return@LaunchedEffect
+        if (BuildConfig.LEGACY || uiState.syncProfile == null) return@LaunchedEffect
         val nearbyPerms = buildList {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                 add(Manifest.permission.BLUETOOTH_SCAN)
@@ -1438,7 +1441,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
         val draft = source.forDuplicate(resources.getString(R.string.task_duplicate_title, source.title))
         appScope.launch {
             var persisted: TaskEntity? = null
-            val syncCalendar = uiState.settings?.addTasksToCalendar == true
+            val syncCalendar = !BuildConfig.LEGACY && uiState.settings?.addTasksToCalendar == true
             try {
                 if (isPlan) {
                     val saved = savePlanWithIntegrations(draft.toPlanEntityLike(), syncCalendar) {
@@ -1480,12 +1483,12 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
 
     fun deleteTaskWithIntegrations(task: TaskEntity) {
         TaskReminderWorker.cancel(context, task.id)
-        if (task.calendarEventId != null && hasCalendarPermission(context)) {
+        if (!BuildConfig.LEGACY && task.calendarEventId != null && hasCalendarPermission(context)) {
             appScope.launch(Dispatchers.IO) {
                 TaskCalendarSync(context).deleteTaskEvent(task.calendarEventId)
             }
         }
-        if (task.reminderCalendarEventId != null && hasCalendarPermission(context)) {
+        if (!BuildConfig.LEGACY && task.reminderCalendarEventId != null && hasCalendarPermission(context)) {
             appScope.launch(Dispatchers.IO) {
                 TaskCalendarSync(context).deleteTaskEvent(task.reminderCalendarEventId)
             }
@@ -1495,12 +1498,12 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
 
     fun deletePlanWithIntegrations(plan: PlanEntity) {
         PlanReminderWorker.cancel(context, plan.id)
-        if (plan.calendarEventId != null && hasCalendarPermission(context)) {
+        if (!BuildConfig.LEGACY && plan.calendarEventId != null && hasCalendarPermission(context)) {
             appScope.launch(Dispatchers.IO) {
                 TaskCalendarSync(context).deletePlanEvent(plan.calendarEventId)
             }
         }
-        if (plan.reminderCalendarEventId != null && hasCalendarPermission(context)) {
+        if (!BuildConfig.LEGACY && plan.reminderCalendarEventId != null && hasCalendarPermission(context)) {
             appScope.launch(Dispatchers.IO) {
                 TaskCalendarSync(context).deletePlanEvent(plan.reminderCalendarEventId)
             }
@@ -1510,7 +1513,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
 
     fun markTaskCompleteWithIntegrations(task: TaskEntity) {
         TaskReminderWorker.cancel(context, task.id)
-        if (task.reminderCalendarEventId != null && hasCalendarPermission(context)) {
+        if (!BuildConfig.LEGACY && task.reminderCalendarEventId != null && hasCalendarPermission(context)) {
             appScope.launch(Dispatchers.IO) {
                 TaskCalendarSync(context).deleteTaskEvent(task.reminderCalendarEventId)
             }
@@ -1520,7 +1523,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
 
     fun markPlanCompleteWithIntegrations(plan: PlanEntity) {
         PlanReminderWorker.cancel(context, plan.id)
-        if (plan.reminderCalendarEventId != null && hasCalendarPermission(context)) {
+        if (!BuildConfig.LEGACY && plan.reminderCalendarEventId != null && hasCalendarPermission(context)) {
             appScope.launch(Dispatchers.IO) {
                 TaskCalendarSync(context).deletePlanEvent(plan.reminderCalendarEventId)
             }
@@ -1630,7 +1633,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     }
 
     suspend fun moveLessonItems(dialogState: PendingLessonMoveDialogState) {
-        val shouldSyncCalendar = uiState.settings?.addTasksToCalendar == true && hasCalendarPermission(context)
+        val shouldSyncCalendar = !BuildConfig.LEGACY && uiState.settings?.addTasksToCalendar == true && hasCalendarPermission(context)
         dialogState.tasks.forEach { task ->
             saveTaskWithIntegrations(
                 task = task.copy(
@@ -1934,7 +1937,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                         onUpdateAvailable = { openUpdateOverview() },
                         updateState = uiState.appUpdate,
                         onOpenUpdateCenter = { openUpdateOverview() },
-                        hasSavedUpdate = updateTransferState.hasTransfer || updateTransferState.restoring
+                        hasSavedUpdate = updateTransferState?.hasTransfer == true || updateTransferState?.restoring == true
                     )
                 }
                 "update" -> {
@@ -2498,7 +2501,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                 if (duplicateBusy) return@save
                                 duplicateBusy = true
                                 val isPlan = showPlanEditor
-                                val syncCalendar = uiState.settings?.addTasksToCalendar == true
+                                val syncCalendar = !BuildConfig.LEGACY && uiState.settings?.addTasksToCalendar == true
                                 appScope.launch {
                                     var persisted = false
                                     try {

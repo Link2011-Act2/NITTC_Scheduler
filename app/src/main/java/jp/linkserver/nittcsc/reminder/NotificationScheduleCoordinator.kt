@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.reminder
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.content.Context
 import android.util.Log
 import jp.linkserver.nittcsc.data.AppDatabase
@@ -39,6 +40,7 @@ object NotificationScheduleCoordinator {
 
     @OptIn(FlowPreview::class)
     fun start(context: Context) {
+        if (BuildConfig.LEGACY) return
         val appContext = context.applicationContext
         scope.launch {
             val pending = PendingReminderRefresh()
@@ -56,6 +58,7 @@ object NotificationScheduleCoordinator {
     }
 
     suspend fun refresh(context: Context) {
+        if (BuildConfig.LEGACY) return
         refresh(context.applicationContext, ReminderTarget.entries)
     }
 

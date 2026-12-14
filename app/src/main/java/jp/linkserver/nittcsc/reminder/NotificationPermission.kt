@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.reminder
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Notification
@@ -10,6 +11,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 fun Context.canPostAppNotifications(): Boolean {
+    if (BuildConfig.LEGACY) return false
     if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) return false
     return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
         ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==

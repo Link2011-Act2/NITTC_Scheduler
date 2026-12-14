@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.ui
 
+import jp.linkserver.nittcsc.BuildConfig
 import jp.linkserver.nittcsc.ui.theme.appDialogSectionColor
 import jp.linkserver.nittcsc.ui.theme.LocalUiDesignMode
 import jp.linkserver.nittcsc.data.UiDesignMode
@@ -399,7 +400,7 @@ fun VlmImportScreen(
         
         // Foreground Service を開始
         val serviceIntent = android.content.Intent(context, jp.linkserver.nittcsc.ml.VlmInferenceService::class.java)
-        androidx.core.content.ContextCompat.startForegroundService(context, serviceIntent)
+        if (!BuildConfig.LEGACY) androidx.core.content.ContextCompat.startForegroundService(context, serviceIntent)
         
         coroutineScope.launch {
             try {

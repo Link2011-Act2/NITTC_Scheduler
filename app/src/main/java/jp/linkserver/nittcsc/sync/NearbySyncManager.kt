@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.sync
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.content.Context
 import android.os.Build
 import com.google.android.gms.nearby.Nearby
@@ -95,6 +96,7 @@ class NearbySyncManager(
 
     /** アプリ起動中は常に広告を流してほかの端末から見つけられるようにする（検索画面を開かなくてもよい）。 */
     fun startStandbyAdvertising() {
+        if (BuildConfig.LEGACY) return
         if (standbyActive || _state.value.phase != NearbyPhase.IDLE) return
         // 無線がOFFの場合は、ユーザー操作なしに設定画面を出さず待受を見送る。
         if (!readNearbyRadioState(appContext).isReady) return

@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.reminder
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -71,6 +72,7 @@ internal open class ItemReminderScheduler(
     }
 
     protected suspend fun syncItem(context: Context, itemId: Long) = withContext(Dispatchers.IO) {
+        if (BuildConfig.LEGACY) return@withContext
         mutex.withLock {
             val appContext = context.applicationContext
             val dao = AppDatabase.getInstance(appContext).schedulerDao()
@@ -118,6 +120,7 @@ internal open class ItemReminderScheduler(
     }
 
     suspend fun rescheduleAll(context: Context, forceWorkUpdate: Boolean = false) {
+        if (BuildConfig.LEGACY) return
         mutex.withLock {
             val appContext = context.applicationContext
             val dao = AppDatabase.getInstance(appContext).schedulerDao()
@@ -138,6 +141,7 @@ internal open class ItemReminderScheduler(
     }
 
     fun enqueueNow(context: Context, itemId: Long, kind: TaskReminderKind, at: String?) {
+        if (BuildConfig.LEGACY) return
         val trigger = at?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() }
         if (trigger == null && kind != TaskReminderKind.MANUAL) return
         val builder = OneTimeWorkRequest.Builder(workerClass)

@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.ui
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
@@ -124,6 +125,8 @@ internal fun SktjfAutomaticUpdatePrompt(
             if (manualYear != null) onManualHandled()
             return@LaunchedEffect
         }
+        // 年度の確認とシミュレーションは残し、時間割・年間予定の自動取得だけを止める。
+        if (BuildConfig.LEGACY && checkUpdates == null) return@LaunchedEffect
         val now = System.currentTimeMillis()
         val deadline = if (savedTarget != null) savedChecks.retryAt(savedTarget) else prefs.getLong("next:$scopeKey", 0L)
         fun due(time: Long) = time - now !in 1..(6 * 60 * 60 * 1000L)

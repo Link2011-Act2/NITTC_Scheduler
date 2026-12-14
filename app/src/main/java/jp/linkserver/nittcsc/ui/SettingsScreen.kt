@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.ui
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.content.Intent
 import android.os.Build
 import android.widget.Toast
@@ -526,7 +527,7 @@ fun SettingsScreen(
             }
         }
         // ── 通知設定 ──────────────────────────────────────────
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!BuildConfig.LEGACY) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             AppSettingsCategory(title = stringResource(R.string.section_notification_settings))
 
             LessonStartNotificationSettingsEntry(
@@ -573,7 +574,7 @@ fun SettingsScreen(
         }
 
         // ── カレンダー連携 ──────────────────────────────────────────
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (!BuildConfig.LEGACY) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             AppSettingsCategory(title = stringResource(R.string.section_task_plan_settings))
 
             AppSettingsGroup {
@@ -723,6 +724,8 @@ fun SettingsScreen(
                             onCheckedChange = onToggleTutorialFirstTimeCheckDisabledForTesting
                         )
                     }
+                }
+                if (isIntDev && !BuildConfig.LEGACY) {
                     item("label_update_show_latest_for_testing") {
                         SettingsSwitchRow(
                             title = stringResource(R.string.label_update_show_latest_for_testing),

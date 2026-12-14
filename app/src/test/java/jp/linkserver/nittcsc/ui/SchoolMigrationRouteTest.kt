@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.ui
 
+import jp.linkserver.nittcsc.BuildConfig
 import jp.linkserver.nittcsc.data.SettingsEntity
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UsageModeEntity
@@ -34,7 +35,14 @@ class SchoolMigrationRouteTest {
         assertEquals(listOf(SetupStep.SCHOOL, SetupStep.AFFILIATION, SetupStep.AUTO_FILL),
             SetupStep.stepsFor(SchedulerUsageMode.NITTC, true))
         assertEquals(listOf(SetupStep.SCHOOL, SetupStep.REVIEW), SetupStep.stepsFor(SchedulerUsageMode.GENERIC, true))
-        assertEquals(4, SetupStep.stepsFor(SchedulerUsageMode.NITTC).size)
-        assertEquals(6, SetupStep.stepsFor(SchedulerUsageMode.GENERIC).size)
+    }
+
+    @Test fun onlyRegularBuildOffersNotificationAndCalendarSetup() {
+        val nittc = SetupStep.stepsFor(SchedulerUsageMode.NITTC)
+        val generic = SetupStep.stepsFor(SchedulerUsageMode.GENERIC)
+        assertEquals(!BuildConfig.LEGACY, SetupStep.CONVENIENCE in nittc)
+        assertEquals(!BuildConfig.LEGACY, SetupStep.CONVENIENCE in generic)
+        assertEquals(if (BuildConfig.LEGACY) 3 else 4, nittc.size)
+        assertEquals(if (BuildConfig.LEGACY) 5 else 6, generic.size)
     }
 }

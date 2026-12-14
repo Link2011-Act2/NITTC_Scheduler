@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.reminder
 
+import jp.linkserver.nittcsc.BuildConfig
 import jp.linkserver.nittcsc.logic.sameSubject
 
 import android.app.Notification
@@ -50,6 +51,7 @@ class LessonStartNotificationWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (BuildConfig.LEGACY) return Result.success()
         val date = runCatching { LocalDate.parse(inputData.getString(KEY_DATE).orEmpty()) }
             .getOrNull()
             ?: return Result.success()
@@ -407,6 +409,7 @@ class LessonStartNotificationWorker(
 
         /** 変更のないWorkerはKEEPし、実行中のカウントダウンを再登録で停止しない。 */
         suspend fun rescheduleAll(context: Context, forceWorkUpdate: Boolean = false) = rescheduleMutex.withLock {
+            if (BuildConfig.LEGACY) return@withLock
             val appContext = context.applicationContext
             val dao = AppDatabase.getInstance(appContext).schedulerDao()
             val settings = dao.getSettings() ?: return@withLock
@@ -487,6 +490,7 @@ class LessonStartNotificationWorker(
         }
 
         fun enqueueNow(context: Context, date: LocalDate, slotIndex: Int, live: Boolean = false, signature: String? = null) {
+            if (BuildConfig.LEGACY) return
             if (signature == null) return
             val builder = OneTimeWorkRequestBuilder<LessonStartNotificationWorker>()
                 .setInputData(workData(date, slotIndex, live, signature)).addTag(WORK_TAG)

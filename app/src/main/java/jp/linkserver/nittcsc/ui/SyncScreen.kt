@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.ui
 
+import jp.linkserver.nittcsc.BuildConfig
 import jp.linkserver.nittcsc.ui.theme.appDialogSectionColor
 import jp.linkserver.nittcsc.ui.theme.appInsetContainerColor
 import jp.linkserver.nittcsc.ui.theme.appCardContainerColor
@@ -660,7 +661,7 @@ fun SyncScreen(
                             Text(stringResource(R.string.sync_btn_change_password))
                         }
                     }
-                    Row(
+                    if (!BuildConfig.LEGACY) Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically

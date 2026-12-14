@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.sync
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.annotation.SuppressLint
 import android.net.wifi.WifiManager
 import android.content.Context
@@ -905,6 +906,7 @@ class LocalSyncManager(
     }
 
     private suspend fun startServerIfNeeded() {
+        if (BuildConfig.LEGACY) return
         if (serverSocket != null) return
         val tlsEnabled = isTlsSyncEnabled() && !forcePlainServerForCompatibility
         val sslCtx = if (tlsEnabled) getOrCreateServerSslContextOrNull() else null

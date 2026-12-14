@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.viewmodel
 
+import jp.linkserver.nittcsc.BuildConfig
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -447,6 +448,7 @@ class SchedulerViewModel(
 
     fun stopNearbySync() {
         nearbySyncManager?.stopAll()
+        if (BuildConfig.LEGACY) return
         // 画面を閉じた後もスタンバイ広告を再開して引き続き見つけられるようにする
         viewModelScope.launch {
             val profile = syncManager?.getProfile()

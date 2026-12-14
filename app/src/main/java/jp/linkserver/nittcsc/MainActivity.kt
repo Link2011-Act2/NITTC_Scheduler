@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
         val repository = SchedulerRepository(database, UiDesignPreferences(this), applicationContext)
         val syncManager = LocalSyncManager(this, repository, database)
         val nearbySyncManager = NearbySyncManager(this, repository)
-        SchedulerViewModelFactory(repository, syncManager, nearbySyncManager, createAppUpdates(this))
+        SchedulerViewModelFactory(repository, syncManager, nearbySyncManager, if (BuildConfig.LEGACY) null else createAppUpdates(this))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,6 +73,11 @@ class MainActivity : ComponentActivity() {
         ViewCompat.getRootWindowInsets(content)?.let { ViewCompat.dispatchApplyWindowInsets(content, it) }
     }
 
+    override fun onStop() {
+        if (BuildConfig.LEGACY) viewModel.stopNearbySync()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         resumeRequests.value++
@@ -82,7 +87,7 @@ class MainActivity : ComponentActivity() {
             viewModel.refreshAcademicYear()
             jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(this@MainActivity)
             WidgetUpdater.updateAll(this@MainActivity)
-            viewModel.runAutoSync()
+            if (!BuildConfig.LEGACY) viewModel.runAutoSync()
         }
     }
 }

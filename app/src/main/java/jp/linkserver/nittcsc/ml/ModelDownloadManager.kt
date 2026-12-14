@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.ml
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.content.Context
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
@@ -192,7 +193,7 @@ class ModelDownloadManager(private val context: Context) {
             .build()
         return OneTimeWorkRequestBuilder<ModelDownloadWorker>()
             .setInputData(inputData)
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .apply { if (!BuildConfig.LEGACY) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST) }
             .addTag("model_download")
             .addTag("model_download_$fileName")
             .addTag("model_dl_$modelId")

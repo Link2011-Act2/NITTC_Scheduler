@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.ml
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -36,11 +37,11 @@ class ModelDownloadWorker(
             val authToken = inputData.getString("auth_token")
             val progressDisplayMode = DownloadNotificationSettings.getProgressDisplayMode(applicationContext)
 
-            createNotificationChannel()
+            if (!BuildConfig.LEGACY) createNotificationChannel()
             
             // Foreground Service として明示的に設定
             try {
-                setForeground(getForegroundInfo())
+                if (!BuildConfig.LEGACY) setForeground(getForegroundInfo())
             } catch (error: Exception) {
                 if (!error.isForegroundServiceStartNotAllowed()) throw error
                 android.util.Log.w("ModelDownloadWorker", "Cannot start foreground service, proceeding in background")
@@ -66,7 +67,7 @@ class ModelDownloadWorker(
                             // setForeground 経由で更新することで FLAG_FOREGROUND_SERVICE が付き
                             // Android 16+ の Live Updates チップに反映される
                             try {
-                                setForeground(getForegroundInfo(notification))
+                                if (!BuildConfig.LEGACY) setForeground(getForegroundInfo(notification))
                             } catch (error: Exception) {
                                 if (!error.isForegroundServiceStartNotAllowed()) {
                                     android.util.Log.w("ModelDownloadWorker", "Cannot update foreground notification", error)

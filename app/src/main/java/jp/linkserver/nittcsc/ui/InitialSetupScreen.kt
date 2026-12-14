@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.ui
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -109,7 +110,7 @@ internal enum class SetupStep {
             migrating -> listOf(SCHOOL, AFFILIATION, AUTO_FILL)
             school == SchedulerUsageMode.GENERIC -> generic
             else -> nittc
-        }
+        }.let { if (BuildConfig.LEGACY) it - CONVENIENCE else it }
     }
 }
 
@@ -577,7 +578,7 @@ internal fun InitialSetupScreen(
                         } else Text(stringResource(if (draft.examChoice == SetupExamChoice.SAME)
                             R.string.setup_exam_same else R.string.setup_exam_later))
                     }
-                    SetupReviewCard(stringResource(R.string.setup_convenient_features), onEdit = {
+                    if (!BuildConfig.LEGACY) SetupReviewCard(stringResource(R.string.setup_convenient_features), onEdit = {
                         editingReview = true; step = SetupStep.CONVENIENCE
                     }) {
                         val selected = buildList {

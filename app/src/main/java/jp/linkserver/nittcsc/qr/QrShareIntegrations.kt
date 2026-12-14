@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.qr
 
+import jp.linkserver.nittcsc.BuildConfig
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -24,7 +25,7 @@ internal suspend fun updateQrShareIntegrations(context: Context, repository: Sch
     val hasCalendar = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
     val calendar = TaskCalendarSync(context)
-    if (hasCalendar && imported.syncCalendar) {
+    if (!BuildConfig.LEGACY && hasCalendar && imported.syncCalendar) {
         imported.importedTasks.forEach { task -> attempt {
             val synced = calendar.syncTask(task)
             if (synced.calendarEventId == null) failed = true

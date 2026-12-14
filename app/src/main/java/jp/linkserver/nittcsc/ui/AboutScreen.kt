@@ -1,5 +1,6 @@
 package jp.linkserver.nittcsc.ui
 
+import jp.linkserver.nittcsc.BuildConfig
 import jp.linkserver.goldy.compose.notificationStatus
 
 import jp.linkserver.nittcsc.TrickuildMetadata
@@ -139,7 +140,7 @@ fun AboutScreen(
                 )
 
                 AboutCardsTheme {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!BuildConfig.LEGACY) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(stringResource(R.string.about_update_section_title),
                             modifier = Modifier.semantics { heading() },
                             style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,

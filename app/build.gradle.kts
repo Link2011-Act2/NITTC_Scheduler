@@ -374,12 +374,15 @@ trickuild {
     }
 }
 
+val legacyBuild = providers.gradleProperty("legacy").map { it.toBooleanStrict() }.orElse(false).get()
+
 android {
     namespace = "jp.linkserver.nittcsc"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "jp.linkserver.nittcsc"
+        applicationId = if (legacyBuild) "jp.linkserver.nittcsc.legacy" else "jp.linkserver.nittcsc"
+        buildConfigField("boolean", "LEGACY", legacyBuild.toString())
         minSdk = 26
         targetSdk = 36
         versionCode = 21
@@ -392,9 +395,17 @@ android {
         vectorDrawables.useSupportLibrary = true
     }
 
+    if (legacyBuild) {
+        // 通常版と共有する通知コードは Legacy では実行せず、通知権限も宣言しない。
+        lint.warning += "NotificationPermission"
+        listOf("debug", "release").forEach { type ->
+            sourceSets.getByName(type).manifest.srcFile("src/legacy/AndroidManifest.xml")
+        }
+    }
+
     buildTypes {
         debug {
-            if (providers.gradleProperty("goldyVerification").orNull == "true") {
+            if (!legacyBuild && providers.gradleProperty("goldyVerification").orNull == "true") {
                 applicationIdSuffix = ".goldyverification"
             }
         }
