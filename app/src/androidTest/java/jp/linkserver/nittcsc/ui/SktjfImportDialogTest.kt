@@ -7,6 +7,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertCountEquals
@@ -376,8 +378,7 @@ class SktjfImportDialogTest {
                 { _, lessons, _ -> choices = lessons; SktjfApplyResult.Applied }, {}, {}, initialPreview = prepared)
         } }
         compose.onNodeWithTag("sktjf-merge-1-1").performClick()
-        compose.onNodeWithText("現在の内容を残す").performClick()
-        compose.onNodeWithText("閉じる").performClick()
+        compose.onNodeWithTag("merge-current").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("選択した内容を適用").performClick()
         compose.waitForIdle()
         assertEquals(mapOf("source" to SktjfConflictChoice.KEEP_LOCAL), choices)
@@ -403,10 +404,10 @@ class SktjfImportDialogTest {
                 { SktjfPreviewResult.Blocked }, { _, selected, _ -> choices = selected; SktjfApplyResult.Applied }, {}, {},
                 initialPreview = prepared, automaticUpdate = true)
         } }
+        compose.onNodeWithContentDescription(text(R.string.sktjf_merge_bulk)).performClick()
         compose.onNodeWithText(text(R.string.sktjf_apply_all)).performClick()
         compose.onNodeWithTag("sktjf-merge-1-1").performClick()
-        compose.onNodeWithText("現在の内容を残す").performClick()
-        compose.onNodeWithText("閉じる").performClick()
+        compose.onNodeWithTag("merge-current").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("選択した内容を適用").performClick()
         compose.waitForIdle()
         assertEquals(mapOf("a" to SktjfConflictChoice.KEEP_LOCAL, "b" to SktjfConflictChoice.KEEP_LOCAL), choices)
@@ -430,7 +431,7 @@ class SktjfImportDialogTest {
                 { SktjfPreviewResult.Blocked }, { _, selected, _ -> choices = selected; SktjfApplyResult.Applied }, {}, {},
                 initialPreview = prepared)
         } }
-        compose.onNodeWithText("配信を採用").assertExists()
+        compose.onNodeWithTag("merge-incoming").assertIsSelected()
         compose.onNodeWithText("選択した内容を適用").performClick()
         compose.runOnIdle { assertEquals(mapOf("source" to SktjfConflictChoice.APPLY_INCOMING), choices) }
     }
@@ -458,9 +459,8 @@ class SktjfImportDialogTest {
         } }
         compose.onNodeWithText("A A授業\nB 手動B").assertExists()
         compose.onNodeWithTag("sktjf-merge-1-1").performClick()
-        compose.onNodeWithText(text(R.string.sktjf_apply_incoming)).performClick()
-        compose.onNodeWithText("閉じる").performClick()
-        compose.onNodeWithText("毎週授業").assertExists()
+        compose.onNodeWithTag("merge-incoming").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag("sktjf-merge-1-1").assertTextContains("毎週授業")
         compose.onNodeWithText("A A授業\nB 手動B").assertDoesNotExist()
     }
 
@@ -483,10 +483,11 @@ class SktjfImportDialogTest {
                 { _, lessons, _ -> choices = lessons; SktjfApplyResult.Applied }, {}, {}, initialPreview = prepared, automaticUpdate = true)
         } }
         compose.onNodeWithText("選択した内容を適用").assertIsEnabled()
-        compose.onNodeWithText("現在を維持").assertExists()
+        compose.onNodeWithTag("merge-current").assertIsSelected()
+        compose.onNodeWithContentDescription(text(R.string.sktjf_merge_bulk)).performClick()
         compose.onNodeWithText(text(R.string.sktjf_apply_all)).performClick()
-        compose.onNodeWithText("配信を採用").assertExists()
-        compose.onNodeWithText("数学").assertExists()
+        compose.onNodeWithTag("merge-incoming").assertIsSelected()
+        compose.onNodeWithTag("sktjf-merge-1-1").assertTextContains("数学")
         compose.onNodeWithText("選択した内容を適用").performClick()
         compose.waitForIdle()
         assertEquals(mapOf("source" to SktjfConflictChoice.APPLY_INCOMING), choices)

@@ -119,6 +119,8 @@ internal fun SktjfImportDialog(
     var progress by remember { mutableIntStateOf(0) }
     var error by remember { mutableIntStateOf(0) }
     var prepared by remember { mutableStateOf(initialPreview) }
+    // マージ対象の絞り込みで除去された属性条件は、比較表示でだけ配信元を参照する。
+    var reviewDocument by remember { mutableStateOf(initialDocument) }
     var initialDone by remember { mutableStateOf(initialPreview != null) }
     var electiveCandidate by remember { mutableStateOf<SktjfV3Candidate?>(null) }
     var electiveLocalFile by remember { mutableStateOf(false) }
@@ -131,9 +133,10 @@ internal fun SktjfImportDialog(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    suspend fun acceptPreview(value: SktjfApplyPreview) {
+    suspend fun acceptPreview(value: SktjfApplyPreview, source: SktjfDocument) {
         lessonChoices.clear(); lessonChoices.putAll(initialSktjfLessonChoices(value, automaticUpdate || requireReview)); calendarChoices.clear()
         if (requireReview || value.hasExistingLessons()) {
+            reviewDocument = source
             prepared = value
             return
         }
@@ -159,7 +162,7 @@ internal fun SktjfImportDialog(
             return
         }
         when (val result = preview(document)) {
-            is SktjfPreviewResult.Ready -> acceptPreview(result.preview.copy(localFile = localFile))
+            is SktjfPreviewResult.Ready -> acceptPreview(result.preview.copy(localFile = localFile), document)
             SktjfPreviewResult.Blocked -> error = R.string.sktjf_cannot_apply
         }
     }
@@ -184,7 +187,7 @@ internal fun SktjfImportDialog(
             return
         }
         val timed = previewTimed(candidate)
-        if (timed == null) error = R.string.sktjf_cannot_apply else acceptPreview(timed.copy(localFile = localFile).forReview())
+        if (timed == null) error = R.string.sktjf_cannot_apply else acceptPreview(timed.copy(localFile = localFile).forReview(), document)
     }
 
     suspend fun prepareSelections(candidate: SktjfV3Candidate, localFile: Boolean = false, choices: Map<String, String?>? = null) {
@@ -208,7 +211,7 @@ internal fun SktjfImportDialog(
             electiveGroupIds = needsChoice
             removedElectiveGroups = removedGroups
             electiveCandidate = candidate
-        } else acceptPreview(checked.copy(localFile = localFile).forReview())
+        } else acceptPreview(checked.copy(localFile = localFile).forReview(), document)
     }
 
     LaunchedEffect(initialDocument, initialTimed, initialSelections) {
@@ -272,7 +275,7 @@ internal fun SktjfImportDialog(
     }
     val current = prepared
     if (current != null) {
-        SktjfMergeScreen(current, lessonChoices, calendarChoices, pending, progress, error, onApply = {
+        SktjfMergeScreen(current, lessonChoices, calendarChoices, pending, progress, error, source = reviewDocument, onApply = {
             pending = true; applying = true; error = 0; progress = R.string.sktjf_progress_apply
             scope.launch {
                 try {
@@ -426,13 +429,6 @@ internal fun lessonSubjectWithRange(resources: android.content.res.Resources, va
         else -> subject
     }
 }
-
-internal fun lessonDetails(resources: android.content.res.Resources, value: SktjfLessonContent): String = buildList {
-    add(lessonSubjectWithRange(resources, value))
-    if (value.teachers.isNotEmpty()) add(value.teachers.joinToString("、"))
-    if (value.rooms.isNotEmpty()) add(value.rooms.joinToString("、"))
-    add(when (value.cycle) { SktjfCycle.WEEKLY -> resources.getString(R.string.sktjf_weekly); SktjfCycle.A -> "A"; SktjfCycle.B -> "B" })
-}.joinToString(" / ")
 
 internal fun calendarDetails(resources: android.content.res.Resources, value: SktjfCalendarContent?): String = value?.let {
     fun type(type: SktjfDayType?) = when (type) { SktjfDayType.HOLIDAY -> resources.getString(R.string.sktjf_holiday); else -> type?.name }

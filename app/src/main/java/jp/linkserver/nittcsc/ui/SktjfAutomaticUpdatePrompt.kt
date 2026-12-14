@@ -66,7 +66,7 @@ internal fun SktjfAutomaticUpdatePrompt(
     }
     var offeredFrom by remember { mutableStateOf<SktjfCheckAttempt?>(null) }
     var offer by remember { mutableStateOf<SktjfAutomaticOffer?>(null) }
-    var review by remember { mutableStateOf<SktjfApplyPreview?>(null) }
+    var review by remember { mutableStateOf<Pair<SktjfApplyPreview, SktjfDocument>?>(null) }
     var selectionOffer by remember { mutableStateOf<SktjfAutomaticOffer?>(null) }
     var yearOffer by rememberSaveable { mutableStateOf<Int?>(null) }
     var applying by remember { mutableStateOf(false) }
@@ -206,7 +206,7 @@ internal fun SktjfAutomaticUpdatePrompt(
         if (yearOffer == currentYear) prefs.edit().putBoolean(currentAffiliationPromptedKey(currentYear), true).apply()
     }
     LaunchedEffect(mode, profiles, transitions, currentYear) {
-        val key = offer?.key ?: selectionOffer?.key ?: review?.document?.let { SktjfUpdateKey(it.academicYear, it.term, it.classId) }
+        val key = offer?.key ?: selectionOffer?.key ?: review?.first?.document?.let { SktjfUpdateKey(it.academicYear, it.term, it.classId) }
         if (mode?.mode != SchedulerUsageMode.NITTC.name || (key != null && profiles.none { it.academicYear == key.academicYear && it.classId == key.classId })) {
             offer = null; review = null; selectionOffer = null
         }
@@ -260,7 +260,7 @@ internal fun SktjfAutomaticUpdatePrompt(
                                         is SktjfNoticeDecision.Offer -> Unit
                                     }
                                     if (result.preview.hasExistingLessons()) {
-                                        review = result.preview; offer = null
+                                        review = result.preview to current.document; offer = null
                                     } else {
                                         progress = R.string.sktjf_progress_apply
                                         when (result.preview.applyToEmptyTerm(applyUpdate)) {
@@ -290,7 +290,7 @@ internal fun SktjfAutomaticUpdatePrompt(
             initialTimed = selectedOffer.timed, previewTimed = previewTimedUpdate,
             initialSelections = selectedOffer.selections, previewSelections = viewModel::previewSelectionSktjf)
     }
-    review?.let { preview ->
+    review?.let { (preview, document) ->
         SktjfImportDialog(mode, profiles, currentYear, viewModel::discoverSktjf, viewModel::fetchSktjf, viewModel::listSktjfTerms,
             previewUpdate, applyUpdate,
             {
@@ -302,7 +302,7 @@ internal fun SktjfAutomaticUpdatePrompt(
                 val key = SktjfUpdateKey(preview.document.academicYear, preview.document.term, preview.document.classId)
                 if (prefs.getString(noticeKey(key), null) != preview.document.revision) retryLater(displayAttempt)
                 review = null
-            }, initialPreview = preview, automaticUpdate = true)
+            }, initialPreview = preview, initialDocument = document, automaticUpdate = true)
     }
     yearOffer?.takeIf { nittcYearOfferStillNeeded(it, mode?.mode, profiles, transitions) }?.let { year ->
         NittcYearTransitionDialog(year, mode, profiles, transitions, recordOutcome, completeOutcome, {
