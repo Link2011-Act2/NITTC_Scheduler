@@ -108,6 +108,8 @@ import androidx.compose.animation.animateContentSize
 import jp.linkserver.nittcsc.data.TaskEntity
 import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.logic.TaskPlanSearchIndex
+import jp.linkserver.nittcsc.logic.SearchTerm
+import jp.linkserver.nittcsc.logic.SearchText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import jp.linkserver.nittcsc.ui.components.AppFloatingActionButton
@@ -126,10 +128,10 @@ private val LegacyTaskBadgeOnContainer = Color(0xFFFFDAD6)
 @Composable
 internal fun <T> rememberTaskPlanSearchResults(
     items: List<T>,
-    tokens: List<String>,
+    tokens: List<SearchTerm>,
     focused: Boolean,
     locale: java.util.Locale,
-    text: (T) -> String
+    text: (T) -> SearchText
 ): List<T> {
     if (!focused && tokens.isEmpty()) return items
     val index = remember(items, locale, text) { TaskPlanSearchIndex(items, text) }

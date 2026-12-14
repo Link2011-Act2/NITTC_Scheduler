@@ -23,4 +23,4 @@ fun normalizeSubjectRomanNumerals(value: String): String {
 /** Exact identity matching; unlike general search, this does not fold unrelated characters. */
 fun subjectIdentityKey(value: String): String = normalizeSubjectRomanNumerals(value).trim().lowercase(Locale.ROOT)
 fun sameSubject(left: String, right: String): Boolean = subjectIdentityKey(left) == subjectIdentityKey(right)
-fun subjectContains(value: String, query: String): Boolean = subjectIdentityKey(value).contains(subjectIdentityKey(query))
+fun subjectContains(value: String, query: String): Boolean = SearchText(value).matches(tokenizeSearchQuery(query))

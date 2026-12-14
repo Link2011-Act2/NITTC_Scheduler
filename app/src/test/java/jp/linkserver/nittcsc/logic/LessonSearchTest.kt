@@ -32,6 +32,12 @@ class LessonSearchTest {
         assertTrue(rows.last().isChanged)
         fun matches(query: String) = rows.filter { it.matches(tokenizeSearchQuery(query)) }
         assertEquals(rows, matches("情報III 山田 第1実験室"))
+        assertEquals(rows, matches("\"情報3\" 山"))
+        assertEquals(rows, matches("情報3 \"山田\" \"第1実験室\""))
+        assertTrue(matches("情報I").isEmpty())
+        assertTrue(matches("\"情報III 山田\"").isEmpty())
+        assertTrue(matches("\"第1\"").isEmpty())
+        assertEquals(listOf(rows.last()), matches("\"火曜日\" \"2026-04-07\""))
         assertEquals(listOf(rows.first()), matches("月曜 2026/04/06 1/2校時"))
         assertTrue(matches("火曜 数学").isEmpty())
         assertTrue(matches("　").isEmpty())
@@ -46,6 +52,6 @@ class LessonSearchTest {
         val rows = search("前")
         assertEquals(730, rows.size)
         assertEquals(monday.plusDays(729), rows.last().date)
-        assertTrue(search("後").none { it.matches(listOf("前")) })
+        assertTrue(search("後").none { it.matches(tokenizeSearchQuery("前")) })
     }
 }

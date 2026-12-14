@@ -2,8 +2,6 @@ package jp.linkserver.nittcsc.ui
 
 import jp.linkserver.nittcsc.logic.sameSubject
 import jp.linkserver.nittcsc.logic.normalizeSubjectRomanNumerals
-import jp.linkserver.nittcsc.logic.subjectContains
-import jp.linkserver.nittcsc.logic.subjectIdentityKey
 
 import jp.linkserver.nittcsc.ui.theme.appDialogSectionColor
 import jp.linkserver.nittcsc.ui.theme.appCardContainerColor
@@ -233,7 +231,6 @@ import jp.linkserver.nittcsc.logic.generateClassSlots
 import jp.linkserver.nittcsc.logic.LessonSearchResult
 import jp.linkserver.nittcsc.logic.collectSearchableLessons
 import jp.linkserver.nittcsc.logic.searchText
-import jp.linkserver.nittcsc.logic.lessonSearchText
 import jp.linkserver.nittcsc.logic.planMatchesLesson
 import jp.linkserver.nittcsc.logic.taskMatchesLesson
 import jp.linkserver.nittcsc.logic.timetableTermForDate
@@ -4253,7 +4250,7 @@ internal fun OutputScreen(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun TaskPlanCalendarScreen(
+internal fun TaskPlanCalendarScreen(
     tasks: List<TaskEntity>,
     plans: List<PlanEntity>,
     showWeekdayOnDates: Boolean,
@@ -4897,7 +4894,7 @@ private fun TaskPlanCalendarItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LessonSearchScreen(
+internal fun LessonSearchScreen(
     state: SchedulerUiState,
     classSlots: List<ClassSlot>,
     resolveLesson: (LocalDate, Int) -> ResolvedLesson?,
@@ -4959,7 +4956,6 @@ private fun LessonSearchScreen(
             delay(180)
             val tokens = tokenizeSearchQuery(input)
             if (tokens.isEmpty()) {
-                candidates = null
                 value = emptyList()
             } else {
                 value = withContext(Dispatchers.Default) {
@@ -5207,6 +5203,7 @@ private fun LessonSearchCalendarView(
             LessonSearchSelectedDaySchedule(
                 date = selectedDate,
                 query = query,
+                matchingLessons = resultsByDate[selectedDate].orEmpty(),
                 classSlots = classSlots,
                 resolveLesson = resolveLesson,
                 changedLessonForDate = changedLessonForDate,
@@ -5622,6 +5619,7 @@ private fun LessonSearchListView(
 private fun LessonSearchSelectedDaySchedule(
     date: LocalDate,
     query: String,
+    matchingLessons: List<LessonSearchResult>,
     classSlots: List<ClassSlot>,
     resolveLesson: (LocalDate, Int) -> ResolvedLesson?,
     changedLessonForDate: (LocalDate, Int) -> ChangedLessonEntity?,
@@ -5672,11 +5670,11 @@ private fun LessonSearchSelectedDaySchedule(
 
         classSlots.forEach { slot ->
             key(slot.index) {
-                val lesson = resolveLesson(date, slot.index)
+                val lesson = remember(date, slot.index, resolveLesson) { resolveLesson(date, slot.index) }
                 val usesNoLessonAppearance = lesson.usesNoLessonAppearance()
                 val cancelled = isLessonCancelled(date, slot.index)
                 val changed = changedLessonForDate(date, slot.index) != null
-                val matches = lesson != null && lessonMatchesSearchQuery(query, date, slot, lesson)
+                val matches = matchingLessons.any { it.slot.index == slot.index }
                 val cardColor = when {
                     matches -> MaterialTheme.colorScheme.primaryContainer
                     else -> timetableLessonContainerColor(usesNoLessonAppearance)
@@ -5794,16 +5792,6 @@ private fun LessonSearchSelectedDaySchedule(
             }
         }
     }
-}
-
-private fun lessonMatchesSearchQuery(
-    query: String,
-    date: LocalDate,
-    slot: ClassSlot,
-    lesson: ResolvedLesson
-): Boolean {
-    val tokens = tokenizeSearchQuery(query)
-    return tokens.isNotEmpty() && tokens.all(lessonSearchText(date, slot, lesson)::contains)
 }
 
 @Composable
@@ -7570,10 +7558,7 @@ private fun ChangeLessonScreen(
         }
         key?.let { subjectTeacherLocationCandidates[it].orEmpty() } ?: emptyList()
     }
-    val filteredSubjectSuggestions = remember(subject, subjectSuggestions) {
-        val query = subject.trim()
-        subjectSuggestions.filter { query.isBlank() || subjectContains(it, query) }.distinctBy(::subjectIdentityKey).take(8)
-    }
+    val filteredSubjectSuggestions = rememberSubjectSuggestions(subjectSuggestions, subject, preserveOrder = true)
 
     LaunchedEffect(subject.trim(), subjectEditedByUser, teacherCandidates) {
         if (!subjectEditedByUser && autoFilledTeacher == null) return@LaunchedEffect

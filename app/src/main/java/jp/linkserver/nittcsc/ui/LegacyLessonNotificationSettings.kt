@@ -1,8 +1,6 @@
 package jp.linkserver.nittcsc.ui
 
 import jp.linkserver.nittcsc.logic.sameSubject
-import jp.linkserver.nittcsc.logic.subjectContains
-import jp.linkserver.nittcsc.logic.subjectIdentityKey
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -91,18 +89,7 @@ internal fun LegacyLessonStartNotificationSettingsContent(
     var showLiveUpdateEarlyMinutesMenu by remember { mutableStateOf(false) }
     var showLiveUpdateDisplayDetails by rememberSaveable { mutableStateOf(false) }
 
-    val filteredSubjectSuggestions = remember(subject, subjectSuggestions) {
-        val query = subject.trim()
-        subjectSuggestions
-            .asSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .filter { query.isBlank() || subjectContains(it, query) }
-            .distinctBy(::subjectIdentityKey)
-            .sorted()
-            .take(8)
-            .toList()
-    }
+    val filteredSubjectSuggestions = rememberSubjectSuggestions(subjectSuggestions, subject)
     val teacherCandidates = remember(subject, subjectTeacherCandidates) {
         val key = subject.trim()
         if (key.isBlank()) emptyList()

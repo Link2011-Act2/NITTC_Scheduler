@@ -9,8 +9,6 @@ import jp.linkserver.nittcsc.data.AttachmentStore
 import jp.linkserver.nittcsc.data.readAttachments
 import jp.linkserver.nittcsc.data.toAttachmentJson
 import jp.linkserver.nittcsc.logic.sameSubject
-import jp.linkserver.nittcsc.logic.subjectContains
-import jp.linkserver.nittcsc.logic.subjectIdentityKey
 
 import jp.linkserver.nittcsc.ui.theme.appInsetContainerColor
 import jp.linkserver.nittcsc.ui.theme.appCardContainerColor
@@ -224,18 +222,7 @@ fun AddTaskScreen(
             .sorted()
     }
 
-    val filteredSubjectSuggestions = remember(subject, subjectSuggestions) {
-        val query = subject.trim()
-        subjectSuggestions
-            .asSequence()
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .filter { query.isBlank() || subjectContains(it, query) }
-            .distinctBy(::subjectIdentityKey)
-            .sorted()
-            .take(8)
-            .toList()
-    }
+    val filteredSubjectSuggestions = rememberSubjectSuggestions(subjectSuggestions, subject)
 
     LaunchedEffect(subject.trim(), teacher.trim(), dueEditedManually) {
         if (!showLessonDateNavigation) return@LaunchedEffect

@@ -20,7 +20,7 @@ class TaskPlanSearchTest {
         assertEquals(items, index.search(emptyList()))
         assertEquals(0, conversions)
         index.prepare()
-        for (query in listOf("レ", "レポート 情報III", "課題", "月曜", "予定", "英語")) {
+        for (query in listOf("レ", "レポート 情報III", "\"情報3\" レ", "課題", "月曜", "予定", "英語")) {
             val tokens = tokenizeSearchQuery(query)
             assertEquals(items.filter { it.matchesTaskPlanSearch(tokens) }, index.search(tokens))
         }
@@ -30,6 +30,9 @@ class TaskPlanSearchTest {
         val plan = PlanEntity(subject = "数学", title = "面談", dueDate = date, createdDate = date)
         val plans = TaskPlanSearchIndex(listOf(plan), PlanEntity::searchText)
         assertEquals(listOf(plan), plans.search(tokenizeSearchQuery("予定 面談")))
+        assertTrue(plans.search(tokenizeSearchQuery("\"予定 面談\"")).isEmpty())
+        assertTrue(plans.search(tokenizeSearchQuery("\"面\"")).isEmpty())
+        assertEquals(listOf(plan), plans.search(tokenizeSearchQuery("＂面談＂ \"数学\"")))
     }
 
     @Test fun subjectSearchFindsEitherRomanRepresentation() {
@@ -40,7 +43,7 @@ class TaskPlanSearchTest {
 
     @Test
     fun tokenizerNormalizesWidthCaseAndSeparators() {
-        val tokens = tokenizeSearchQuery(" 英語Ｉ　ＹＡＭＡＤＡ・先生 ")
+        val tokens = tokenizeSearchQuery(" 英語Ｉ　ＹＡＭＡＤＡ・先生 ").map { it.text }
 
         assertTrue(tokens.contains("英語i"))
         assertTrue(tokens.contains("yamada先生"))
@@ -62,6 +65,12 @@ class TaskPlanSearchTest {
         assertTrue(task.matchesTaskPlanSearch(tokenizeSearchQuery("英語 山田")))
         assertTrue(task.matchesTaskPlanSearch(tokenizeSearchQuery("月曜 17:30")))
         assertTrue(task.matchesTaskPlanSearch(tokenizeSearchQuery("2026/07/13 提出")))
+        assertTrue(task.matchesTaskPlanSearch(tokenizeSearchQuery("\"英語1\" 山田 07/13 17:3")))
+        assertTrue(task.matchesTaskPlanSearch(tokenizeSearchQuery("\"月\" \"2026/07/13\" \"17:30\"")))
+        assertTrue(task.matchesTaskPlanSearch(tokenizeSearchQuery("\"月曜日\" \"17時30分\"")))
+        assertFalse(task.matchesTaskPlanSearch(tokenizeSearchQuery("\"レポート\"")))
+        assertFalse(task.matchesTaskPlanSearch(tokenizeSearchQuery("\"英語I\" \"17:3\"")))
+        assertFalse(task.matchesTaskPlanSearch(tokenizeSearchQuery("英語II")))
         assertFalse(task.matchesTaskPlanSearch(tokenizeSearchQuery("数学")))
     }
 

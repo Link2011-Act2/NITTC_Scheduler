@@ -4,45 +4,14 @@ import jp.linkserver.nittcsc.data.PlanEntity
 import jp.linkserver.nittcsc.data.TaskEntity
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import java.text.Normalizer
-import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicReferenceArray
 
-private val searchDateFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd")
-private val searchSeparators = Regex("""[\s　,，、・/／\-ー_:.：]+""")
-private val querySeparators = Regex("""[\s　]+""")
-
-fun tokenizeSearchQuery(query: String): List<String> {
-    return query
-        .trim()
-        .split(querySeparators)
-        .map(::normalizeSearchText)
-        .filter { it.isNotBlank() }
-}
-
-fun normalizeSearchText(value: String): String {
-    return Normalizer.normalize(value, Normalizer.Form.NFKC)
-        .lowercase()
-        .replace(searchSeparators, "")
-}
-
-fun japaneseDayOfWeekSearchText(dayOfWeek: DayOfWeek): String = when (dayOfWeek) {
-    DayOfWeek.MONDAY -> "月曜日 月曜 月"
-    DayOfWeek.TUESDAY -> "火曜日 火曜 火"
-    DayOfWeek.WEDNESDAY -> "水曜日 水曜 水"
-    DayOfWeek.THURSDAY -> "木曜日 木曜 木"
-    DayOfWeek.FRIDAY -> "金曜日 金曜 金"
-    DayOfWeek.SATURDAY -> "土曜日 土曜 土"
-    DayOfWeek.SUNDAY -> "日曜日 日曜 日"
-}
-
 /** 画面で検索中の一覧だけを保持する。入力開始前の準備中でも現在の条件で検索できる。 */
-internal class TaskPlanSearchIndex<T>(private val items: List<T>, private val text: (T) -> String) {
-    private val normalized = AtomicReferenceArray<String>(items.size)
+internal class TaskPlanSearchIndex<T>(private val items: List<T>, private val text: (T) -> SearchText) {
+    private val normalized = AtomicReferenceArray<SearchText>(items.size)
 
-    private fun textAt(index: Int): String =
+    private fun textAt(index: Int): SearchText =
         normalized[index] ?: text(items[index]).also { normalized.set(index, it) }
 
     suspend fun prepare() {
@@ -53,14 +22,14 @@ internal class TaskPlanSearchIndex<T>(private val items: List<T>, private val te
         }
     }
 
-    fun search(tokens: List<String>): List<T> =
-        if (tokens.isEmpty()) items else items.filterIndexed { index, _ -> tokens.all(textAt(index)::contains) }
+    fun search(tokens: List<SearchTerm>): List<T> =
+        if (tokens.isEmpty()) items else items.filterIndexed { index, _ -> textAt(index).matches(tokens) }
 }
 
-fun TaskEntity.matchesTaskPlanSearch(tokens: List<String>): Boolean = tokens.all(searchText()::contains)
-fun PlanEntity.matchesTaskPlanSearch(tokens: List<String>): Boolean = tokens.all(searchText()::contains)
+internal fun TaskEntity.matchesTaskPlanSearch(tokens: List<SearchTerm>): Boolean = searchText().matches(tokens)
+internal fun PlanEntity.matchesTaskPlanSearch(tokens: List<SearchTerm>): Boolean = searchText().matches(tokens)
 
-internal fun TaskEntity.searchText(): String {
+internal fun TaskEntity.searchText(): SearchText {
     return taskPlanSearchText(
         type = "課題",
         title = title,
@@ -73,7 +42,7 @@ internal fun TaskEntity.searchText(): String {
     )
 }
 
-internal fun PlanEntity.searchText(): String {
+internal fun PlanEntity.searchText(): SearchText {
     return taskPlanSearchText(
         type = "予定",
         title = title,
@@ -95,19 +64,8 @@ private fun taskPlanSearchText(
     dueDate: LocalDate,
     hour: Int,
     minute: Int
-): String {
-    val timeText = "%02d:%02d %d時%d分".format(hour, minute, hour, minute)
-    return normalizeSearchText(
-        listOf(
-            type,
-            title,
-            subject,
-            teacher.orEmpty(),
-            description.orEmpty(),
-            dueDate.toString(),
-            dueDate.format(searchDateFormatter),
-            japaneseDayOfWeekSearchText(dueDate.dayOfWeek),
-            timeText
-        ).joinToString(" ")
-    )
-}
+): SearchText = SearchText(
+    subject, type, title, teacher.orEmpty(), description.orEmpty(),
+    dueDate.toString(), *daySearchFields(dueDate.dayOfWeek),
+    "%02d:%02d".format(hour, minute), "${hour}時${minute}分"
+)

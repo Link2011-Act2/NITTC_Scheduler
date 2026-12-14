@@ -6,21 +6,18 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.time.LocalDate
 
-internal fun lessonSearchText(date: LocalDate, slot: ClassSlot, lesson: ResolvedLesson): String =
-    normalizeSearchText(
-        "${lesson.subject} ${lesson.teacher} ${lesson.location.orEmpty()} " +
-            "${japaneseDayOfWeekSearchText(date.dayOfWeek)} ${slot.label} $date"
-    )
-
 internal data class LessonSearchResult(
     val date: LocalDate,
     val slot: ClassSlot,
     val lesson: ResolvedLesson,
     val isChanged: Boolean
 ) {
-    private val text = lessonSearchText(date, slot, lesson)
+    private val text = SearchText(
+        lesson.subject, lesson.teacher, lesson.location.orEmpty(), slot.label, date.toString(),
+        *daySearchFields(date.dayOfWeek)
+    )
 
-    fun matches(tokens: List<String>): Boolean = tokens.isNotEmpty() && tokens.all(text::contains)
+    fun matches(tokens: List<SearchTerm>): Boolean = tokens.isNotEmpty() && text.matches(tokens)
 }
 
 /** 検索画面で表示中の時間割を対象に、従来と同じ日付・時限順で候補を作る。 */
