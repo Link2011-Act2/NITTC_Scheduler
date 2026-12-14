@@ -52,7 +52,7 @@ internal fun SktjfMergeContent(
     val slots = remember(preview, source) { preview.mergeSlots(source) }
     val changes = remember(slots) { slots.filter { it.ids.isNotEmpty() } }
     val dates = if (preview.localFile) preview.calendarConflicts else emptyList()
-    var selected by remember(slots) { mutableStateOf(changes.firstOrNull() ?: slots.firstOrNull()) }
+    var selected by remember(slots) { mutableStateOf<MergeSlot?>(null) }
     val menu: @Composable RowScope.() -> Unit = {
         if (changes.isNotEmpty() || dates.isNotEmpty()) {
             MergeMenu(!pending) { choice ->
@@ -114,7 +114,9 @@ internal fun SktjfMergeContent(
                     } else {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                             overview()
-                            if (slots.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                            if (slots.isNotEmpty() && (selected != null || dates.isNotEmpty())) {
+                                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                            }
                             comparison()
                         }
                     }

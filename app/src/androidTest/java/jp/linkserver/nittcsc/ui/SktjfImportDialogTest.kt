@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import android.content.Context
 import androidx.room.Room
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.performScrollTo
@@ -431,6 +432,7 @@ class SktjfImportDialogTest {
                 { SktjfPreviewResult.Blocked }, { _, selected, _ -> choices = selected; SktjfApplyResult.Applied }, {}, {},
                 initialPreview = prepared)
         } }
+        compose.onNodeWithTag("sktjf-merge-1-1").assertIsNotSelected().performClick()
         compose.onNodeWithTag("merge-incoming").assertIsSelected()
         compose.onNodeWithText("選択した内容を適用").performClick()
         compose.runOnIdle { assertEquals(mapOf("source" to SktjfConflictChoice.APPLY_INCOMING), choices) }
@@ -483,6 +485,7 @@ class SktjfImportDialogTest {
                 { _, lessons, _ -> choices = lessons; SktjfApplyResult.Applied }, {}, {}, initialPreview = prepared, automaticUpdate = true)
         } }
         compose.onNodeWithText("選択した内容を適用").assertIsEnabled()
+        compose.onNodeWithTag("sktjf-merge-1-1").assertIsNotSelected().performClick()
         compose.onNodeWithTag("merge-current").assertIsSelected()
         compose.onNodeWithContentDescription(text(R.string.sktjf_merge_bulk)).performClick()
         compose.onNodeWithText(text(R.string.sktjf_apply_all)).performClick()

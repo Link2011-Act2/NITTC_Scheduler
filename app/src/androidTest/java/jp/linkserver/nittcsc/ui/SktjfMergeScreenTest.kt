@@ -93,7 +93,10 @@ class SktjfMergeScreenTest {
         val anchor = apply.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val name = "merge-$mode-$dark-$dynamic-$width-$scale"
         capture(name)
-        compose.onNodeWithTag("sktjf-merge-1-2").assertIsSelected()
+        compose.onAllNodes(isSelected()).assertCountEquals(0)
+        compose.onNodeWithTag("merge-current").assertDoesNotExist()
+        compose.onNodeWithTag("merge-incoming").assertDoesNotExist()
+        compose.onNodeWithTag("sktjf-merge-1-2").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithTag("merge-current").assertIsSelected()
         compose.onNodeWithTag("sktjf-merge-4-3").performScrollTo().performClick()
         compose.onNodeWithTag("sktjf-merge-4-3").assertIsSelected()
@@ -123,6 +126,23 @@ class SktjfMergeScreenTest {
     @Test fun smallExpressive() = exercise(UiDesignMode.MATERIAL_3_EXPRESSIVE, true, false, 320, 568, 1.5f)
     @Test fun landscape() = exercise(UiDesignMode.MATERIAL_3, true, false, 780, 360, 1.5f)
     @Test fun landscapeExpressive() = exercise(UiDesignMode.MATERIAL_3_EXPRESSIVE, false, true, 780, 360, 1f)
+
+    @Test fun unchangedTimetableStartsUnselectedAndRepeatedTapKeepsSelection() {
+        val original = preview()
+        val unchanged = original.copy(lessonReview = original.lessonReview.filter {
+            it.status == SktjfLessonReviewStatus.UNCHANGED
+        })
+        compose.setContent {
+            AppTheme(UiDesignMode.MATERIAL_3) {
+                SktjfMergeScreen(unchanged, choices, dates, false, 0, 0, {}, {})
+            }
+        }
+        val first = compose.onNodeWithTag("sktjf-merge-1-1")
+        first.assertIsNotSelected()
+        compose.onAllNodes(isSelected()).assertCountEquals(0)
+        first.performClick().assertIsSelected()
+        first.performScrollTo().performClick().assertIsSelected()
+    }
 
     @Test fun bulkSelectionOnlyChangesSupportedDatesInLocalFiles() {
         val conflicts = listOf(SktjfDayType.B, null).mapIndexed { index, type ->
@@ -158,6 +178,7 @@ class SktjfMergeScreenTest {
                 SktjfMergeScreen(preview, choices, dates, false, 0, 0, {}, {})
             }
         }
+        compose.onNodeWithTag("sktjf-merge-1-2").performClick()
         compose.onNodeWithTag("merge-current").assertTextContains("授業なし")
         compose.onNodeWithTag("merge-incoming").assertTextContains("9回目以降：応用数学")
             .assertTextContains("対象: DD生", substring = true).assertTextContains("対象外: 留学生", substring = true)
