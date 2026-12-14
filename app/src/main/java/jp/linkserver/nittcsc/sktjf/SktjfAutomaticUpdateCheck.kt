@@ -1,6 +1,8 @@
 package jp.linkserver.nittcsc.sktjf
 
 import jp.linkserver.nittcsc.data.NittcProfileEntity
+import jp.linkserver.nittcsc.data.SchoolCalendarRevision
+import jp.linkserver.nittcsc.data.newerCalendarVersion
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.SktjfSourceStateEntity
 import jp.linkserver.nittcsc.data.NittcYearTransitionEntity
@@ -22,8 +24,9 @@ internal fun SktjfSourceStateEntity.isLocalSktjfSource(): Boolean =
 internal fun SktjfSourceStateEntity?.officialSktjfRevision(): String? =
     this?.takeUnless { it.isLocalSktjfSource() }?.revision
 internal sealed interface SktjfAutomaticCheckResult {
-    data class Available(val offer: SktjfAutomaticOffer) : SktjfAutomaticCheckResult
-    data class NeedsAffiliation(val year: Int, val revision: String) : SktjfAutomaticCheckResult
+    val retryCalendar: Boolean get() = this == Failed || this == Stale
+    data class Available(val offer: SktjfAutomaticOffer, override val retryCalendar: Boolean = false) : SktjfAutomaticCheckResult
+    data class NeedsAffiliation(val year: Int, val revision: String, override val retryCalendar: Boolean = false) : SktjfAutomaticCheckResult
     data object NoUpdate : SktjfAutomaticCheckResult
     data object Failed : SktjfAutomaticCheckResult
     data object Stale : SktjfAutomaticCheckResult
@@ -48,7 +51,8 @@ internal suspend fun checkSktjfUpdates(
     semestersEnabled: Boolean = true,
     savedTarget: SktjfUpdateKey? = null,
     declined: (SktjfUpdateKey) -> Boolean = { false },
-    calendarOnly: suspend (String, SktjfFetchResult.Success) -> Boolean = { _, _ -> false }
+    calendarRevision: suspend (Int, String) -> SchoolCalendarRevision? = { _, _ -> null },
+    calendarOnly: suspend (String, SktjfFetchResult.Success) -> Boolean? = { _, _ -> false }
 ): SktjfAutomaticCheckResult {
     require(year in 1900..9997 && preferredTerm in setOf("S", "F"))
     val before = snapshot()
@@ -90,16 +94,29 @@ internal suspend fun checkSktjfUpdates(
         val discovery = discover(targetYear, term)
         if (discovery == SktjfDiscoveryResult.NotPublished) continue
         val revision = (discovery as? SktjfDiscoveryResult.Found)?.revision ?: return SktjfAutomaticCheckResult.Failed
-        val decision = sktjfNoticeDecision(key, revision, source.officialSktjfRevision(), acknowledged(key))
+        val previous = source.officialSktjfRevision()
+        val decision = sktjfNoticeDecision(key, revision, previous, acknowledged(key))
         if (decision == SktjfNoticeDecision.Invalid) return SktjfAutomaticCheckResult.Failed
         if (decision !is SktjfNoticeDecision.Offer) continue
+        val calendar = calendarRevision(targetYear, term)?.takeIf { it.classId == key.classId }
+        if (calendar != null) {
+            if (calendar.revision != revision && !newerCalendarVersion(calendar.revision, revision)) continue
+            if (!calendar.needsRefresh && calendar.revision == revision && previous != null &&
+                calendar.equivalentTo == previous) continue
+        }
         val result = fetch(revision, profile.classId)
         if (result == SktjfFetchResult.ClassNotFound) continue
         val success = result as? SktjfFetchResult.Success ?: return SktjfAutomaticCheckResult.Failed
         val doc = success.document
         if (doc.academicYear != key.academicYear || doc.term != key.term || doc.classId != key.classId || doc.revision != revision)
             return SktjfAutomaticCheckResult.Failed
-        if (decision.kind == SktjfUpdateKind.REVISION && source != null && calendarOnly(source.revision, success)) continue
+        if (decision.kind == SktjfUpdateKind.REVISION && previous != null) {
+            when (calendarOnly(previous, success)) {
+                true -> continue
+                null -> return SktjfAutomaticCheckResult.Failed
+                false -> Unit
+            }
+        }
         if (snapshot() != before) return SktjfAutomaticCheckResult.Stale
         return SktjfAutomaticCheckResult.Available(
             SktjfAutomaticOffer(key, decision.kind, doc, success.timed, success.selections, target.preparation))

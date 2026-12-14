@@ -2,7 +2,7 @@ package jp.linkserver.nittcsc.sktjf
 
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
-import jp.linkserver.nittcsc.data.newerCalendarVersion
+import jp.linkserver.nittcsc.data.shouldFetch
 import jp.linkserver.nittcsc.logic.nittcGraduatedForYear
 import kotlinx.coroutines.CancellationException
 
@@ -70,7 +70,7 @@ internal suspend fun checkSchoolData(
                 if (found == SktjfDiscoveryResult.NotPublished) return@refresh false
                 val revision = (found as? SktjfDiscoveryResult.Found)?.revision ?: return@refresh unavailable()
                 val applied = repository.schoolCalendarRevision(target, code)
-                if (applied?.classId == profile.classId && !newerCalendarVersion(applied.revision, revision)) return@refresh false
+                if (!applied.shouldFetch(profile.classId, revision)) return@refresh false
                 val result = fetch(revision, profile.classId)
                 if (result == SktjfFetchResult.ClassNotFound) return@refresh false
                 val doc = (result as? SktjfFetchResult.Success)?.document ?: return@refresh unavailable()
@@ -83,14 +83,25 @@ internal suspend fun checkSchoolData(
     }
     val result = if (!checkLessons) SktjfAutomaticCheckResult.NoUpdate else checkSktjfUpdates(
         year, term, repository::sktjfUpdateSnapshot, acknowledged, client::discover, ::fetch,
-        client::verifiedManifest, semestersEnabled, savedTarget, declined
+        client::verifiedManifest, semestersEnabled, savedTarget, declined, repository::schoolCalendarRevision
     ) { previous, current ->
-        val old = fetch(previous, current.document.classId) as? SktjfFetchResult.Success
-        if (old == null) {
-            // 比較できなかった場合は更新済みとせず再確認する。
-            failed = true
-            true
-        } else current.sameTimetableAs(old)
+        when (val old = fetch(previous, current.document.classId)) {
+            is SktjfFetchResult.Success -> {
+                val same = current.sameTimetableAs(old)
+                if (same) repository.recordCalendarComparison(current.document, previous)
+                same
+            }
+            // 旧版が撤去済みなら検証した新版を通常の確認対象に残す。通信・検証失敗は再試行する。
+            SktjfFetchResult.ReleaseNotFound, SktjfFetchResult.ClassNotFound -> false
+            else -> null
+        }
     }
-    return if (failed && result == SktjfAutomaticCheckResult.NoUpdate) SktjfAutomaticCheckResult.Failed else result
+    if (!failed) return result
+    // 一部の日程取得が失敗しても授業の案内は返し、日程だけは短い間隔で再確認する。
+    return when (result) {
+        is SktjfAutomaticCheckResult.Available -> result.copy(retryCalendar = true)
+        is SktjfAutomaticCheckResult.NeedsAffiliation -> result.copy(retryCalendar = true)
+        SktjfAutomaticCheckResult.NoUpdate -> SktjfAutomaticCheckResult.Failed
+        else -> result
+    }
 }

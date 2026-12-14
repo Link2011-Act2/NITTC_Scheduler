@@ -106,6 +106,17 @@ class SktjfVacationsTest {
         assertEquals(listOf(override), listOf(override).withSchoolVacations(listOf(change.copy(local = null))))
     }
 
+    @Test fun aprilYearEndLabelUsesPreviousYearsConfirmedRange() {
+        val period = SktjfVacationJson.periods(document.toByteArray(), asset(document)).single()
+        val event = updatedSchoolVacations(revision, listOf(period), emptyList()).single()
+        val april = LocalDate.parse("2027-04-01")
+        val days = listOf(DayTypeEntity(april, DayType.HOLIDAY, schoolEventName = "学年末休業"))
+        assertEquals(DayType.A, days.withSchoolVacations(listOf(event), april, april).single().dayType)
+        val confirmed = period.copy(end = april, confirmedThrough = april, estimatedEndMonth = null)
+        val next = updatedSchoolVacations("2027.S.1", listOf(confirmed), listOf(event))
+        assertEquals(DayType.HOLIDAY, days.withSchoolVacations(next, april, april).single().dayType)
+    }
+
     @Test fun shorteningClearsOnlyStaleVacationLabelsAndExtensionKeepsUnderlyingB() {
         val period = SktjfVacationJson.periods(document.toByteArray(), asset(document)).single()
         val original = updatedSchoolVacations(revision, listOf(period), emptyList()).single()

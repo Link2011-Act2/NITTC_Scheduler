@@ -141,7 +141,7 @@ internal fun SktjfAutomaticUpdatePrompt(
                 }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { SktjfAutomaticCheckResult.Failed }
-        val interval = if (result == SktjfAutomaticCheckResult.Failed) 10 * 60_000L else 6 * 60 * 60_000L
+        val interval = if (result.retryCalendar) 10 * 60_000L else 6 * 60 * 60_000L
         prefs.edit().putLong(calendarDeadline, now + interval).apply()
         if (!checkLessons) return@LaunchedEffect
         when (result) {

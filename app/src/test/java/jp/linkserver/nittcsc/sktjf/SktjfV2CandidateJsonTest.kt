@@ -107,6 +107,11 @@ class SktjfV2CandidateJsonTest {
         val snapshot = result.sourceBaseline()
         assertEquals(result.series, snapshot.series)
         assertEquals(snapshot, SktjfBaselineCodec.decode(SktjfBaselineCodec.encode(snapshot)))
+        val monday = LocalDate.of(2026, 4, 6)
+        assertEquals(SktjfWeekSelection.Selected(lessonId),
+            resolveStoredSktjfOpportunity(snapshot, "shared", 1, monday, SktjfCycle.A, setOf("DD")))
+        assertEquals(SktjfWeekSelection.UnconfirmedWeek,
+            resolveStoredSktjfOpportunity(snapshot.copy(weeks = emptyMap()), "shared", 1, monday, SktjfCycle.A, setOf("DD")))
         series.getJSONArray("periods").put(2)
         assertTrue(runCatching { parse(json) }.isFailure)
     }

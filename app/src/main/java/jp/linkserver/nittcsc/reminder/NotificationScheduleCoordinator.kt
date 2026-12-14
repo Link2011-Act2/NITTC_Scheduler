@@ -44,7 +44,7 @@ object NotificationScheduleCoordinator {
             val pending = PendingReminderRefresh()
             AppDatabase.getInstance(appContext).invalidationTracker.createFlow(
                 "settings", "tasks", "plans", "lessons", "sktjf_extra_lessons", "sktjf_source_state", "sktjf_selection_groups", "usage_mode", "nittc_profiles", "day_types", "cancelled_lessons", "changed_lessons",
-                "exam_day_schedules", "exam_lessons", "school_vacations", "lesson_notification_exclusions"
+                "exam_day_schedules", "exam_lessons", "school_vacations", "long_breaks", "lesson_notification_exclusions"
             ).onEach { pending.add(it) }.debounce(300).collect {
                 val targets = pending.take()
                 if (targets.isNotEmpty() && !refresh(appContext, targets)) {

@@ -57,6 +57,10 @@ class QrDayTypesTransferTest {
     }
 
     @Test fun importReplacesOnlyChosenSemesterAndRepeatedSpringImportDoesNotDuplicate() = runBlocking {
+        val firstVersion = SchoolCalendarRevision(2026, "S", "1-1", "2026.S.2")
+        val secondVersion = SchoolCalendarRevision(2026, "F", "1-1", "2026.F.3", equivalentTo = "2026.F.1")
+        dao.upsertSchoolCalendarRevision(firstVersion)
+        dao.upsertSchoolCalendarRevision(secondVersion)
         val old = DayTypeEntity(date("2026-03-31"), DayType.B)
         val first = DayTypeEntity(date("2026-09-22"), DayType.B, 1, DayType.A)
         val second = DayTypeEntity(date("2026-09-23"), DayType.A)
@@ -69,6 +73,8 @@ class QrDayTypesTransferTest {
         val original = dao.getLongBreaksOnce().sortedBy { it.startDate }
         val data = payload(QrDayTypesScope.SECOND).copy(dayTypes = listOf(second.copy(dayType = DayType.HOLIDAY)), longBreaks = listOf(spring))
         repeat(2) { transfer.import(data, emptySet()) }
+        assertEquals(firstVersion, dao.getSchoolCalendarRevision(2026, "S"))
+        assertEquals(secondVersion.copy(needsRefresh = true, equivalentTo = null), dao.getSchoolCalendarRevision(2026, "F"))
         assertEquals(listOf(old, first, second.copy(dayType = DayType.HOLIDAY), next), dao.getDayTypesOnce().sortedBy { it.date })
         assertEquals(original, dao.getLongBreaksOnce().sortedBy { it.startDate })
         assertEquals(23, dao.getSettings()!!.secondTermStartDay)

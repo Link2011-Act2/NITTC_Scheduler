@@ -149,9 +149,6 @@ interface SchedulerDao {
     @Query("DELETE FROM day_types WHERE date >= :startDate AND date <= :endDate")
     suspend fun deleteDayTypesInRange(startDate: LocalDate, endDate: LocalDate)
 
-    @Query("DELETE FROM day_types WHERE date < :startDate OR date > :endDate")
-    suspend fun deleteDayTypesOutsideRange(startDate: LocalDate, endDate: LocalDate)
-
     @Query("SELECT * FROM cancelled_lessons ORDER BY date, slotIndex")
     fun observeCancelledLessons(): Flow<List<CancelledLessonEntity>>
 
@@ -287,8 +284,15 @@ interface SchedulerDao {
     @Upsert
     suspend fun upsertSchoolCalendarRevision(value: SchoolCalendarRevision)
 
-    @Query("DELETE FROM school_calendar_revisions")
-    suspend fun clearSchoolCalendarRevisions()
+    @Query("UPDATE school_calendar_revisions SET needsRefresh = 1, equivalentTo = NULL")
+    suspend fun invalidateAllSchoolCalendars()
+
+    @Query("UPDATE school_calendar_revisions SET needsRefresh = 1, equivalentTo = NULL WHERE academicYear = :year AND term = :term")
+    suspend fun invalidateSchoolCalendar(year: Int, term: String)
+
+    @Query("""UPDATE school_calendar_revisions SET equivalentTo = :previous
+        WHERE academicYear = :year AND term = :term AND classId = :classId AND revision = :revision AND needsRefresh = 0""")
+    suspend fun recordCalendarComparison(year: Int, term: String, classId: String, revision: String, previous: String)
 
     @Upsert
     suspend fun upsertSchoolVacations(vacations: List<SchoolVacationEntity>)
@@ -298,6 +302,9 @@ interface SchedulerDao {
 
     @Query("SELECT * FROM long_breaks ORDER BY startDate")
     suspend fun getLongBreaksOnce(): List<LongBreakEntity>
+
+    @Query("SELECT * FROM long_breaks WHERE id = :id")
+    suspend fun getLongBreak(id: Long): LongBreakEntity?
 
     @Upsert
     suspend fun upsertLongBreak(longBreak: LongBreakEntity)

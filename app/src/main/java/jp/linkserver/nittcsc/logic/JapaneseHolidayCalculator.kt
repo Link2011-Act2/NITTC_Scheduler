@@ -9,7 +9,7 @@ import kotlin.math.floor
 
 object JapaneseHolidayCalculator {
 
-    private val cache = mutableMapOf<Int, Set<LocalDate>>()
+    private val cache = java.util.concurrent.ConcurrentHashMap<Int, Set<LocalDate>>()
 
     fun isHoliday(date: LocalDate): Boolean {
         return holidaysForYear(date.year).contains(date)

@@ -35,7 +35,10 @@ class BreakCardsTest {
                 Surface {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         BreakCards(personal.value, listOf(school.value), false,
-                            { id, name, first, last -> personal.value = listOf(LongBreakEntity(requireNotNull(id), name, first, last)) },
+                            { row, name, first, last ->
+                                assertEquals(personal.value.single(), row)
+                                personal.value = listOf(LongBreakEntity(requireNotNull(row).id, name, first, last))
+                            },
                             { personal.value = personal.value - it },
                             { value, edit -> school.value = value.copy(local = edit) })
                     }

@@ -43,10 +43,9 @@ internal fun SktjfV2Candidate.forProfile(attributes: Set<String>): SktjfV2Candid
 /** Preserve source conditions and evidence for comparison; this does not apply lessons. */
 internal fun SktjfV2Candidate.sourceBaseline(): SktjfStoredBaseline {
     val lessons = documentForMerge().lessons.associate { lesson -> lesson.id to lesson.content() }
-    val calendar = document.calendar.associate { day -> day.date to day.content() }
     return SktjfStoredBaseline(
         SktjfBaseline(document.academicYear, document.term, document.classId, lessons),
-        SktjfCalendarBaseline(document.academicYear, document.term, document.classId, calendar),
+        document.calendarBaseline(),
         weeks = weeks, series = series, termBounds = SktjfTermBounds(document.start, document.end),
     )
 }

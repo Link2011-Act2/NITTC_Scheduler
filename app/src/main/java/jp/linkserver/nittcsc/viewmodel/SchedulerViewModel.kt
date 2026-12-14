@@ -44,7 +44,7 @@ import jp.linkserver.nittcsc.logic.InitialSetupDraft
 import jp.linkserver.nittcsc.logic.SetupConvenienceDraft
 import jp.linkserver.nittcsc.logic.forTimetable
 import jp.linkserver.nittcsc.logic.GeneratedLesson
-import jp.linkserver.nittcsc.logic.JapaneseHolidayCalculator
+import jp.linkserver.nittcsc.logic.defaultDayType
 import jp.linkserver.nittcsc.logic.LessonKey
 import jp.linkserver.nittcsc.logic.PeriodLabelStyle
 import jp.linkserver.nittcsc.logic.TimetableTerm
@@ -301,10 +301,10 @@ class SchedulerViewModel(
         repository.nittcProfilesFlow.distinctUntilChanged(),
         repository.sktjfExtraLessonsFlow.distinctUntilChanged(),
         repository.sktjfSourceStatesFlow.distinctUntilChanged(),
-        repository.sktjfSelectionGroupsFlow.distinctUntilChanged()
-    ) { storedMode, profiles, lessons, sources, groups ->
+        repository.sktjfSelectionGroupsFlow.combine(repository.schoolVacationsFlow, ::Pair).distinctUntilChanged()
+    ) { storedMode, profiles, lessons, sources, (groups, vacations) ->
         val mode = storedMode?.mode?.let { value -> SchedulerUsageMode.entries.firstOrNull { it.name == value } }
-        val data = SktjfScheduleData(sources, lessons, profiles, groups)
+        val data = SktjfScheduleData(sources, lessons, profiles, groups, vacations)
         val result = runCatching {
             SktjfExtraLessonResolver.create(mode, data) to jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule.create(mode, data)
         }
@@ -868,20 +868,20 @@ class SchedulerViewModel(
         launchRepositoryUpdate { repository.updateHfToken(token) }
     }
 
-    fun saveLongBreak(id: Long?, name: String, startDate: LocalDate, endDate: LocalDate) {
+    fun saveLongBreak(expected: LongBreakEntity?, name: String, startDate: LocalDate, endDate: LocalDate) {
         viewModelScope.launch {
             if (name.isBlank()) {
                 _snackbarMessages.emit("長期休みの名前を入力してください。")
                 return@launch
             }
-            repository.upsertLongBreak(id, name, startDate, endDate)
+            if (!repository.upsertLongBreak(expected?.id, name, startDate, endDate, expected)) return@launch
             _snackbarMessages.emit("長期休みを保存しました。")
         }
     }
 
     fun deleteLongBreak(longBreak: LongBreakEntity) {
         viewModelScope.launch {
-            repository.deleteLongBreak(longBreak)
+            if (!repository.deleteLongBreak(longBreak)) return@launch
             _snackbarMessages.emit("長期休みを削除しました。")
         }
     }
@@ -931,7 +931,6 @@ class SchedulerViewModel(
         timedSchedule: SktjfTimedSchedule? = null,
         electiveSchedule: jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule? = null
     ): ResolvedLesson? {
-        if (date.dayOfWeek.value !in 1..5) return null
         val dayTypeEntity = dayTypeEntities[date]
         val dayType = dayTypeEntity?.dayType ?: dayTypeMap[date] ?: defaultDayType(date)
         if (dayType == DayType.HOLIDAY) return null
@@ -964,8 +963,6 @@ class SchedulerViewModel(
         timedSchedule: SktjfTimedSchedule? = null,
         electiveSchedule: jp.linkserver.nittcsc.sktjf.SktjfElectiveSchedule? = null
     ): ResolvedLesson? {
-        if (date.dayOfWeek.value !in 1..5) return null
-
         val dayTypeEntity = dayTypeEntities[date]
         val dayType = dayTypeEntity?.dayType ?: dayTypeMap[date] ?: defaultDayType(date)
         if (dayType == DayType.HOLIDAY) return null
@@ -1153,11 +1150,6 @@ class SchedulerViewModel(
         currentTime: LocalTime = LocalTime.now()
     ): Pair<LocalDate, LocalTime>? {
         return repository.calculateNextLessonDateTimeSkipCurrent(subject, teacher, useTeacherMatching, fromDate, currentTime)
-    }
-
-    private fun defaultDayType(date: LocalDate): DayType {
-        val weekend = date.dayOfWeek.value >= DayOfWeek.SATURDAY.value
-        return if (weekend || JapaneseHolidayCalculator.isHoliday(date)) DayType.HOLIDAY else DayType.A
     }
 
     private fun dayLabel(dayOfWeek: Int): String {

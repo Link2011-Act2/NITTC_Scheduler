@@ -114,6 +114,22 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
             !newerCalendarVersion(current.revision, document.revision)
     }
 
+    private suspend fun saveCalendarAndSource(
+        document: SktjfDocument, localFile: Boolean, changes: List<DayTypeEntity>, source: SktjfSourceStateEntity
+    ) {
+        val term = if (document.term == "S") TimetableTerm.FIRST else TimetableTerm.SECOND
+        val keys = mutableListOf(LessonSyncPartition(document.academicYear, term).datasetKey)
+        if (!localFile) {
+            dao.storeOfficialCalendar(document, updateBaseline = false) { keys += SchedulerRepository.DATASET_DAY_TYPES }
+        } else if (changes.isNotEmpty()) {
+            dao.invalidateSchoolCalendars(changes.map { it.date })
+            dao.upsertDayTypes(changes)
+            keys += SchedulerRepository.DATASET_DAY_TYPES
+        }
+        dao.upsertSktjfSourceStates(listOf(source))
+        repository.touchSyncDatasetMeta(*keys.toTypedArray())
+    }
+
     private fun acceptable(document: SktjfDocument, snapshot: SktjfApplySnapshot): Boolean {
         if (document.term !in setOf("S", "F") || snapshot.settings == null || snapshot.mode?.mode != SchedulerUsageMode.NITTC.name ||
             !settingsSupportSktjf(snapshot.settings, document)) return false
@@ -247,17 +263,8 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
                 .map { if (it.groupId !in keptGroupIds && preview.selectionChoices.containsKey(it.groupId)) it.copy(selectedLessonId = preview.selectionChoices[it.groupId]) else it }
                 .also(SktjfSelectionGroupBackup::validateList)
         }.getOrElse { return@withTransaction blockedSktjfApply("selection_groups_storage", it) } else emptyList()
-        val calendarState = if (preview.classSwitch) installedSource(document, current) else oldState
-        val oldCalendar = calendarState?.let { sktjfCalendarBaseline(document, it) }
-        val localCalendar = projectSktjfLocalCalendar(document.academicYear, document.term, document.classId, current.days, oldCalendar)
-        val changedDays = mutableListOf<DayTypeEntity>()
-        for ((date, content) in calendar.days) {
-            if (localCalendar.days[date] == content) continue
-            val day = projectSktjfCalendarDay(SktjfCalendarDay(date, content.dayType, content.overrideDayOfWeek,
-                content.overrideDayType, content.event, emptyList())) as? SktjfCalendarProjection.Supported
-                ?: return@withTransaction blockedSktjfApply("calendar_projection date=$date")
-            changedDays += day.day
-        }
+        val changedDays = preview.preparation.calendar.changedRows(calendar)
+            ?: return@withTransaction blockedSktjfApply("calendar_projection")
         val links = runCatching { SktjfSourceLinks.encode(draft.ordinary.metadata.values.flatten().mapNotNull { lesson ->
             lesson.sourceLessonId?.let { id -> SktjfSourceLink(id, lesson.content.dayOfWeek, lesson.content.period, lesson.content.cycle) }
         }) }.getOrElse { return@withTransaction blockedSktjfApply("source_links", it) }
@@ -274,7 +281,6 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
             SktjfBaselineCodec.encode(draft.source.copy(localFile = preview.localFile)), false, links,
             jp.linkserver.nittcsc.data.encodeReplacedTimedSlots(retainedReplacements)).also(SktjfSourceStateBackup::validate) }
             .getOrElse { return@withTransaction blockedSktjfApply("source_snapshot", it) }
-        val term = if (document.term == "S") TimetableTerm.FIRST else TimetableTerm.SECOND
         val storedAlternatives = runCatching {
             (draft.alternatives + parked + preserveRemoved + keptExtras.map { storeSktjfKeptClassSwitchExtra(document, it) })
                 .also(SktjfExtraLessonBackup::validateList)
@@ -290,10 +296,7 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
             dao.deleteSktjfSelectionGroupsForPartition(document.academicYear, document.term)
             if (groups.isNotEmpty()) dao.upsertSktjfSelectionGroups(groups)
         }
-        if (!preview.localFile) dao.storeOfficialCalendar(document, updateBaseline = false)
-        else if (changedDays.isNotEmpty()) dao.upsertDayTypes(changedDays)
-        dao.upsertSktjfSourceStates(listOf(source))
-        repository.touchSyncDatasetMeta(LessonSyncPartition(document.academicYear, term).datasetKey, SchedulerRepository.DATASET_DAY_TYPES)
+        saveCalendarAndSource(document, preview.localFile, changedDays, source)
         SktjfApplyResult.Applied
     }
 
@@ -399,16 +402,8 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
         val otherExtras = current.extraLessons.filterNot { it.academicYear == document.academicYear && it.term == document.term && it.classId == document.classId }
         runCatching { SktjfExtraLessonBackup.encode(otherExtras + projected.extras) }
             .getOrElse { return@withTransaction blockedSktjfApply("legacy_alternatives_storage", it) }
-        val oldCalendar = state?.let { SktjfBaselineCodec.decode(it.baselineJson).calendar }
-        val currentCalendar = projectSktjfLocalCalendar(document.academicYear, document.term, document.classId, current.days, oldCalendar)
-        val changedDays = mutableListOf<DayTypeEntity>()
-        for ((date, content) in resolvedCalendar.days) {
-            if (currentCalendar.days[date] == content) continue
-            val day = projectSktjfCalendarDay(SktjfCalendarDay(date, content.dayType, content.overrideDayOfWeek,
-                content.overrideDayType, content.event, emptyList())) as? SktjfCalendarProjection.Supported
-                ?: return@withTransaction blockedSktjfApply("legacy_calendar_projection date=$date")
-            changedDays += day.day
-        }
+        val changedDays = calendar.plan.changedRows(resolvedCalendar)
+            ?: return@withTransaction blockedSktjfApply("legacy_calendar_projection")
         val oldLinks = state?.let { SktjfSourceLinks.decode(it.linksJson) }.orEmpty().associateBy { it.sourceLessonId }
         val updatedLinks = projected.legacy.metadata.values.flatten().mapNotNull { lesson -> lesson.sourceLessonId?.let { id ->
             SktjfSourceLink(id, lesson.content.dayOfWeek, lesson.content.period, lesson.content.cycle)
@@ -429,10 +424,7 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
         // From this point, any failure must escape so Room rolls back every write.
         projected.legacy.rows.forEach { dao.upsertLesson(it) }
         if (existingExtras.isNotEmpty()) dao.deleteSktjfExtraLessonsForPartition(document.academicYear, document.term)
-        if (!preview.localFile) dao.storeOfficialCalendar(document, updateBaseline = false)
-        else if (changedDays.isNotEmpty()) dao.upsertDayTypes(changedDays)
-        dao.upsertSktjfSourceStates(listOf(next))
-        repository.touchSyncDatasetMeta(LessonSyncPartition(document.academicYear, term).datasetKey, SchedulerRepository.DATASET_DAY_TYPES)
+        saveCalendarAndSource(document, preview.localFile, changedDays, next)
         SktjfApplyResult.Applied
     }
 }

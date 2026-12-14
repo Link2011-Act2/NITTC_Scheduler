@@ -62,8 +62,7 @@ class EffectiveSchoolSchedule internal constructor(
             }
         }
         val day = dayTypes[date]
-        val type = day?.dayType ?: if (date.dayOfWeek.value >= 6 || JapaneseHolidayCalculator.isHoliday(date))
-            DayType.HOLIDAY else DayType.A
+        val type = day?.dayType ?: defaultDayType(date)
         if (type == DayType.HOLIDAY) return emptyList()
         val lessonDay = day?.overrideLessonDayOfWeek ?: date.dayOfWeek.value
         val lessonType = day?.overrideLessonDayType ?: type
@@ -114,8 +113,7 @@ class EffectiveSchoolSchedule internal constructor(
             shouldNotifySktjfLesson(usageMode, origin, candidate.content) && allowed(candidate.content)
         }
         if (extraResolver == null || date < settings.termStart || date > settings.termEnd) return ordinary
-        val actualType = day?.dayType ?: if (date.dayOfWeek.value >= 6 || JapaneseHolidayCalculator.isHoliday(date))
-            DayType.HOLIDAY else DayType.A
+        val actualType = day?.dayType ?: defaultDayType(date)
         val effective = (day ?: DayTypeEntity(date, actualType)).forTimetable(settings.enableAbTimetable)
         val extra = basicSlots.flatMap { slot ->
             if (date to slot.index in cancelled || slot.index !in 0..11) return@flatMap emptyList()
@@ -170,7 +168,7 @@ class EffectiveSchoolSchedule internal constructor(
             val electiveSchedule = runCatching { SktjfElectiveSchedule.create(mode, data) }.getOrNull()
             val lessons = dao.getLessonsOnce()
             val timedSchedule = SktjfTimedSchedule.create(mode, data, lessons)
-            return EffectiveSchoolSchedule(settings, dao.getEffectiveDayTypes(mode == SchedulerUsageMode.NITTC).associateBy { it.date },
+            return EffectiveSchoolSchedule(settings, dao.getEffectiveDayTypes(data.vacations).associateBy { it.date },
                 lessons, dao.getChangedLessonsOnce().associateBy { it.date to it.slotIndex },
                 dao.getCancelledLessonsOnce().map { it.date to it.slotIndex }.toSet(),
                 if (settings.enableExamTimetable) dao.getExamDaySchedulesOnce().associateBy { it.date } else emptyMap(),

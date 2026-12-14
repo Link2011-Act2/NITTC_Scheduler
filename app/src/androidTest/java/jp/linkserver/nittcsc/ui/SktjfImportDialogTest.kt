@@ -173,8 +173,17 @@ class SktjfImportDialogTest {
         compose.onNodeWithText("配信を確認").performClick()
         compose.waitForIdle()
         assertTrue(applied)
-        assertEquals(mapOf(date to SktjfConflictChoice.APPLY_INCOMING), dayChoices)
+        assertEquals(emptyMap<LocalDate, SktjfConflictChoice>(), dayChoices)
+        compose.onNodeWithTag("sktjf-date-$date").assertDoesNotExist()
         compose.onNodeWithText("時間割の変更を確認").assertDoesNotExist()
+        // 日ごとの選択を渡すのはローカルファイルだけ。
+        runBlocking {
+            prepared.copy(localFile = true).applyToEmptyTerm { _, _, choices ->
+                dayChoices = choices
+                SktjfApplyResult.Applied
+            }
+        }
+        assertEquals(mapOf(date to SktjfConflictChoice.APPLY_INCOMING), dayChoices)
     }
 
     @Test fun timedCandidateNeverFallsBackToOrdinaryPreview() {

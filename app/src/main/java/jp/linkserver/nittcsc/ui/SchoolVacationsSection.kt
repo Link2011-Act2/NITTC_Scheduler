@@ -27,7 +27,7 @@ private data class BreakItem(
 @Composable
 internal fun BreakCards(
     manual: List<LongBreakEntity>, official: List<SchoolVacationEntity>, showWeekday: Boolean,
-    onSave: (Long?, String, LocalDate, LocalDate) -> Unit,
+    onSave: (LongBreakEntity?, String, LocalDate, LocalDate) -> Unit,
     onDelete: (LongBreakEntity) -> Unit,
     onChange: (SchoolVacationEntity, SchoolVacationPeriod?) -> Unit
 ) {
@@ -41,7 +41,7 @@ internal fun BreakCards(
     if (items.isEmpty()) {
         Text(stringResource(R.string.label_not_registered), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    items.forEach { item ->
+    for (item in items) key(item.manual?.id, item.official?.id) {
         val period = item.period
         val end = period.end?.format(abDateFormatter)
             ?: stringResource(R.string.break_estimated_month, period.displayEndMonth)
@@ -71,7 +71,7 @@ internal fun BreakCards(
             onDismiss = { editing = null },
             onSave = { name, start, end ->
                 editing = null
-                if (item.manual != null) onSave(item.manual.id, name.trim(), start, end)
+                if (item.manual != null) onSave(item.manual, name.trim(), start, end)
                 else {
                     val pending = period.end == null && end == period.confirmedThrough
                     onChange(requireNotNull(item.official), SchoolVacationPeriod(name.trim(), start,

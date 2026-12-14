@@ -22,7 +22,6 @@ import jp.linkserver.nittcsc.data.TaskEntity
 import jp.linkserver.nittcsc.logic.CLASS_SLOTS
 import jp.linkserver.nittcsc.logic.forTimetable
 import jp.linkserver.nittcsc.logic.ClassSlot
-import jp.linkserver.nittcsc.logic.JapaneseHolidayCalculator
 import jp.linkserver.nittcsc.logic.LessonKey
 import jp.linkserver.nittcsc.logic.PeriodLabelStyle
 import jp.linkserver.nittcsc.logic.academicYearForDate
@@ -104,7 +103,7 @@ object WidgetDataHelper {
         val data = SktjfScheduleData.load(dao, mode)
         val extraResolver = runCatching { SktjfExtraLessonResolver.create(mode, data) }.getOrNull()
         val electiveSchedule = runCatching { SktjfElectiveSchedule.create(mode, data) }.getOrNull()
-        val dayTypes = dao.getEffectiveDayTypesInRange(mode == SchedulerUsageMode.NITTC, start, end)
+        val dayTypes = dao.getEffectiveDayTypesInRange(data.vacations, start, end)
             .map { it.forTimetable(settings?.enableAbTimetable != false) }
         val dayTypeEntities = dayTypes.associateBy { it.date }
         val dayTypeMap = dayTypes.associate { it.date to it.dayType }
@@ -153,10 +152,7 @@ object WidgetDataHelper {
         )
     }
 
-    fun defaultDayType(date: LocalDate): DayType {
-        val weekend = date.dayOfWeek.value >= DayOfWeek.SATURDAY.value
-        return if (weekend || JapaneseHolidayCalculator.isHoliday(date)) DayType.HOLIDAY else DayType.A
-    }
+    fun defaultDayType(date: LocalDate): DayType = jp.linkserver.nittcsc.logic.defaultDayType(date)
 
     fun resolveLesson(
         date: LocalDate,

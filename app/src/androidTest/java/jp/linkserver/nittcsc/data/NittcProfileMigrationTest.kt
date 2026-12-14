@@ -25,6 +25,39 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class NittcProfileMigrationTest {
+    @Test fun migration64PreservesCalendarFloorAndRechecksOnce() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "calendar-${UUID.randomUUID()}.db"
+        suspend fun withDb(block: suspend (AppDatabase) -> Unit) {
+            val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
+                .addMigrations(AppDatabase.MIGRATION_64_65).build()
+            try { block(db) } finally { db.close() }
+        }
+        try {
+            val date = LocalDate.of(2026, 4, 6)
+            withDb { it.schedulerDao().upsertDayType(DayTypeEntity(date, DayType.B)) }
+            context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { sql ->
+                sql.execSQL("DROP TABLE school_calendar_revisions")
+                sql.execSQL("""CREATE TABLE school_calendar_revisions (academicYear INTEGER NOT NULL,
+                    term TEXT NOT NULL, classId TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(academicYear, term))""")
+                sql.execSQL("INSERT INTO school_calendar_revisions VALUES (2026, 'S', '1-1', '2026.S.2.Beta')")
+                sql.version = 64
+            }
+            val restored = SchoolCalendarRevision(2026, "S", "1-1", "2026.S.2.Beta", needsRefresh = true)
+            withDb {
+                val dao = it.schedulerDao()
+                assertEquals(restored, dao.getSchoolCalendarRevision(2026, "S"))
+                assertEquals(DayType.B, dao.getDayType(date)?.dayType)
+                dao.upsertSchoolCalendarRevision(restored.copy(needsRefresh = false))
+                dao.recordCalendarComparison(2026, "S", "1-1", restored.revision, "2026.S.1.Beta")
+            }
+            withDb {
+                assertEquals(restored.copy(needsRefresh = false, equivalentTo = "2026.S.1.Beta"),
+                    it.schedulerDao().getSchoolCalendarRevision(2026, "S"))
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
     private fun removeSchoolEventColumns(sql: android.database.sqlite.SQLiteDatabase) {
         val create = sql.rawQuery("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'day_types'", null).use { cursor ->
             check(cursor.moveToFirst()); cursor.getString(0)
@@ -47,7 +80,7 @@ class NittcProfileMigrationTest {
         val name = "sktjf-migration-${UUID.randomUUID()}.db"
         val date = LocalDate.of(2026, 4, 6)
         fun open() = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_53_54, AppDatabase.MIGRATION_54_55, AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64).build()
+            .addMigrations(AppDatabase.MIGRATION_53_54, AppDatabase.MIGRATION_54_55, AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65).build()
         try {
             val fresh = open()
             assertNull(fresh.schedulerDao().getUsageMode())
@@ -60,6 +93,7 @@ class NittcProfileMigrationTest {
             // Reconstruct the v53 shape before the source and profile tables were introduced.
             context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { sql ->
                 sql.execSQL("DROP TABLE sktjf_selection_groups"); sql.execSQL("DROP TABLE school_vacations")
+                sql.execSQL("DROP TABLE school_calendar_revisions")
                 sql.execSQL("DROP TABLE usage_mode"); sql.execSQL("DROP TABLE nittc_profiles"); sql.execSQL("DROP TABLE sktjf_source_state"); sql.execSQL("DROP TABLE sktjf_extra_lessons"); sql.execSQL("DROP TABLE nittc_year_transitions"); rebuildLegacyItemTable(sql, "tasks", true); rebuildLegacyItemTable(sql, "plans", true); removeSchoolEventColumns(sql); sql.version = 53
             }
             val migrated = open()
@@ -135,11 +169,11 @@ class NittcProfileMigrationTest {
             fresh.close()
             context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { sql ->
                 sql.execSQL("DROP TABLE sktjf_selection_groups"); sql.execSQL("DROP TABLE school_vacations")
-                sql.execSQL("ALTER TABLE sktjf_source_state DROP COLUMN replacedTimedSlotsJson")
+                rebuildLegacySourceTable(sql)
                 sql.execSQL("DROP TABLE nittc_year_transitions"); rebuildLegacyItemTable(sql, "tasks", true); rebuildLegacyItemTable(sql, "plans", true); removeSchoolEventColumns(sql); sql.version = 55
             }
             val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64).build()
+                .addMigrations(AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65).build()
             try {
                 assertEquals(listOf(profile), migrated.schedulerDao().getNittcProfilesOnce())
                 assertEquals("課題", migrated.schedulerDao().getTaskById(93)?.title)
@@ -164,13 +198,13 @@ class NittcProfileMigrationTest {
             } finally { fresh.close() }
             context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { sql ->
                 sql.execSQL("DROP TABLE sktjf_selection_groups"); sql.execSQL("DROP TABLE school_vacations")
-                sql.execSQL("ALTER TABLE sktjf_source_state DROP COLUMN replacedTimedSlotsJson")
+                rebuildLegacySourceTable(sql)
                 rebuildLegacyItemTable(sql, "tasks")
                 rebuildLegacyItemTable(sql, "plans")
                 sql.version = 58
             }
             val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64).build()
+                .addMigrations(AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65).build()
             try {
                 val dao = db.schedulerDao()
                 assertEquals(listOf(manual), dao.getLongBreaksOnce())

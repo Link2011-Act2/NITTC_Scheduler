@@ -2,15 +2,21 @@ package jp.linkserver.nittcsc.sktjf
 
 import jp.linkserver.nittcsc.logic.SktjfMergeDecision
 import jp.linkserver.nittcsc.logic.mergeSktjfValue
+import jp.linkserver.nittcsc.data.DayTypeEntity
 import java.time.LocalDate
 
 internal data class SktjfCalendarContent(
     val dayType: SktjfDayType?, val overrideDayOfWeek: Int?, val overrideDayType: SktjfDayType?, val event: SktjfEvent?
 )
 internal fun SktjfCalendarDay.content() = SktjfCalendarContent(dayType, overrideDayOfWeek, overrideDayType, event)
+internal fun SktjfCalendarContent.project(date: LocalDate): DayTypeEntity? =
+    (projectSktjfCalendarDay(SktjfCalendarDay(date, dayType, overrideDayOfWeek, overrideDayType, event, emptyList()))
+        as? SktjfCalendarProjection.Supported)?.day
 internal data class SktjfCalendarBaseline(
     val academicYear: Int, val term: String, val classId: String, val days: Map<LocalDate, SktjfCalendarContent>
 )
+internal fun SktjfDocument.calendarBaseline() =
+    SktjfCalendarBaseline(academicYear, term, classId, calendar.associate { it.date to it.content() })
 internal enum class SktjfCalendarConflictReason { BOTH_CHANGED, NEEDS_EXTENDED_HANDLING }
 internal data class SktjfCalendarConflict(
     val date: LocalDate, val previous: SktjfCalendarContent?, val current: SktjfCalendarContent?,
@@ -29,6 +35,12 @@ internal class SktjfCalendarMergePlan private constructor(
     private val nextBaseline: SktjfCalendarBaseline
 ) {
     val plannedDays: Map<LocalDate, SktjfCalendarContent> get() = local + updates
+
+    fun changedRows(resolved: SktjfResolvedCalendarMerge): List<DayTypeEntity>? = buildList {
+        for ((date, content) in resolved.days) {
+            if (local[date] != content) add(content.project(date) ?: return null)
+        }
+    }
 
     // 公式日程は授業の採否にかかわらず、検証済みの配信から直接保存する。
     fun resolveForImport(localFile: Boolean, choices: Map<LocalDate, SktjfConflictChoice>): SktjfResolvedCalendarMerge =
@@ -69,7 +81,7 @@ internal class SktjfCalendarMergePlan private constructor(
                 source.date to next
             }
             return SktjfCalendarMergePlan(current, updates, conflicts,
-                SktjfCalendarBaseline(incoming.academicYear, incoming.term, incoming.classId, old + incomingDays))
+                SktjfCalendarBaseline(incoming.academicYear, incoming.term, incoming.classId, incomingDays))
         }
     }
 }

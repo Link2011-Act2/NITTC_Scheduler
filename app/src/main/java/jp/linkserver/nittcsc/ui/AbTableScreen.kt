@@ -64,7 +64,7 @@ internal fun AbTableScreen(
     preparedNextAcademicYear: Int?,
     onPrepareNextAcademicYear: () -> Unit,
     onUpdateTerm: (LocalDate, LocalDate) -> Unit,
-    onSaveBreak: (Long?, String, LocalDate, LocalDate) -> Unit,
+    onSaveBreak: (LongBreakEntity?, String, LocalDate, LocalDate) -> Unit,
     schoolVacations: List<SchoolVacationEntity> = emptyList(),
     onEditSchoolVacation: (SchoolVacationEntity, SchoolVacationPeriod?) -> Unit = { _, _ -> },
     onDeleteBreak: (LongBreakEntity) -> Unit,

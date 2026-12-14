@@ -48,6 +48,20 @@ class SktjfCalendarGenerationTest {
             assertEquals(listOf("編集済み製図"), eighth.map { it.subject })
             assertEquals(listOf("卒研"), ninth.map { it.subject })
             assertEquals("alt", ninth.single().extraLessonId)
+            suspend fun nextResearch() = repository.calculateNextLessonDateTime(
+                "卒研", null, false, start, java.time.LocalTime.MIN)?.first
+            assertEquals(start.plusWeeks(8), nextResearch())
+            repository.upsertLongBreak(null, "個人", start, start)
+            assertEquals(start.plusWeeks(8), nextResearch())
+            val vacation = SchoolVacationPeriod("春季休業", start, start, start, null)
+            val official = SchoolVacationEntity("2026-spring", "2026.S.0.Beta", "[]", vacation, null)
+            dao.upsertSchoolVacations(listOf(official))
+            assertNull(nextResearch())
+            assertEquals("編集済み製図", EffectiveSchoolSchedule.load(dao)!!.lessonsOn(start.plusWeeks(8)).single().content.subject)
+            dao.upsertSchoolVacations(listOf(official.copy(base = vacation.copy(
+                start = start.minusDays(1), end = start.minusDays(1), confirmedThrough = start.minusDays(1)))))
+            assertEquals(start.plusWeeks(8), nextResearch())
+            assertEquals(source, SktjfBaselineCodec.decode(dao.getSktjfSourceStates().single().baselineJson))
         } finally { db.close() }
     }
 
@@ -76,6 +90,7 @@ class SktjfCalendarGenerationTest {
             assertEquals("教室B", lessons.last().location)
             assertEquals(1, dao.getDayType(date)?.overrideLessonDayOfWeek)
             assertEquals(DayType.B, dao.getDayType(date)?.overrideLessonDayType)
+            assertEquals(date, repository.calculateNextLessonDateTime("数学", "先生A", true, date, java.time.LocalTime.MIN)?.first)
         } finally { db.close() }
     }
 }

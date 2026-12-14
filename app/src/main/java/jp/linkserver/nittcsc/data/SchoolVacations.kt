@@ -3,7 +3,8 @@ package jp.linkserver.nittcsc.data
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-import jp.linkserver.nittcsc.logic.JapaneseHolidayCalculator
+import jp.linkserver.nittcsc.logic.defaultDayType
+import jp.linkserver.nittcsc.logic.rebuildDayType
 import jp.linkserver.nittcsc.logic.academicYearForDate
 import java.time.LocalDate
 
@@ -24,12 +25,6 @@ data class SchoolVacationEntity(
     @Embedded(prefix = "local_") val local: SchoolVacationPeriod?
 )
 
-// Keep the underlying calendar rows intact so shortening a vacation restores A/B information.
-private fun vacationDay(date: LocalDate, existing: DayTypeEntity?): DayTypeEntity {
-    if (existing?.overrideLessonDayOfWeek != null || existing?.overrideLessonDayType != null || existing?.holidaySpecialLabel != null) return existing
-    return existing?.copy(dayType = DayType.HOLIDAY) ?: DayTypeEntity(date, DayType.HOLIDAY)
-}
-
 // A/B表の同名の休業だけが残っている日は、通常の日付の既定値に戻す。
 private val vacationTypes = mapOf("春季休業" to "spring", "夏季休業" to "summer",
     "冬季休業" to "winter", "学年末休業" to "year_end")
@@ -48,41 +43,48 @@ internal fun List<DayTypeEntity>.withSchoolVacations(
         val type = vacationTypes[day.schoolEventName]
         if (type != null && day.dayType == DayType.HOLIDAY && day.holidaySpecialLabel == null &&
             day.overrideLessonDayOfWeek == null && day.overrideLessonDayType == null) {
-            val event = byId["${academicYearForDate(date)}-$type"]
+            val year = academicYearForDate(date)
+            val current = byId["$year-$type"]
+            // 翌年度の4月に記載された学年末休業も、前年度の同じ休業に対応する。
+            val event = if (type == "year_end" && date.monthValue == 4 && (current == null || date < current.base.start))
+                byId["${year - 1}-$type"] else current
             if (event != null && event.local?.let { date in it.start..it.confirmedThrough } != true) {
-                val holiday = date.dayOfWeek.value >= 6 || JapaneseHolidayCalculator.isHoliday(date)
-                days[date] = DayTypeEntity(date, if (holiday) DayType.HOLIDAY else DayType.A)
+                days[date] = DayTypeEntity(date, defaultDayType(date))
             }
         }
-        if (manual.any { date in it.startDate..it.endDate }) days[date] = vacationDay(date, days[date])
     }
-    val periods = vacations.mapNotNull { it.local }
-    for (period in periods) {
-        var date = maxOf(start, period.start)
-        val through = minOf(end, period.confirmedThrough)
+    fun overlay(from: LocalDate, to: LocalDate) {
+        var date = maxOf(start, from)
+        val through = minOf(end, to)
+        // 旧バックアップの極端に長い期間を全件読み込み時に日数分展開しない。
+        if (through.toEpochDay() - date.toEpochDay() > 3660) {
+            for (day in days.keys) if (day in date..through) days[day] = rebuildDayType(day, days[day], autoHoliday = true)
+            return
+        }
         while (date <= through) {
-            days[date] = vacationDay(date, days[date])
+            days[date] = rebuildDayType(date, days[date], autoHoliday = true)
             if (date == through) break
             date = date.plusDays(1)
         }
     }
+    for (event in vacations) event.local?.let { overlay(it.start, it.confirmedThrough) }
+    for (period in manual) overlay(period.startDate, period.endDate)
     return days.values.sortedBy { it.date }
 }
 
 internal suspend fun SchedulerDao.getEffectiveDayTypes(): List<DayTypeEntity> =
-    getEffectiveDayTypes(getUsageMode()?.mode == SchedulerUsageMode.NITTC.name)
+    getEffectiveDayTypes(if (getUsageMode()?.mode == SchedulerUsageMode.NITTC.name) getSchoolVacations() else emptyList())
 
-internal suspend fun SchedulerDao.getEffectiveDayTypes(nittc: Boolean): List<DayTypeEntity> {
-    val days = getDayTypesOnce()
-    return if (nittc) days.withSchoolVacations(getSchoolVacations(), manual = getLongBreaksOnce()) else days
-}
+internal suspend fun SchedulerDao.getEffectiveDayTypes(vacations: List<SchoolVacationEntity>): List<DayTypeEntity> =
+    getDayTypesOnce().withSchoolVacations(vacations, manual = getLongBreaksOnce())
 
 internal suspend fun SchedulerDao.getEffectiveDayTypesInRange(
     nittc: Boolean, start: LocalDate, end: LocalDate
-): List<DayTypeEntity> {
-    val days = getDayTypesInRange(start, end)
-    return if (nittc) days.withSchoolVacations(getSchoolVacations(), start, end, getLongBreaksOnce()) else days
-}
+): List<DayTypeEntity> = getEffectiveDayTypesInRange(if (nittc) getSchoolVacations() else emptyList(), start, end)
+
+internal suspend fun SchedulerDao.getEffectiveDayTypesInRange(
+    vacations: List<SchoolVacationEntity>, start: LocalDate, end: LocalDate
+): List<DayTypeEntity> = getDayTypesInRange(start, end).withSchoolVacations(vacations, start, end, getLongBreaksOnce())
 
 internal suspend fun SchedulerDao.getEffectiveDayType(date: LocalDate): DayTypeEntity? =
     getEffectiveDayTypesInRange(getUsageMode()?.mode == SchedulerUsageMode.NITTC.name, date, date).singleOrNull()

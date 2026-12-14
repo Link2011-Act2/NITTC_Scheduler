@@ -81,6 +81,13 @@ class SktjfApplyCoordinatorTest {
                         dao.upsertNittcProfiles(listOf(NittcProfileEntity(document.academicYear, "UNDERGRADUATE",
                             document.classId.first().digitToInt(), document.classId, dd, international)))
                         val repo = SchedulerRepository(db, UiDesignPreferences(context))
+                        assertTrue("Calendar rejected: $term ${asset.classId}", repo.applySchoolCalendar(document))
+                        assertTrue(dao.getSktjfSourceStates().isEmpty())
+                        assertEquals(document.revision, dao.getSchoolCalendarRevision(2026, term)?.revision)
+                        val expectedDays = document.calendar.mapNotNull {
+                            (projectSktjfCalendarDay(it) as? SktjfCalendarProjection.Supported)?.day
+                        }
+                        assertEquals(expectedDays.sortedBy { it.date }, dao.getDayTypesOnce().sortedBy { it.date })
                         val attributes = buildSet {
                             if (dd) add("DD")
                             if (international) add("INTERNATIONAL")
@@ -272,8 +279,11 @@ class SktjfApplyCoordinatorTest {
             val original = document()
             assertTrue(repo.applySchoolCalendar(original))
             assertTrue(dao.getSktjfSourceStates().isEmpty())
+            suspend fun dayMeta() = dao.getAllSyncDatasetMeta().single { it.datasetKey == SchedulerRepository.DATASET_DAY_TYPES }
+            val beforeLessons = dayMeta()
             val initial = (repo.previewSktjf(original) as SktjfPreviewResult.Ready).preview
             assertEquals(SktjfApplyResult.Applied, repo.applySktjf(initial, emptyMap(), emptyMap()))
+            assertEquals(beforeLessons, dayMeta())
             val lessons = dao.getLessonsOnce()
             val firstDay = original.calendar.single()
             val calendar = original.copy(revision = "2026.S.1", calendar = listOf(
@@ -289,10 +299,14 @@ class SktjfApplyCoordinatorTest {
                     assertEquals(original.revision, old)
                     new.sameTimetableAs(success(original))
                 })
+            // 他の経路で既に一致した行は、公式回次の根拠だけ更新し、端末間同期の差分にはしない。
+            dao.upsertDayType(requireNotNull(calendar.calendar.single().content().project(date)))
             assertTrue(repo.applySchoolCalendar(calendar))
+            assertEquals(beforeLessons, dayMeta())
             assertEquals(2, dao.getDayType(date)?.overrideLessonDayOfWeek)
             assertEquals(SktjfAutomaticCheckResult.NoUpdate, notice(calendar))
             assertTrue(repo.applySchoolCalendar(combined))
+            assertTrue(dayMeta().lastUpdatedAt > beforeLessons.lastUpdatedAt)
             assertEquals(HolidaySpecialLabel.MIDTERM, dao.getDayType(date)?.holidaySpecialLabel)
             assertTrue(notice(combined) is SktjfAutomaticCheckResult.Available)
             assertFalse(repo.applySchoolCalendar(calendar))
@@ -304,6 +318,37 @@ class SktjfApplyCoordinatorTest {
             assertEquals(original.revision, dao.getSktjfSourceStates().single().revision)
             assertEquals(combined.revision, repo.schoolCalendarRevision(2026, "S")?.revision)
             assertTrue(notice(combined) is SktjfAutomaticCheckResult.Available)
+        } finally { db.close() }
+    }
+
+    @Test fun withdrawnWeekendTransferClearsOnlyVerifiedRowsAndStalesOldPreview() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val dao = db.schedulerDao()
+            val repo = SchedulerRepository(db, UiDesignPreferences(context))
+            val sunday = date.minusDays(1)
+            val saturday = date.minusDays(2)
+            dao.upsertSettings(SettingsEntity(termStart = saturday, termEnd = date))
+            dao.upsertUsageMode(UsageModeEntity(mode = "NITTC"))
+            dao.upsertNittcProfiles(listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)))
+            val monday = document().calendar.single()
+            val transfer = monday.copy(date = sunday, overrideDayOfWeek = 1)
+            val original = document().copy(start = saturday, calendar = listOf(transfer.copy(date = saturday), transfer, monday))
+            val initial = (repo.previewSktjf(original) as SktjfPreviewResult.Ready).preview
+            assertEquals(SktjfApplyResult.Applied, initial.applyToEmptyTerm(repo::applySktjf))
+            val personal = DayTypeEntity(saturday, DayType.A, 3, DayType.B)
+            dao.upsertDayType(personal)
+            val old = (repo.previewSktjf(original) as SktjfPreviewResult.Ready).preview
+            val next = original.copy(revision = "2026.S.1", calendar = listOf(monday))
+            assertTrue(repo.applySchoolCalendar(next))
+            assertEquals(personal, dao.getDayType(saturday))
+            assertEquals(DayTypeEntity(sunday, DayType.HOLIDAY), dao.getDayType(sunday))
+            assertEquals(SktjfApplyResult.Stale, old.applyToEmptyTerm(repo::applySktjf))
+            val state = dao.getSktjfSourceStates().single()
+            assertEquals(original.revision, state.revision)
+            assertEquals(setOf(date), SktjfBaselineCodec.decode(state.baselineJson).calendar.days.keys)
+            assertFalse(repo.applySchoolCalendar(original))
         } finally { db.close() }
     }
 
@@ -1425,13 +1470,17 @@ class SktjfApplyCoordinatorTest {
             dao.upsertNittcProfiles(listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)))
             val coordinator = SktjfApplyCoordinator(db, repository)
             val local = document().copy(revision = "2026.S.5")
+            val floor = SchoolCalendarRevision(2026, "S", "1-1", document().revision)
+            dao.upsertSchoolCalendarRevision(floor)
             val preview = (coordinator.preview(local) as SktjfPreviewResult.Ready).preview.copy(localFile = true)
             assertEquals(SktjfApplyResult.Applied, coordinator.apply(preview, emptyMap(), emptyMap()))
             assertTrue(dao.getSktjfSourceStates().single().isLocalSktjfSource())
+            assertEquals(floor.copy(needsRefresh = true), dao.getSchoolCalendarRevision(2026, "S"))
             val official = (coordinator.preview(document()) as SktjfPreviewResult.Ready).preview
             assertTrue(official.lessonConflicts.isEmpty()); assertTrue(official.calendarConflicts.isEmpty())
             assertEquals(SktjfApplyResult.Applied, coordinator.apply(official, emptyMap(), emptyMap()))
             assertFalse(dao.getSktjfSourceStates().single().isLocalSktjfSource())
+            assertEquals(floor, dao.getSchoolCalendarRevision(2026, "S"))
             assertEquals("2026.S.0", dao.getSktjfSourceStates().single().revision)
         } finally { db.close() }
     }

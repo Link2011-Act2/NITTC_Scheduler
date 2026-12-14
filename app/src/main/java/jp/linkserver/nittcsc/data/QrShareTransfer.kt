@@ -144,10 +144,8 @@ internal class QrShareTransfer(private val repository: SchedulerRepository, priv
         }
         if (QrShareSection.DAY_TYPES in data.sections) {
             val range = data.qrDayTypesRange()
-            val replacement = qrDayTypeReplacement(dao.getDayTypesOnce(), data.dayTypes, range)
-            if (range == null) dao.deleteAllDayTypes()
-            else dao.deleteDayTypesInRange(range.start, range.endInclusive)
-            dao.upsertDayTypes(replacement)
+            val previous = if (range == null) dao.getDayTypesOnce() else dao.getDayTypesInRange(range.start, range.endInclusive)
+            dao.replaceCalendarDays(previous, qrDayTypeReplacement(previous, data.dayTypes, range), range)
             if (range == null) {
                 dao.deleteAllLongBreaks()
                 data.longBreaks.forEach { dao.upsertLongBreak(it.copy(id = 0)) }
@@ -168,7 +166,10 @@ internal class QrShareTransfer(private val repository: SchedulerRepository, priv
                 .forEach { dao.deleteExamDaySchedule(it.date) }
             data.examDaySchedules.forEach { dao.upsertExamDaySchedule(it) }
             dao.upsertExamLessons(data.examLessons)
-            val dayUpdates = qrExamDayUpdates(dao.getDayTypesOnce(), data.examDays, data.academicYear)
+            val previous = dao.getDayTypesOnce()
+            val byDate = previous.associateBy { it.date }
+            val dayUpdates = qrExamDayUpdates(previous, data.examDays, data.academicYear).filter { it != byDate[it.date] }
+            dao.invalidateSchoolCalendars(dayUpdates.map { it.date })
             dao.upsertDayTypes(dayUpdates)
             touched += SchedulerRepository.DATASET_EXAM_TIMETABLES
             if (dayUpdates.isNotEmpty()) touched += SchedulerRepository.DATASET_DAY_TYPES

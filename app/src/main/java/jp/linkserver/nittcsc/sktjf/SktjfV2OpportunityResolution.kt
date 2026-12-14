@@ -66,15 +66,23 @@ internal fun resolveStoredSktjfOpportunity(
 ): SktjfWeekSelection<String> {
     val group = baseline.seriesById[seriesId] ?: return SktjfWeekSelection.UnconfirmedWeek
     if (period !in group.periods) return SktjfWeekSelection.Empty
-    val policy = group.countingPolicy ?: return SktjfWeekSelection.UnconfirmedWeek
-    if (policy.confirmedNonTeachingDates.any { it !in termStart..termEnd } ||
-        policy.officialPeriodOverrides.any { (day, periods) -> day !in termStart..termEnd || periods.keys.any { it + 1 !in group.periods } })
-        return SktjfWeekSelection.UnconfirmedWeek
     val options = group.lessonIds.mapNotNull { id ->
         val lesson = baseline.lessons.lessons[id] ?: return SktjfWeekSelection.UnconfirmedWeek
         if (lesson.period != period) null else SktjfWeekCandidate(id, lesson.cycle, lesson.conditions, lesson.weekRange?.range)
     }
     if (date !in termStart..termEnd) return SktjfWeekSelection.Empty
+    val policy = group.countingPolicy
+    if (policy == null) {
+        // 資料に日付ごとの週番号がある系列では、公式回次を推計しない。
+        val week = baseline.weeks[date]?.number ?: return SktjfWeekSelection.UnconfirmedWeek
+        val day = baseline.calendar.days[date] ?: return SktjfWeekSelection.UnconfirmedWeek
+        if (day.dayType == SktjfDayType.HOLIDAY || (day.overrideDayOfWeek ?: date.dayOfWeek.value) != group.dayOfWeek)
+            return SktjfWeekSelection.Empty
+        return selectSktjfWeekCandidate(options, cycle, attributes, week)
+    }
+    if (policy.confirmedNonTeachingDates.any { it !in termStart..termEnd } ||
+        policy.officialPeriodOverrides.any { (day, periods) -> day !in termStart..termEnd || periods.keys.any { it + 1 !in group.periods } })
+        return SktjfWeekSelection.UnconfirmedWeek
     val counts = ordinals?.invoke() ?: storedSktjfOrdinals(baseline, group, termStart, termEnd)
     if (date !in counts) return SktjfWeekSelection.Empty
     val number = counts[date] ?: return SktjfWeekSelection.UnconfirmedWeek
@@ -93,7 +101,7 @@ internal fun storedSktjfOrdinals(
     ) { day, content -> policy.decision(day, content, indices) }
 }
 
-/** Missing counting rules cannot produce a confirmed lesson. */
+/** 日付別の公式週番号と公式回次のどちらもなければ確定させない。 */
 internal fun resolveSktjfV2Opportunity(
     candidate: SktjfV2Candidate,
     seriesId: String,
@@ -102,8 +110,10 @@ internal fun resolveSktjfV2Opportunity(
     cycle: SktjfCycle,
     attributes: Set<String>,
 ): SktjfWeekSelection<SktjfLesson> {
-    val policy = candidate.series.singleOrNull { it.id == seriesId }?.countingPolicy ?: return SktjfWeekSelection.UnconfirmedWeek
-    return resolveSktjfV2Opportunity(candidate, seriesId, period, date, cycle, attributes, policy)
+    val group = candidate.series.singleOrNull { it.id == seriesId } ?: return SktjfWeekSelection.UnconfirmedWeek
+    return if (group.countingPolicy != null)
+        resolveSktjfV2Opportunity(candidate, seriesId, period, date, cycle, attributes, group.countingPolicy)
+    else candidate.resolveFromBaseline(candidate.sourceBaseline(), seriesId, period, date, cycle, attributes)
 }
 
 /** Resolve only an explicitly grouped slot; no adjacent periods are inferred. */
@@ -145,11 +155,17 @@ internal fun resolveSktjfV2Opportunity(
     val baseline = candidate.sourceBaseline().let { stored ->
         stored.copy(series = stored.series.map { if (it.id == seriesId) it.copy(countingPolicy = policy) else it })
     }
+    return candidate.resolveFromBaseline(baseline, seriesId, period, date, cycle, attributes)
+}
+
+private fun SktjfV2Candidate.resolveFromBaseline(
+    baseline: SktjfStoredBaseline, seriesId: String, period: Int, date: LocalDate, cycle: SktjfCycle, attributes: Set<String>
+): SktjfWeekSelection<SktjfLesson> {
     return when (val selection = resolveStoredSktjfOpportunity(baseline, seriesId, period, date, cycle, attributes)) {
         SktjfWeekSelection.Empty -> SktjfWeekSelection.Empty
         SktjfWeekSelection.UnconfirmedWeek -> SktjfWeekSelection.UnconfirmedWeek
         SktjfWeekSelection.Conflict -> SktjfWeekSelection.Conflict
-        is SktjfWeekSelection.Selected -> candidate.documentForMerge().lessons.singleOrNull { it.id == selection.value }
+        is SktjfWeekSelection.Selected -> documentForMerge().lessons.singleOrNull { it.id == selection.value }
             ?.let { SktjfWeekSelection.Selected(it) } ?: SktjfWeekSelection.UnconfirmedWeek
     }
 }

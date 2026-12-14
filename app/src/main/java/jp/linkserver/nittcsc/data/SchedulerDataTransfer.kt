@@ -532,9 +532,8 @@ internal class SchedulerDataTransfer(
         repository.verifyAttachmentFiles(uniqueAttachmentRefs(payload.allAttachmentRefs()))
         val touchedDatasets = mutableSetOf<String>()
 
-        // Sync replaces timetable rows and may replace calendar days; source linkage must be re-established.
+        // 授業の再リンクは置き換えた学期だけ。日程の置換は授業IDに影響しない。
         val partitions = payload.lessonPartitionKeys().sorted()
-        if (partitions.isNotEmpty() || payload.has(DATASET_DAY_TYPES)) dao.requireSktjfRelinking()
 
         // Tasks and plans are only replaced after all timetable partitions have been applied.
         val referencedIds = if (partitions.isEmpty()) emptySet() else dao.getReferencedLessonIds().toHashSet()
@@ -592,7 +591,7 @@ internal class SchedulerDataTransfer(
             val termCode = if (partition.term == TimetableTerm.FIRST) "S" else "F"
             val localStates = dao.getSktjfSourceStatesForPartition(partition.academicYear, termCode)
             if (localStates.isNotEmpty()) dao.upsertSktjfSourceStates(localStates.map {
-                it.copy(replacedTimedSlotsJson = timedReplacements[it.classId] ?: "[]")
+                it.copy(requiresRelinking = true, replacedTimedSlotsJson = timedReplacements[it.classId] ?: "[]")
             })
             require(extras.all { it.academicYear == partition.academicYear && it.term == termCode }) { "時間割の年度・学期が一致しません。" }
             require(selections.all { it.academicYear == partition.academicYear && it.term == termCode }) { "時間割の年度・学期が一致しません。" }
@@ -627,26 +626,26 @@ internal class SchedulerDataTransfer(
             touchedDatasets += DATASET_LONG_BREAKS
             dao.deleteAllLongBreaks()
             for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val startDate = runCatching { java.time.LocalDate.parse(obj.optString("startDate")) }.getOrNull() ?: continue
-                val endDate = runCatching { java.time.LocalDate.parse(obj.optString("endDate")) }.getOrNull() ?: continue
+                val obj = arr.getJSONObject(i)
+                val startDate = LocalDate.parse(obj.getString("startDate"))
+                val endDate = LocalDate.parse(obj.getString("endDate"))
+                require(startDate <= endDate)
                 dao.upsertLongBreak(LongBreakEntity(name = obj.optString("name", ""), startDate = startDate, endDate = endDate))
             }
         }
 
         payload.optJSONArray(DATASET_DAY_TYPES)?.let { arr ->
             touchedDatasets += DATASET_DAY_TYPES
-            dao.deleteAllDayTypes()
+            val incoming = mutableListOf<DayTypeEntity>()
             for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val date = runCatching { java.time.LocalDate.parse(obj.optString("date")) }.getOrNull() ?: continue
-                val dayType = runCatching { DayType.valueOf(obj.optString("dayType", "A")) }.getOrElse { DayType.A }
-                val overrideDow = if (obj.has("overrideLessonDayOfWeek")) obj.optInt("overrideLessonDayOfWeek") else null
-                val overrideDt = if (obj.has("overrideLessonDayType")) runCatching { DayType.valueOf(obj.optString("overrideLessonDayType")) }.getOrNull() else null
-                val holidaySpecialLabel = if (obj.has("holidaySpecialLabel")) runCatching {
-                    HolidaySpecialLabel.valueOf(obj.optString("holidaySpecialLabel"))
-                }.getOrNull() else null
-                dao.upsertDayType(
+                val obj = arr.getJSONObject(i)
+                val date = LocalDate.parse(obj.getString("date"))
+                val dayType = DayType.valueOf(obj.getString("dayType"))
+                val overrideDow = if (obj.isNull("overrideLessonDayOfWeek")) null
+                    else obj.getInt("overrideLessonDayOfWeek").also { require(it in 1..7) }
+                val overrideDt = if (obj.isNull("overrideLessonDayType")) null else DayType.valueOf(obj.getString("overrideLessonDayType"))
+                val holidaySpecialLabel = if (obj.isNull("holidaySpecialLabel")) null else HolidaySpecialLabel.valueOf(obj.getString("holidaySpecialLabel"))
+                incoming.add(
                     DayTypeEntity(
                         date = date,
                         dayType = dayType,
@@ -658,6 +657,8 @@ internal class SchedulerDataTransfer(
                     )
                 )
             }
+            require(incoming.distinctBy { it.date }.size == incoming.size)
+            dao.replaceCalendarDays(dao.getDayTypesOnce(), incoming)
         }
 
         val syncedLessonsByKey = dao.getLessonsOnce().associateBy { it.lessonKey() }
@@ -1026,7 +1027,7 @@ internal class SchedulerDataTransfer(
                     dayTypeEntities += DayTypeEntity(
                         date = LocalDate.parse(obj.getString("date")),
                         dayType = DayType.valueOf(obj.getString("dayType")),
-                        overrideLessonDayOfWeek = obj.optInt("overrideLessonDayOfWeek", -1).takeIf { it in 1..5 },
+                        overrideLessonDayOfWeek = obj.optInt("overrideLessonDayOfWeek", -1).takeIf { it in 1..7 },
                         overrideLessonDayType = obj.optString("overrideLessonDayType", "")
                             .takeIf { it.isNotBlank() }
                             ?.let { DayType.valueOf(it) },
@@ -1261,7 +1262,7 @@ internal class SchedulerDataTransfer(
             }
 
             dao.deleteAllDayTypes()
-            dao.clearSchoolCalendarRevisions()
+            dao.invalidateAllSchoolCalendars()
             if (dayTypeEntities.isNotEmpty()) dao.upsertDayTypes(dayTypeEntities)
 
             dao.deleteAllTasks()
