@@ -277,7 +277,9 @@ internal fun SktjfImportDialog(
             scope.launch {
                 try {
                     val lessons = current.lessonConflicts.associate { it.sourceLessonId to SktjfConflictChoice.KEEP_LOCAL } + lessonChoices.toMap()
-                    val dates = current.calendarConflicts.associate { it.date to SktjfConflictChoice.KEEP_LOCAL } + calendarChoices.toMap()
+                    val dates = if (current.localFile) {
+                        current.calendarConflicts.associate { it.date to SktjfConflictChoice.KEEP_LOCAL } + calendarChoices.toMap()
+                    } else emptyMap()
                     when (apply(current, lessons, dates)) {
                         SktjfApplyResult.Applied -> { onApplied(); onDismiss() }
                         SktjfApplyResult.Stale -> { prepared = null; error = R.string.sktjf_stale }

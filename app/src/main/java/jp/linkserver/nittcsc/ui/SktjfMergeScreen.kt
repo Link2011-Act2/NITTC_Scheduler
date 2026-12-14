@@ -31,6 +31,7 @@ internal fun SktjfMergeScreen(
             conflict.incoming.cycle, conflict.current?.content ?: conflict.overlappingLocal.firstOrNull()?.content,
             if (conflict.isDeletion) null else conflict.incoming, SktjfLessonReviewStatus.CONFLICT)
     }
+    val calendarConflicts = if (preview.localFile) preview.calendarConflicts else emptyList()
     val items = preview.lessonReview.ifEmpty { fallback }
     val bySlot = items.groupBy { it.day to it.period }
     val periods = maxOf(preview.document.periods.maxOfOrNull { it.number } ?: 0, items.maxOfOrNull { it.period } ?: 0)
@@ -69,17 +70,17 @@ internal fun SktjfMergeScreen(
                     stringResource(if (preview.document.term == "S") R.string.sktjf_first_term else R.string.sktjf_second_term), preview.document.classId))
                 Text(stringResource(R.string.sktjf_merge_counts, countAuto, countConflict, countProtected),
                     style = MaterialTheme.typography.bodyMedium)
-                if (items.any { it.sourceLessonId != null && it.status != SktjfLessonReviewStatus.UNCHANGED } || preview.calendarConflicts.isNotEmpty()) {
+                if (items.any { it.sourceLessonId != null && it.status != SktjfLessonReviewStatus.UNCHANGED } || calendarConflicts.isNotEmpty()) {
                     Row {
                         TextButton(enabled = !pending, onClick = {
                             items.filter { it.sourceLessonId != null && it.status != SktjfLessonReviewStatus.UNCHANGED }
                                 .mapNotNull { it.sourceLessonId }.forEach { lessonChoices[it] = SktjfConflictChoice.KEEP_LOCAL }
-                            preview.calendarConflicts.forEach { calendarChoices[it.date] = SktjfConflictChoice.KEEP_LOCAL }
+                            calendarConflicts.forEach { calendarChoices[it.date] = SktjfConflictChoice.KEEP_LOCAL }
                         }) { Text(stringResource(R.string.sktjf_keep_all)) }
                         TextButton(enabled = !pending, onClick = {
                             items.filter { it.sourceLessonId != null && it.status != SktjfLessonReviewStatus.UNCHANGED }
                                 .mapNotNull { it.sourceLessonId }.forEach { lessonChoices[it] = SktjfConflictChoice.APPLY_INCOMING }
-                            preview.calendarConflicts.forEach { calendarChoices[it.date] = if (it.projection is SktjfCalendarProjection.Supported)
+                            calendarConflicts.forEach { calendarChoices[it.date] = if (it.projection is SktjfCalendarProjection.Supported)
                                 SktjfConflictChoice.APPLY_INCOMING else SktjfConflictChoice.KEEP_LOCAL }
                         }) { Text(stringResource(R.string.sktjf_apply_all)) }
                     }
@@ -137,7 +138,7 @@ internal fun SktjfMergeScreen(
                             }
                         }
                     }
-                    if (preview.calendarConflicts.isNotEmpty()) {
+                    if (calendarConflicts.isNotEmpty()) {
                         Text(stringResource(R.string.sktjf_merge_dates), style = MaterialTheme.typography.titleMedium)
                         SktjfCalendarReview(preview, calendarChoices, pending)
                     }

@@ -30,6 +30,10 @@ internal class SktjfCalendarMergePlan private constructor(
 ) {
     val plannedDays: Map<LocalDate, SktjfCalendarContent> get() = local + updates
 
+    // 公式日程は授業の採否にかかわらず、検証済みの配信から直接保存する。
+    fun resolveForImport(localFile: Boolean, choices: Map<LocalDate, SktjfConflictChoice>): SktjfResolvedCalendarMerge =
+        if (localFile) resolve(choices) else SktjfResolvedCalendarMerge(emptyMap(), nextBaseline)
+
     fun resolve(choices: Map<LocalDate, SktjfConflictChoice>): SktjfResolvedCalendarMerge {
         require(choices.keys == conflicts.map { it.date }.toSet())
         val result = plannedDays.toMutableMap()

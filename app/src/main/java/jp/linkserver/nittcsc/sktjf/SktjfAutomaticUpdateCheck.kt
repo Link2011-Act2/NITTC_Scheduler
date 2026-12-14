@@ -47,7 +47,8 @@ internal suspend fun checkSktjfUpdates(
     manifest: suspend (String) -> SktjfManifest? = { null },
     semestersEnabled: Boolean = true,
     savedTarget: SktjfUpdateKey? = null,
-    declined: (SktjfUpdateKey) -> Boolean = { false }
+    declined: (SktjfUpdateKey) -> Boolean = { false },
+    calendarOnly: suspend (String, SktjfFetchResult.Success) -> Boolean = { _, _ -> false }
 ): SktjfAutomaticCheckResult {
     require(year in 1900..9997 && preferredTerm in setOf("S", "F"))
     val before = snapshot()
@@ -98,6 +99,7 @@ internal suspend fun checkSktjfUpdates(
         val doc = success.document
         if (doc.academicYear != key.academicYear || doc.term != key.term || doc.classId != key.classId || doc.revision != revision)
             return SktjfAutomaticCheckResult.Failed
+        if (decision.kind == SktjfUpdateKind.REVISION && source != null && calendarOnly(source.revision, success)) continue
         if (snapshot() != before) return SktjfAutomaticCheckResult.Stale
         return SktjfAutomaticCheckResult.Available(
             SktjfAutomaticOffer(key, decision.kind, doc, success.timed, success.selections, target.preparation))

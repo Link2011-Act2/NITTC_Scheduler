@@ -51,7 +51,7 @@ class SktjfSelectionGroupTransferTest {
     @Test fun migration59To60PreservesExistingData() = runBlocking {
         val context=ApplicationProvider.getApplicationContext<Context>()
         val name="selection-migration-${UUID.randomUUID()}.db"
-        fun open()=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63).build()
+        fun open()=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64).build()
         try {
             val original=open();original.schedulerDao().upsertSettings(SettingsEntity(termStart=date,termEnd=date.plusDays(30)));original.close()
             context.openOrCreateDatabase(name,Context.MODE_PRIVATE,null).use { sql ->

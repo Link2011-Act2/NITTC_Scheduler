@@ -34,7 +34,7 @@ internal suspend fun SktjfApplyPreview.applyToEmptyTerm(
     apply: suspend (SktjfApplyPreview, Map<String, SktjfConflictChoice>, Map<LocalDate, SktjfConflictChoice>) -> SktjfApplyResult
 ): SktjfApplyResult = apply(this,
     lessonConflicts.associate { it.sourceLessonId to SktjfConflictChoice.KEEP_LOCAL },
-    calendarConflicts.associate {
+    if (!localFile) emptyMap() else calendarConflicts.associate {
         it.date to if (it.projection is SktjfCalendarProjection.Supported)
             SktjfConflictChoice.APPLY_INCOMING else SktjfConflictChoice.KEEP_LOCAL
     })
@@ -107,6 +107,12 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
 
     private fun installedSource(document: SktjfDocument, current: SktjfApplySnapshot) =
         installedSktjfSources(current.sourceStates)[document.academicYear to document.term]
+
+    private suspend fun staleCalendar(document: SktjfDocument): Boolean {
+        val current = dao.getSchoolCalendarRevision(document.academicYear, document.term) ?: return false
+        return current.classId == document.classId && current.revision != document.revision &&
+            !newerCalendarVersion(current.revision, document.revision)
+    }
 
     private fun acceptable(document: SktjfDocument, snapshot: SktjfApplySnapshot): Boolean {
         if (document.term !in setOf("S", "F") || snapshot.settings == null || snapshot.mode?.mode != SchedulerUsageMode.NITTC.name ||
@@ -182,7 +188,7 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
         val candidate = preview.preparation.candidate
         val document = candidate.document
         val current = snapshot(document)
-        if (current != preview.snapshot || !acceptable(document, current)) {
+        if (current != preview.snapshot || !acceptable(document, current) || (!preview.localFile && staleCalendar(document))) {
             Log.w("SktjfApply", "phase=timed_preview_changed snapshotChanged=${current != preview.snapshot}")
             return@withTransaction SktjfApplyResult.Stale
         }
@@ -205,7 +211,7 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
                 ?: return@withTransaction blockedSktjfApply("retired_alternative_owner_missing")
             newlyRetired.getOrPut(owner.groupId) { mutableSetOf() }.add(sourceId)
         }
-        val calendar = runCatching { preview.preparation.calendar.resolve(calendarChoices) }
+        val calendar = runCatching { preview.preparation.calendar.resolveForImport(preview.localFile, calendarChoices) }
             .getOrElse { return@withTransaction blockedSktjfApply("calendar_choices", it) }
         // A kept local slot must not acquire the incoming group's metadata: that would
         // hide the kept lesson or attach a selection to candidates never accepted.
@@ -284,7 +290,8 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
             dao.deleteSktjfSelectionGroupsForPartition(document.academicYear, document.term)
             if (groups.isNotEmpty()) dao.upsertSktjfSelectionGroups(groups)
         }
-        if (changedDays.isNotEmpty()) dao.upsertDayTypes(changedDays)
+        if (!preview.localFile) dao.storeOfficialCalendar(document, updateBaseline = false)
+        else if (changedDays.isNotEmpty()) dao.upsertDayTypes(changedDays)
         dao.upsertSktjfSourceStates(listOf(source))
         repository.touchSyncDatasetMeta(LessonSyncPartition(document.academicYear, term).datasetKey, SchedulerRepository.DATASET_DAY_TYPES)
         SktjfApplyResult.Applied
@@ -367,7 +374,7 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
         calendarChoices: Map<LocalDate, SktjfConflictChoice>): SktjfApplyResult = db.withTransaction {
         val document = preview.document
         val current = snapshot(document)
-        if (current != preview.snapshot || !acceptable(document, current)) {
+        if (current != preview.snapshot || !acceptable(document, current) || (!preview.localFile && staleCalendar(document))) {
             Log.w("SktjfApply", "phase=legacy_preview_changed snapshotChanged=${current != preview.snapshot}")
             return@withTransaction SktjfApplyResult.Stale
         }
@@ -383,7 +390,7 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
             lesson.plan.reviewItems != preview.lessonReview) return@withTransaction SktjfApplyResult.Stale
         val resolvedLessons = runCatching { lesson.plan.resolve(lessonChoices) }
             .getOrElse { return@withTransaction blockedSktjfApply("legacy_lesson_choices", it) }
-        val resolvedCalendar = runCatching { calendar.plan.resolve(calendarChoices) }
+        val resolvedCalendar = runCatching { calendar.plan.resolveForImport(preview.localFile, calendarChoices) }
             .getOrElse { return@withTransaction blockedSktjfApply("legacy_calendar_choices", it) }
         val term = if (document.term == "S") TimetableTerm.FIRST else TimetableTerm.SECOND
         val projected = projectSktjfExtendedTimetable(document.academicYear, term, document.classId, current.lessons, emptyList(), resolvedLessons) as? SktjfExtendedProjection.Ready
@@ -422,7 +429,8 @@ internal class SktjfApplyCoordinator(private val db: AppDatabase, private val re
         // From this point, any failure must escape so Room rolls back every write.
         projected.legacy.rows.forEach { dao.upsertLesson(it) }
         if (existingExtras.isNotEmpty()) dao.deleteSktjfExtraLessonsForPartition(document.academicYear, document.term)
-        if (changedDays.isNotEmpty()) dao.upsertDayTypes(changedDays)
+        if (!preview.localFile) dao.storeOfficialCalendar(document, updateBaseline = false)
+        else if (changedDays.isNotEmpty()) dao.upsertDayTypes(changedDays)
         dao.upsertSktjfSourceStates(listOf(next))
         repository.touchSyncDatasetMeta(LessonSyncPartition(document.academicYear, term).datasetKey, SchedulerRepository.DATASET_DAY_TYPES)
         SktjfApplyResult.Applied

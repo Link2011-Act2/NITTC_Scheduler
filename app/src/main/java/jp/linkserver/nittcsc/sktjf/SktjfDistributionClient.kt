@@ -72,7 +72,8 @@ internal sealed interface SktjfVacationFetchResult {
 internal class SktjfDistributionClient(
     private val repository: String,
     client: OkHttpClient = OkHttpClient(),
-    private val beta: Boolean = false
+    private val beta: Boolean = false,
+    private val pages: MutableMap<Int, Result<org.json.JSONArray>>? = null
 ) {
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
@@ -94,7 +95,23 @@ internal class SktjfDistributionClient(
         }.also { require(it.common.revision == revision) }
     }
 
+    /** 自動確認1回の中だけで各ページを共有する。手動確認や次回の確認には持ち越さない。 */
+    fun forUpdateCheck() = SktjfDistributionClient(repository, client, beta, mutableMapOf())
+
     private suspend fun releasePage(page: Int): org.json.JSONArray {
+        val cache = pages ?: return readReleasePage(page)
+        return cache.getOrPut(page) {
+            try {
+                Result.success(readReleasePage(page))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+        }.getOrThrow()
+    }
+
+    private suspend fun readReleasePage(page: Int): org.json.JSONArray {
         val bytes = download("https://api.github.com/repos/$repository/releases?per_page=30&page=$page", 4 * 1024 * 1024)
         val wrapped = "{\"releases\":".toByteArray() + bytes + "}".toByteArray()
         return strictSktjfObject(wrapped, 4 * 1024 * 1024 + 32).getJSONArray("releases")

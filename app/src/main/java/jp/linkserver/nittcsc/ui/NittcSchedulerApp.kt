@@ -435,10 +435,6 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
     val noticePrefs = rememberSktjfNoticePreferences()
     val checks = remember(noticePrefs) { SavedAffiliationChecks(noticePrefs) }
     val affiliationActions = rememberNittcAffiliationActions(viewModel, checks)
-    // 休業期間の更新確認は実際の所属で行い、シミュレーションの状態を通信に使わない。
-    if (simulation == null && realState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) {
-        SchoolVacationUpdateNotice(viewModel, resumeRequest)
-    }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalAbTimetableEnabled provides (state.settings?.enableAbTimetable != false),
         LocalTimetableUnset provides TimetableUnsetDisplay(
@@ -2809,10 +2805,13 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                             viewModel::prepareNextAcademicYear,
                                         onUpdateTerm = viewModel::updateTerm,
                                         onSaveBreak = viewModel::saveLongBreak,
-                                        schoolVacations = if (uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) {
-                                            { SchoolVacationsSection(viewModel, uiState.settings?.activeAcademicYear
-                                                ?.takeIf { it > 0 } ?: jp.linkserver.nittcsc.logic.academicYearForDate(LocalDate.now())) }
-                                        } else null,
+                                        schoolVacations = if (uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name)
+                                            viewModel.schoolVacations.collectAsState(initial = emptyList()).value else emptyList(),
+                                        onEditSchoolVacation = { event, period ->
+                                            appScope.launch {
+                                                if (viewModel.editSchoolVacation(event, period)) refreshAfterSktjfApply(context)
+                                            }
+                                        },
                                         onDeleteBreak = viewModel::deleteLongBreak,
                                         onOpenExamTimetables = {
                                             showExamTimetablePeriods = true

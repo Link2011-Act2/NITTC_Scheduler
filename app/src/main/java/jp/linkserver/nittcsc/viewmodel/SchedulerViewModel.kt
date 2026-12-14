@@ -32,13 +32,7 @@ import jp.linkserver.nittcsc.sktjf.SktjfTimedSchedule
 import jp.linkserver.nittcsc.sktjf.SktjfScheduleData
 import jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra
 import jp.linkserver.nittcsc.sktjf.SktjfExtraLessonDraft
-import jp.linkserver.nittcsc.sktjf.SchoolVacationCheck
-import jp.linkserver.nittcsc.sktjf.SchoolVacationPreview
-import jp.linkserver.nittcsc.sktjf.SktjfAutomaticCheckResult
-import jp.linkserver.nittcsc.sktjf.SktjfDiscoveryResult
-import jp.linkserver.nittcsc.sktjf.SktjfVacationFetchResult
-import jp.linkserver.nittcsc.sktjf.hasNewlyConfirmedDates
-import jp.linkserver.nittcsc.sktjf.pendingSchoolVacationIds
+import jp.linkserver.nittcsc.sktjf.checkSchoolData
 import jp.linkserver.nittcsc.data.SettingsEntity
 import jp.linkserver.nittcsc.data.PlanEntity
 import jp.linkserver.nittcsc.data.SyncProfileEntity
@@ -79,16 +73,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
@@ -207,58 +198,6 @@ class SchedulerViewModel(
     internal suspend fun fetchSktjf(revision: String, classId: String) = sktjfDistribution.fetch(revision, classId)
     internal suspend fun listSktjfTerms() = sktjfDistribution.availableTerms()
     internal val schoolVacations = repository.schoolVacationsFlow
-    private val _pendingSchoolVacationUpdate = MutableStateFlow<SchoolVacationPreview?>(null)
-    internal val pendingSchoolVacationUpdate = _pendingSchoolVacationUpdate.asStateFlow()
-    private val vacationCheckMutex = Mutex()
-    private var lastVacationCheck: Pair<Map<Int, Set<String>>, Long>? = null
-
-    internal suspend fun checkSchoolVacations(year: Int, ids: Set<String>? = null): SchoolVacationCheck =
-        when (val found = sktjfDistribution.discoverVacations(year)) {
-            is SktjfDiscoveryResult.Found ->
-                when (val fetched = sktjfDistribution.fetchVacations(found.revision)) {
-                    is SktjfVacationFetchResult.Success -> {
-                        val periods = if (ids == null) fetched.periods else fetched.periods.filter { it.id in ids }
-                        SchoolVacationCheck.Ready(repository.previewSchoolVacations(fetched.revision, periods))
-                    }
-                    SktjfVacationFetchResult.NotPublished -> SchoolVacationCheck.NotPublished
-                    SktjfVacationFetchResult.Failed -> SchoolVacationCheck.Failed
-                }
-            SktjfDiscoveryResult.NotPublished -> SchoolVacationCheck.NotPublished
-            else -> SchoolVacationCheck.Failed
-        }
-
-    internal suspend fun refreshPendingSchoolVacationUpdate(currentYear: Int, timetableDetected: Boolean = false) {
-        if (!vacationCheckMutex.tryLock()) return
-        try {
-            val targets = pendingSchoolVacationIds(schoolVacations.first(), currentYear)
-            if (targets.isEmpty()) {
-                _pendingSchoolVacationUpdate.value = null
-                return
-            }
-            val now = android.os.SystemClock.elapsedRealtime()
-            val minimumInterval = if (timetableDetected) 30_000L else 10 * 60_000L
-            if (lastVacationCheck?.let { (previous, checkedAt) -> previous == targets && now - checkedAt < minimumInterval } == true) return
-            for ((year, ids) in targets.toSortedMap()) {
-                val result = checkSchoolVacations(year, ids)
-                if (result is SchoolVacationCheck.Ready && result.preview.hasNewlyConfirmedDates()) {
-                    _pendingSchoolVacationUpdate.value = result.preview
-                    break
-                }
-            }
-            lastVacationCheck = targets to now
-        } finally {
-            vacationCheckMutex.unlock()
-        }
-    }
-
-    internal suspend fun applySchoolVacations(preview: SchoolVacationPreview, selected: Set<String>): Boolean {
-        val applied = repository.applySchoolVacations(preview, selected)
-        if (applied && _pendingSchoolVacationUpdate.value?.revision == preview.revision) {
-            _pendingSchoolVacationUpdate.value = null
-        }
-        return applied
-    }
-
     internal suspend fun editSchoolVacation(
         expected: jp.linkserver.nittcsc.data.SchoolVacationEntity,
         period: jp.linkserver.nittcsc.data.SchoolVacationPeriod?
@@ -267,20 +206,11 @@ class SchedulerViewModel(
         acknowledged: (jp.linkserver.nittcsc.sktjf.SktjfUpdateKey) -> String?,
         semestersEnabled: Boolean = true,
         savedTarget: jp.linkserver.nittcsc.sktjf.SktjfUpdateKey? = null,
+        checkLessons: Boolean = true, onCalendarChanged: () -> Unit = {},
         declined: (jp.linkserver.nittcsc.sktjf.SktjfUpdateKey) -> Boolean = { false }) =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
-            val result = jp.linkserver.nittcsc.sktjf.checkSktjfUpdates(year, term, repository::sktjfUpdateSnapshot,
-                acknowledged, sktjfDistribution::discover, sktjfDistribution::fetch, sktjfDistribution::verifiedManifest,
-                semestersEnabled, savedTarget, declined)
-            val detectedYear = when (result) {
-                is SktjfAutomaticCheckResult.Available -> result.offer.key.academicYear
-                is SktjfAutomaticCheckResult.NeedsAffiliation -> result.year
-                else -> null
-            }
-            if (detectedYear == year + 1) viewModelScope.launch {
-                refreshPendingSchoolVacationUpdate(year, timetableDetected = true)
-            }
-            result
+            checkSchoolData(repository, sktjfDistribution, year, term, semestersEnabled, savedTarget,
+                acknowledged, declined, checkLessons, onCalendarChanged)
         }
     internal suspend fun previewSktjf(document: jp.linkserver.nittcsc.sktjf.SktjfDocument) =
         kotlinx.coroutines.withContext(Dispatchers.IO) { repository.previewSktjf(document) }

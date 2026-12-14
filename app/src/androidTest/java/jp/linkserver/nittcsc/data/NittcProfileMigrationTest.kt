@@ -47,7 +47,7 @@ class NittcProfileMigrationTest {
         val name = "sktjf-migration-${UUID.randomUUID()}.db"
         val date = LocalDate.of(2026, 4, 6)
         fun open() = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_53_54, AppDatabase.MIGRATION_54_55, AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63).build()
+            .addMigrations(AppDatabase.MIGRATION_53_54, AppDatabase.MIGRATION_54_55, AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64).build()
         try {
             val fresh = open()
             assertNull(fresh.schedulerDao().getUsageMode())
@@ -139,7 +139,7 @@ class NittcProfileMigrationTest {
                 sql.execSQL("DROP TABLE nittc_year_transitions"); rebuildLegacyItemTable(sql, "tasks", true); rebuildLegacyItemTable(sql, "plans", true); removeSchoolEventColumns(sql); sql.version = 55
             }
             val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63).build()
+                .addMigrations(AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64).build()
             try {
                 assertEquals(listOf(profile), migrated.schedulerDao().getNittcProfilesOnce())
                 assertEquals("課題", migrated.schedulerDao().getTaskById(93)?.title)
@@ -170,7 +170,7 @@ class NittcProfileMigrationTest {
                 sql.version = 58
             }
             val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63).build()
+                .addMigrations(AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64).build()
             try {
                 val dao = db.schedulerDao()
                 assertEquals(listOf(manual), dao.getLongBreaksOnce())
@@ -179,9 +179,7 @@ class NittcProfileMigrationTest {
                 val period = SktjfVacation("2026-year_end", "year_end", "学年末休業",
                     LocalDate.of(2027, 2, 20), null, march, 4,
                     listOf(SktjfVacationSource("calendar.pdf", null, "a".repeat(64), 1)))
-                val preview = repository.previewSchoolVacations("2026.F.1", listOf(period))
-                assertTrue(dao.getSchoolVacations().isEmpty())
-                assertTrue(repository.applySchoolVacations(preview, setOf(period.id)))
+                assertTrue(repository.applySchoolVacations("2026.F.1", listOf(period)))
                 val vacation = dao.getSchoolVacations().single()
                 assertEquals(period.id, vacation.id)
                 assertNull(vacation.local?.end)

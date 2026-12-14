@@ -28,16 +28,21 @@ import java.time.LocalDate
 
 @RunWith(AndroidJUnit4::class)
 class SchoolVacationDistributionTest {
-    @Test fun standaloneCandidateUpdatesTheSameVacationWithExplicitUserChoice() = runBlocking {
+    @Test fun standaloneCandidateUpdatesTheSameVacationWithoutAffiliation() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val testAssets = InstrumentationRegistry.getInstrumentation().context.assets
         val firstTag = "vacations-2026.F.0.Beta"
         val nextTag = "vacations-2027.S.0.Beta"
         var tags = listOf("2026.F.1.Beta", firstTag)
+        var pageReads = 0
+        var offline = false
+        var corrupt = false
         val http = OkHttpClient.Builder().addInterceptor { chain ->
+            if (offline) throw java.io.IOException("offline")
             val request = chain.request()
             val url = request.url
             val body = if (url.host == "api.github.com") {
+                pageReads++
                 JSONArray(tags.map { tag ->
                     val assets = if (tag.startsWith(VACATION_TAG_PREFIX)) listOf(VACATION_MANIFEST_NAME, VACATION_ASSET_NAME)
                         else listOf("manifest.json", "1-1.sktjf.json")
@@ -50,7 +55,7 @@ class SchoolVacationDistributionTest {
                 assertEquals(listOf("example", "SKTJF", "releases", "download"), url.pathSegments.take(4))
                 val tag = url.pathSegments[4]
                 assertTrue(tag in listOf(firstTag, nextTag))
-                testAssets.open("school-vacations/$tag/${url.pathSegments.last()}").use { it.readBytes() }
+                if (corrupt && url.pathSegments.last() == VACATION_ASSET_NAME) byteArrayOf(0) else testAssets.open("school-vacations/$tag/${url.pathSegments.last()}").use { it.readBytes() }
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toResponseBody("application/json".toMediaType())).build()
@@ -67,45 +72,41 @@ class SchoolVacationDistributionTest {
             dao.upsertDayTypes(listOf(DayTypeEntity(march, DayType.A), DayTypeEntity(april, DayType.A)))
             assertEquals(SktjfDiscoveryResult.Found("2026.F.1.Beta"), client.discover(2026, "F"))
             assertEquals(SktjfDiscoveryResult.Found(firstTag), client.discoverVacations(2026))
-            val initial = client.fetchVacations(firstTag) as SktjfVacationFetchResult.Success
-            val first = repo.previewSchoolVacations(initial.revision, initial.periods)
-            assertTrue(dao.getSchoolVacations().isEmpty())
-            assertTrue(repo.applySchoolVacations(first, setOf(id)))
+            suspend fun refresh(year: Int = 2026) = checkSchoolData(repo, client, year, "F", true, null, { null }, { false }, true, {})
+            pageReads = 0
+            assertEquals(SktjfAutomaticCheckResult.NoUpdate, refresh())
+            assertEquals(1, pageReads)
             assertEquals(DayType.HOLIDAY, dao.getEffectiveDayType(march)?.dayType)
             assertEquals(DayType.A, dao.getEffectiveDayType(april)?.dayType)
             val original = dao.getSchoolVacations().single()
             assertNull(original.base.end)
             assertEquals(4, original.base.estimatedEndMonth)
-            assertEquals(mapOf(2027 to setOf(id)), pendingSchoolVacationIds(listOf(original), 2026))
             assertEquals(SktjfDiscoveryResult.NotPublished, client.discoverVacations(2027))
 
             assertTrue(repo.editSchoolVacation(original, original.base.copy(name = "手動編集")))
-            tags = tags + nextTag
-            assertEquals(SktjfDiscoveryResult.NotPublished, client.discover(2027, "S"))
-            assertEquals(SktjfDiscoveryResult.Found(nextTag), client.discoverVacations(2027))
-            val updated = client.fetchVacations(nextTag) as SktjfVacationFetchResult.Success
-            assertEquals(2, updated.periods.single().sources.size)
-            val offer = repo.previewSchoolVacations(updated.revision, updated.periods)
-            assertTrue(offer.hasNewlyConfirmedDates())
-            assertFalse(offer.changes.single().defaultSelected(manual = false))
+            refresh()
             assertEquals("手動編集", dao.getSchoolVacations().single().local?.name)
-            assertTrue(repo.applySchoolVacations(offer, emptySet()))
-            val kept = dao.getSchoolVacations().single()
-            assertEquals("手動編集", kept.local?.name)
-            assertEquals(LocalDate.parse("2027-04-05"), kept.base.end)
-            assertEquals(DayType.A, dao.getEffectiveDayType(april)?.dayType)
-            assertTrue(pendingSchoolVacationIds(listOf(kept), 2026).isEmpty())
-
-            val manual = repo.previewSchoolVacations(updated.revision, updated.periods)
-            assertTrue(manual.changes.single().defaultSelected(manual = true))
-            assertTrue(repo.applySchoolVacations(manual, setOf(id)))
+            assertTrue(repo.editSchoolVacation(dao.getSchoolVacations().single(), null))
+            refresh()
+            assertNull(dao.getSchoolVacations().single().local)
+            tags = tags + nextTag
+            val saved = dao.getSchoolVacations()
+            offline = true
+            assertEquals(SktjfAutomaticCheckResult.Failed, refresh())
+            offline = false
+            corrupt = true
+            assertEquals(SktjfAutomaticCheckResult.Failed, refresh())
+            assertEquals(saved, dao.getSchoolVacations())
+            corrupt = false
+            refresh()
+            refresh(2027)
             val final = dao.getSchoolVacations().single()
             assertEquals(id, final.id)
             assertEquals(final.base, final.local)
             assertEquals(DayType.HOLIDAY, dao.getEffectiveDayType(april)?.dayType)
             assertEquals(DayType.A, dao.getDayType(april)?.dayType)
-            assertTrue(repo.previewSchoolVacations(updated.revision, updated.periods).changes.isEmpty())
-            assertTrue(repo.previewSchoolVacations(initial.revision, initial.periods).changes.isEmpty())
+            assertEquals(LocalDate.parse("2027-04-05"), final.local?.end)
+            assertEquals("2027.S.0.Beta", final.revision)
         } finally {
             db.close()
         }

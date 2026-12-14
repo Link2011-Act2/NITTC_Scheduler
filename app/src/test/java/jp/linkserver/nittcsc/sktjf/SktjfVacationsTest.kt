@@ -64,7 +64,7 @@ class SktjfVacationsTest {
 
     @Test fun removesOnlyTheOverlayWhenAnOpenEndedVacationIsDeleted() {
         val period = SktjfVacationJson.periods(document.toByteArray(), asset(document)).single()
-        val vacation = planSchoolVacations(revision, listOf(period), emptyList(), emptyList()).changes.single().candidate
+        val vacation = updatedSchoolVacations(revision, listOf(period), emptyList()).single()
         val march = LocalDate.parse("2027-03-31")
         val april = march.plusDays(1)
         val base = listOf(DayTypeEntity(march, DayType.A), DayTypeEntity(april, DayType.B))
@@ -74,37 +74,55 @@ class SktjfVacationsTest {
         assertEquals(base, base.withSchoolVacations(listOf(vacation.copy(local = null))))
     }
 
-    @Test fun nextYearCorrectionKeepsTheIdAndProtectsLocalChanges() {
+    @Test fun onlyANewerReleaseReplacesEditsAndDeletions() {
         val period = SktjfVacationJson.periods(document.toByteArray(), asset(document)).single()
-        val initial = planSchoolVacations(revision, listOf(period), emptyList(), emptyList()).changes.single().candidate
+        val initial = updatedSchoolVacations(revision, listOf(period), emptyList()).single()
         val edited = initial.copy(local = initial.base.copy(name = "春休み"))
         val end = LocalDate.parse("2027-04-05")
         val remote = period.copy(end = end, confirmedThrough = end, estimatedEndMonth = null)
-        val change = planSchoolVacations("2027.S.1", listOf(remote), listOf(edited), emptyList()).changes.single()
-        assertEquals(initial.id, change.candidate.id)
-        assertEquals(end, change.candidate.base.end)
-        assertFalse(change.defaultSelected(manual = false))
-        assertTrue(change.defaultSelected(manual = true))
-        assertTrue(planSchoolVacations(revision, listOf(period), listOf(change.candidate), emptyList()).changes.isEmpty())
-        assertEquals(listOf(edited), SchoolVacationBackup.decode(SchoolVacationBackup.encode(listOf(edited))))
+        for (local in listOf(edited, edited.copy(local = null))) {
+            assertTrue(updatedSchoolVacations(revision, listOf(period), listOf(local)).isEmpty())
+            val change = updatedSchoolVacations("2027.S.1", listOf(remote), listOf(local)).single()
+            assertEquals(initial.id, change.id)
+            assertEquals(end, change.local?.end)
+            assertEquals(change.base, change.local)
+            assertTrue(updatedSchoolVacations(revision, listOf(period), listOf(change)).isEmpty())
+            assertEquals(listOf(local), SchoolVacationBackup.decode(SchoolVacationBackup.encode(listOf(local))))
+        }
     }
 
-    @Test fun highlightsAConflictAndKeepsTransferredSchoolDays() {
+    @Test fun keepsTransferredSchoolDays() {
         val period = SktjfVacationJson.periods(document.toByteArray(), asset(document)).single()
         val transferred = DayTypeEntity(period.start, DayType.A, overrideLessonDayOfWeek = 1)
-        val change = planSchoolVacations(revision, listOf(period), emptyList(), listOf(transferred)).changes.single()
-        assertEquals(listOf(transferred.date), change.teachingDates)
-        assertFalse(change.defaultSelected(manual = true))
-        assertEquals(transferred, listOf(transferred).withSchoolVacations(listOf(change.candidate)).first())
+        val change = updatedSchoolVacations(revision, listOf(period), emptyList()).single()
+        assertEquals(transferred, listOf(transferred).withSchoolVacations(listOf(change)).first())
     }
 
     @Test fun preservesExplicitCycleOverridesWithinVacation() {
         val period = SktjfVacationJson.periods(document.toByteArray(), asset(document)).single()
         val override = DayTypeEntity(period.start, DayType.A, overrideLessonDayType = DayType.B)
-        val change = planSchoolVacations(revision, listOf(period), emptyList(), listOf(override)).changes.single()
-        assertEquals(listOf(override.date), change.teachingDates)
-        assertFalse(change.defaultSelected(manual = true))
-        assertEquals(override, listOf(override).withSchoolVacations(listOf(change.candidate)).first())
-        assertEquals(listOf(override), listOf(override).withSchoolVacations(listOf(change.candidate.copy(local = null))))
+        val change = updatedSchoolVacations(revision, listOf(period), emptyList()).single()
+        assertEquals(override, listOf(override).withSchoolVacations(listOf(change)).first())
+        assertEquals(listOf(override), listOf(override).withSchoolVacations(listOf(change.copy(local = null))))
+    }
+
+    @Test fun shorteningClearsOnlyStaleVacationLabelsAndExtensionKeepsUnderlyingB() {
+        val period = SktjfVacationJson.periods(document.toByteArray(), asset(document)).single()
+        val original = updatedSchoolVacations(revision, listOf(period), emptyList()).single()
+        val last = LocalDate.parse("2027-03-31")
+        val days = listOf(
+            DayTypeEntity(last.minusDays(2), DayType.HOLIDAY, schoolEventName = "卒業式"),
+            DayTypeEntity(last.minusDays(1), DayType.B),
+            DayTypeEntity(last, DayType.HOLIDAY, schoolEventName = "学年末休業", schoolEventKind = "OTHER")
+        )
+        val short = period.copy(confirmedThrough = last.minusDays(3), start = period.start.plusDays(2))
+        val updated = updatedSchoolVacations("2026.F.2", listOf(short), listOf(original)).single()
+        val result = days.withSchoolVacations(listOf(updated)).associateBy { it.date }
+        assertEquals(days[0], result[days[0].date])
+        assertEquals(days[1], result[days[1].date])
+        assertEquals(DayTypeEntity(last, DayType.A), result[last])
+        val extended = updatedSchoolVacations("2026.F.3", listOf(period), listOf(updated)).single()
+        assertEquals(DayType.HOLIDAY, days.withSchoolVacations(listOf(extended)).single { it.date == days[1].date }.dayType)
+        assertThrows(IllegalArgumentException::class.java) { updatedSchoolVacations("2028.S.0", listOf(period), emptyList()) }
     }
 }

@@ -281,11 +281,14 @@ interface SchedulerDao {
     @Query("SELECT * FROM school_vacations ORDER BY local_start, id")
     suspend fun getSchoolVacations(): List<SchoolVacationEntity>
 
-    @Query("SELECT * FROM school_vacations WHERE local_start <= :date AND local_confirmedThrough >= :date")
-    suspend fun getSchoolVacationsOn(date: LocalDate): List<SchoolVacationEntity>
+    @Query("SELECT * FROM school_calendar_revisions WHERE academicYear = :year AND term = :term")
+    suspend fun getSchoolCalendarRevision(year: Int, term: String): SchoolCalendarRevision?
 
-    @Query("SELECT * FROM school_vacations WHERE local_start <= :end AND local_confirmedThrough >= :start")
-    suspend fun getSchoolVacationsInRange(start: LocalDate, end: LocalDate): List<SchoolVacationEntity>
+    @Upsert
+    suspend fun upsertSchoolCalendarRevision(value: SchoolCalendarRevision)
+
+    @Query("DELETE FROM school_calendar_revisions")
+    suspend fun clearSchoolCalendarRevisions()
 
     @Upsert
     suspend fun upsertSchoolVacations(vacations: List<SchoolVacationEntity>)

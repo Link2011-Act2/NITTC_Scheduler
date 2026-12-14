@@ -1261,6 +1261,7 @@ internal class SchedulerDataTransfer(
             }
 
             dao.deleteAllDayTypes()
+            dao.clearSchoolCalendarRevisions()
             if (dayTypeEntities.isNotEmpty()) dao.upsertDayTypes(dayTypeEntities)
 
             dao.deleteAllTasks()

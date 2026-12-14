@@ -1,6 +1,5 @@
 package jp.linkserver.nittcsc.ui
 
-import jp.linkserver.nittcsc.ui.theme.appInsetContainerColor
 import jp.linkserver.nittcsc.ui.theme.appCardContainerColor
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -13,7 +12,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,13 +36,15 @@ import jp.linkserver.nittcsc.data.DayType
 import jp.linkserver.nittcsc.data.DayTypeEntity
 import jp.linkserver.nittcsc.data.HolidaySpecialLabel
 import jp.linkserver.nittcsc.data.LongBreakEntity
+import jp.linkserver.nittcsc.data.SchoolVacationEntity
+import jp.linkserver.nittcsc.data.SchoolVacationPeriod
 import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 
-private val abDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd")
+internal val abDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd")
 
 internal data class DayTypeVisual(
     val container: Color,
@@ -65,7 +65,8 @@ internal fun AbTableScreen(
     onPrepareNextAcademicYear: () -> Unit,
     onUpdateTerm: (LocalDate, LocalDate) -> Unit,
     onSaveBreak: (Long?, String, LocalDate, LocalDate) -> Unit,
-    schoolVacations: (@Composable () -> Unit)? = null,
+    schoolVacations: List<SchoolVacationEntity> = emptyList(),
+    onEditSchoolVacation: (SchoolVacationEntity, SchoolVacationPeriod?) -> Unit = { _, _ -> },
     onDeleteBreak: (LongBreakEntity) -> Unit,
     onOpenExamTimetables: () -> Unit,
     dayTypeForDate: (LocalDate) -> DayType,
@@ -213,32 +214,8 @@ internal fun AbTableScreen(
                         Button(onClick = { showBreakDialog = true }) { Text(stringResource(R.string.btn_add)) }
                     }
 
-                    schoolVacations?.invoke()
-                    if (state.longBreaks.isEmpty() && schoolVacations == null) {
-                        Text(stringResource(R.string.label_not_registered), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        state.longBreaks.forEach { longBreak ->
-                            Card(colors = CardDefaults.cardColors(containerColor = appInsetContainerColor(standardColor = MaterialTheme.colorScheme.surface))) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${longBreak.name}: ${longBreak.startDate.format(abDateFormatter)} - ${longBreak.endDate.format(abDateFormatter)}",
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    IconButton(onClick = { onDeleteBreak(longBreak) }) {
-                                        Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.btn_delete))
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    BreakCards(state.longBreaks, schoolVacations, settings.showWeekdayOnDates,
+                        onSaveBreak, onDeleteBreak, onEditSchoolVacation)
                 }
             }
         }
@@ -717,6 +694,8 @@ internal fun AddBreakDialog(
     initialName: String = "",
     initialStart: LocalDate = LocalDate.now(),
     initialEnd: LocalDate = initialStart,
+    estimatedEndMonth: Int? = null,
+    validPeriod: (String, LocalDate, LocalDate) -> Boolean = { _, _, _ -> true },
     editing: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (String, LocalDate, LocalDate) -> Unit
@@ -756,7 +735,7 @@ internal fun AddBreakDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(if (editing) R.string.sktjf_vacations_edit else R.string.title_add_break)) },
+        title = { Text(stringResource(if (editing) R.string.title_edit_break else R.string.title_add_break)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -769,12 +748,15 @@ internal fun AddBreakDialog(
                     Text(stringResource(R.string.label_start_date, formatDateForDisplay(start, showWeekdayOnDates)))
                 }
                 OutlinedButton(onClick = { showEndPicker = true }) {
-                    Text(stringResource(R.string.label_end_date, formatDateForDisplay(end, showWeekdayOnDates)))
+                    val date = if (estimatedEndMonth != null && end == initialEnd) {
+                        stringResource(R.string.break_estimated_month, estimatedEndMonth)
+                    } else formatDateForDisplay(end, showWeekdayOnDates)
+                    Text(stringResource(R.string.label_end_date, date))
                 }
             }
         },
         confirmButton = {
-            TextButton(enabled = name.isNotBlank() && start <= end, onClick = { onSave(name, start, end) }) {
+            TextButton(enabled = name.isNotBlank() && start <= end && validPeriod(name, start, end), onClick = { onSave(name, start, end) }) {
                 Text(stringResource(R.string.btn_save))
             }
         },

@@ -98,9 +98,9 @@ class SchedulerRepository(
     val uiDesignModeFlow: Flow<UiDesignMode> = uiDesignPreferences.uiDesignMode
     internal val schoolVacationsFlow = dao.observeSchoolVacations()
     val dayTypesFlow: Flow<List<DayTypeEntity>> = combine(
-        dao.observeDayTypes(), schoolVacationsFlow, dao.observeUsageMode()
-    ) { days, vacations, mode ->
-        if (mode?.mode == SchedulerUsageMode.NITTC.name) days.withSchoolVacations(vacations) else days
+        dao.observeDayTypes(), schoolVacationsFlow, dao.observeUsageMode(), dao.observeLongBreaks()
+    ) { days, vacations, mode, manual ->
+        if (mode?.mode == SchedulerUsageMode.NITTC.name) days.withSchoolVacations(vacations, manual = manual) else days
     }
     val cancelledLessonsFlow: Flow<List<CancelledLessonEntity>> = dao.observeCancelledLessons()
     val changedLessonsFlow: Flow<List<ChangedLessonEntity>> = dao.observeChangedLessons()
@@ -1098,31 +1098,23 @@ class SchedulerRepository(
         if (plans.isNotEmpty()) { dao.upsertPlans(plans); touchSyncDatasetMeta(DATASET_PLANS) }
     }
 
-    internal suspend fun previewSchoolVacations(revision: String, periods: List<jp.linkserver.nittcsc.sktjf.SktjfVacation>) =
+    internal suspend fun schoolCalendarRevision(year: Int, term: String) = dao.getSchoolCalendarRevision(year, term)
+
+    internal suspend fun applySchoolCalendar(document: jp.linkserver.nittcsc.sktjf.SktjfDocument) =
         db.withTransaction {
-            val teachingDays = dao.getSktjfSourceStates().flatMap { source ->
-                val days = runCatching { jp.linkserver.nittcsc.sktjf.SktjfBaselineCodec.decode(source.baselineJson).calendar.days }
-                    .getOrDefault(emptyMap())
-                days.filterValues { it.dayType == jp.linkserver.nittcsc.sktjf.SktjfDayType.A ||
-                    it.dayType == jp.linkserver.nittcsc.sktjf.SktjfDayType.B || it.overrideDayOfWeek != null }.keys
-            }.toSet()
-            jp.linkserver.nittcsc.sktjf.planSchoolVacations(
-                revision, periods, dao.getSchoolVacations(), dao.getDayTypesOnce(), teachingDays
-            )
+            val changed = dao.storeOfficialCalendar(document, updateBaseline = true)
+            if (changed) touchSyncDatasetMeta(DATASET_DAY_TYPES)
+            changed
         }
 
-    internal suspend fun applySchoolVacations(
-        preview: jp.linkserver.nittcsc.sktjf.SchoolVacationPreview,
-        selected: Set<String>
-    ): Boolean = db.withTransaction {
-        if (dao.getUsageMode()?.mode != SchedulerUsageMode.NITTC.name) return@withTransaction false
-        val current = previewSchoolVacations(preview.revision, preview.periods)
-        if (current != preview) return@withTransaction false
-        dao.upsertSchoolVacations(preview.changes.map { change ->
-            change.candidate.copy(local = if (change.candidate.id in selected) change.candidate.base else change.previous?.local)
-        })
-        true
-    }
+    internal suspend fun applySchoolVacations(revision: String, periods: List<jp.linkserver.nittcsc.sktjf.SktjfVacation>) =
+        db.withTransaction {
+            if (dao.getUsageMode()?.mode != SchedulerUsageMode.NITTC.name) return@withTransaction false
+            val updates = jp.linkserver.nittcsc.sktjf.updatedSchoolVacations(revision, periods, dao.getSchoolVacations())
+            if (updates.isEmpty()) return@withTransaction false
+            dao.upsertSchoolVacations(updates)
+            true
+        }
 
     internal suspend fun editSchoolVacation(expected: SchoolVacationEntity, local: SchoolVacationPeriod?): Boolean =
         db.withTransaction {
