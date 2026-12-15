@@ -451,12 +451,7 @@ dependencies {
         if (useLocalGoldy) "jp.linkserver.goldy:elief:0.1.0-SNAPSHOT"
         else "com.github.Link2011-Act2.Goldy:elief:$goldyVersion"
     )
-    val pyriteVersion = providers.gradleProperty("pyriteVersion").orNull
-    val localPyrite = providers.gradleProperty("pyriteLocal").map(String::toBoolean).getOrElse(pyriteVersion == null)
-    implementation(
-        if (localPyrite) "jp.linkserver:pyrite:0.1.0-SNAPSHOT"
-        else "com.github.Link2011-Act2:Pyrite:${requireNotNull(pyriteVersion) { "Set -PpyriteVersion=<published commit>" }}"
-    )
+    implementation("com.github.Link2011-Act2:Pyrite:9c98d1974465e36956b5a93de246306ac0d0d4fe")
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("io.github.panpf.zoomimage:zoomimage-view:1.7.0")
