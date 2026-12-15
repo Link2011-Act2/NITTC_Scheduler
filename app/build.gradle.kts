@@ -189,7 +189,8 @@ fun readNoticeOrLicenseText(artifactFile: File): String? {
                 ZipInputStream(zip.getInputStream(classes)).use { nested ->
                     var entry = nested.nextEntry
                     while (entry != null) {
-                        if (entry.name == "META-INF/pyrite/LICENSE" || entry.name == "META-INF/pyrite/NOTICE.md") {
+                        if (entry.name == "META-INF/pyrite/LICENSE" || entry.name == "META-INF/pyrite/NOTICE.md" ||
+                            entry.name == "META-INF/pyrite/LICENSE-AOSP.txt") {
                             notices[entry.name] = nested.readBytes().toString(StandardCharsets.UTF_8)
                         }
                         entry = nested.nextEntry
@@ -450,14 +451,19 @@ dependencies {
         if (useLocalGoldy) "jp.linkserver.goldy:elief:0.1.0-SNAPSHOT"
         else "com.github.Link2011-Act2.Goldy:elief:$goldyVersion"
     )
-    implementation("com.github.Link2011-Act2:Pyrite:f3a757503c1932c817df64c0b4be781b45c99914")
+    val pyriteVersion = providers.gradleProperty("pyriteVersion").orNull
+    val localPyrite = providers.gradleProperty("pyriteLocal").map(String::toBoolean).getOrElse(pyriteVersion == null)
+    implementation(
+        if (localPyrite) "jp.linkserver:pyrite:0.1.0-SNAPSHOT"
+        else "com.github.Link2011-Act2:Pyrite:${requireNotNull(pyriteVersion) { "Set -PpyriteVersion=<published commit>" }}"
+    )
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("io.github.panpf.zoomimage:zoomimage-view:1.7.0")
     implementation("io.legere:pdfiumandroid:2.0.3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.2")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.2")
-    implementation("androidx.activity:activity-compose:1.9.0")
+    implementation("androidx.activity:activity-compose:1.13.0")
 
     implementation(platform("androidx.compose:compose-bom:2026.06.00"))
     implementation("androidx.compose.ui:ui:1.12.0")
@@ -495,7 +501,7 @@ dependencies {
     implementation("androidx.camera:camera-view:1.4.2")
     implementation("com.github.bumptech.glide:gifdecoder:4.16.0")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.06.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.12.0")
     debugImplementation("androidx.compose.ui:ui-tooling:1.12.0")

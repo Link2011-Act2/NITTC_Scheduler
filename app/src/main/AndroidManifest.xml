@@ -43,6 +43,7 @@
 
     <application
         android:name=".SchedulerApplication"
+        android:enableOnBackInvokedCallback="true"
         android:allowBackup="true"
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"

@@ -3,7 +3,9 @@ package jp.linkserver.nittcsc.ui
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
@@ -17,6 +19,27 @@ import jp.linkserver.nittcsc.ui.theme.LocalUiDesignMode
 import jp.linkserver.nittcsc.ui.components.AppSettingsGroup
 import jp.linkserver.nittcsc.ui.components.AppSettingsScaffold
 import jp.linkserver.nittcsc.ui.components.AppSettingsSwitchNavigationItem
+import jp.linkserver.pyrite.screen.PyriteNavigationDirection
+import jp.linkserver.pyrite.screen.PyriteScreenTransition
+
+/** 通常 M3 での通知詳細はこれまでどおり即時に切り替える。 */
+@Composable
+internal fun LessonNotificationNavigation(
+    showDetails: Boolean,
+    onBack: () -> Unit,
+    details: @Composable () -> Unit,
+    overview: @Composable () -> Unit
+) {
+    PyriteScreenTransition(
+        targetState = showDetails,
+        backTarget = false.takeIf { showDetails },
+        onBack = onBack,
+        direction = { _, entering ->
+            if (entering) PyriteNavigationDirection.Forward else PyriteNavigationDirection.Backward
+        },
+        transitionSpec = { EnterTransition.None togetherWith ExitTransition.None }
+    ) { if (it) details() else overview() }
+}
 
 @Composable
 internal fun LessonStartNotificationSettingsEntry(
@@ -42,8 +65,6 @@ internal fun LessonStartNotificationSettingsScreen(
     onBack: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    // 通常M3は遷移ホストを持たない。M3EのBackはSettingsNavigationHostに集約する。
-    if (LocalUiDesignMode.current == UiDesignMode.MATERIAL_3) BackHandler(onBack = onBack)
     AppSettingsScaffold(
         title = stringResource(R.string.label_lesson_start_notification),
         onBack = onBack,

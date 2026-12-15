@@ -5,7 +5,6 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -333,16 +332,18 @@ internal fun InitialSetupScreen(
         step = SetupStep.stepsFor(mode, migrating)[1]
     }
 
-    fun back() {
-        when {
-            editingReview -> { step = SetupStep.REVIEW; editingReview = false }
-            step != SetupStep.SCHOOL -> {
-                if (step == SetupStep.AUTO_FILL) phase = AutoFillPhase.Idle
-                step = steps[position(step) - 2]
-            }
-        }
+    val previousStep = when {
+        working || step == SetupStep.SCHOOL -> null
+        editingReview -> SetupStep.REVIEW
+        else -> steps.getOrNull(position(step) - 2)
     }
-    BackHandler(enabled = working || step != SetupStep.SCHOOL) { if (!working) back() }
+    fun back() {
+        if (previousStep == null) return
+        if (step == SetupStep.AUTO_FILL) phase = AutoFillPhase.Idle
+        step = previousStep
+        editingReview = false
+    }
+    BackHandler(enabled = working) { }
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             busy = true
@@ -607,6 +608,8 @@ internal fun InitialSetupScreen(
                 Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
                     PyriteScreenTransition(
                         targetState = step,
+                        backTarget = previousStep,
+                        onBack = ::back,
                         direction = { initial, target ->
                             if (position(target) >= position(initial)) PyriteNavigationDirection.Forward
                             else PyriteNavigationDirection.Backward
@@ -628,14 +631,21 @@ internal fun InitialSetupScreen(
                 val direction = LocalLayoutDirection.current
                 Box(Modifier.fillMaxSize().padding(start = padding.calculateStartPadding(direction),
                     top = padding.calculateTopPadding(), end = padding.calculateEndPadding(direction))) {
-                    AnimatedContent(
+                    PyriteScreenTransition(
                         targetState = step,
+                        backTarget = previousStep,
+                        onBack = ::back,
+                        direction = { initial, target ->
+                            if (position(target) >= position(initial)) PyriteNavigationDirection.Forward
+                            else PyriteNavigationDirection.Backward
+                        },
+                        contentKey = { it.name },
+                        stateHolder = pageStates,
                         transitionSpec = {
                             val forward = position(targetState) >= position(initialState)
                             (slideInHorizontally(spatial) { if (forward) it / 4 else -it / 4 } + fadeIn(effects)) togetherWith
                                 (slideOutHorizontally(spatial) { if (forward) -it / 4 else it / 4 } + fadeOut(effects))
                         },
-                        label = "initial-setup-step",
                         modifier = Modifier.fillMaxSize()
                     ) { current -> page(current) }
                     overlaidBottomBar(MaterialTheme.colorScheme.background)
@@ -671,9 +681,10 @@ internal fun InitialSetupScreen(
                 notificationDetails { navigate(SettingsDestination.OVERVIEW) }
             } else setupBody()
         }
-    } else if (showNotificationDetails) {
-        notificationDetails { showNotificationDetails = false }
-    } else setupBody()
+    } else {
+        val close = { showNotificationDetails = false }
+        LessonNotificationNavigation(showNotificationDetails, close, { notificationDetails(close) }, setupBody)
+    }
     (phase as? AutoFillPhase.Importing)?.let { importing ->
         val fetched = importing.result
         // 既存の履修選択・競合確認・適用処理をそのまま使う。新規環境で競合がなければ確認なしで適用される。

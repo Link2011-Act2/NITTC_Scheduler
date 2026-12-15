@@ -25,8 +25,22 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    val pyriteVersion = providers.gradleProperty("pyriteVersion").orNull
+    val localPyrite = providers.gradleProperty("pyriteLocal").map(String::toBoolean).getOrElse(pyriteVersion == null)
+    val pyriteRepository = file("../pyrite/build/repository")
+    if (localPyrite) {
+        check(pyriteRepository.resolve("jp/linkserver/pyrite/0.1.0-SNAPSHOT").isDirectory) {
+            "Publish Pyrite to ../pyrite/build/repository first, or set -PpyriteVersion=<published commit>."
+        }
+    }
     val useLocalGoldy = providers.gradleProperty("useLocalGoldy").map(String::toBoolean).getOrElse(false)
     repositories {
+        if (localPyrite) {
+            exclusiveContent {
+                forRepository { maven { url = pyriteRepository.toURI() } }
+                filter { includeModule("jp.linkserver", "pyrite") }
+            }
+        }
         if (useLocalGoldy) {
             maven {
                 url = uri("../goldy/build/consumer-repository")

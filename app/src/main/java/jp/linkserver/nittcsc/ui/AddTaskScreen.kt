@@ -57,6 +57,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,6 +98,7 @@ fun AddTaskScreen(
     onResolveNextLessonDateTimeSkipCurrent: suspend (subject: String, teacher: String?, fromDate: LocalDate, fromTime: LocalTime) -> Pair<LocalDate, LocalTime>? = { _, _, _, _ -> null },
     attachmentSessionId: String? = null,
     saving: Boolean = false,
+    onBackBlockedChange: ((Boolean) -> Unit)? = null,
     onDuplicate: ((TaskEntity) -> Unit)? = null,
     onSave: (TaskEntity) -> Unit,
     onBack: () -> Unit
@@ -320,7 +322,11 @@ fun AddTaskScreen(
         }
     }
 
-    BackHandler { handleBackRequest() }
+    val blocked = attachmentsBusy || saving || hasUnsavedChanges
+    SideEffect { onBackBlockedChange?.invoke(blocked) }
+    BackHandler(enabled = onBackBlockedChange == null || blocked) {
+        handleBackRequest()
+    }
     previewAttachment?.let { index ->
         attachments.getOrNull(index)?.let { ref -> AttachmentViewer(ref) { previewAttachment = null } }
     }

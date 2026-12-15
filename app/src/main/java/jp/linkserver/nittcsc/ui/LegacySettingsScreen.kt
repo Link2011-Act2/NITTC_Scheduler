@@ -711,7 +711,7 @@ internal fun LegacySettingsScreen(
         )
     }
 
-    if (showLessonNotificationSettings) {
+    val notificationDetails: @Composable () -> Unit = {
         LessonStartNotificationSettingsScreen(onBack = { showLessonNotificationSettings = false }) {
             LessonStartNotificationDetails(
                 settings = s,
@@ -730,11 +730,11 @@ internal fun LegacySettingsScreen(
                 legacy = true
             )
         }
-        return
     }
 
     val useExpressiveDesign = timetableSettingsPage == null &&
         LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE
+    val overview: @Composable () -> Unit = {
     AppSettingsScaffold(
         title = stringResource(
             when (timetableSettingsPage) {
@@ -1553,6 +1553,15 @@ internal fun LegacySettingsScreen(
         }
         }
     }
+
+    }
+    if (timetableSettingsPage != null) overview()
+    else LessonNotificationNavigation(
+        showLessonNotificationSettings,
+        onBack = { showLessonNotificationSettings = false },
+        details = notificationDetails,
+        overview = overview
+    )
 
     if (showLocalAiWarningDialog) {
         AlertDialog(

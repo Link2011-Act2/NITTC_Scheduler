@@ -35,11 +35,11 @@ internal fun SettingsNavigationHost(
             onNavigate(target)
         }
     }
-    BackHandler(destination != SettingsDestination.OVERVIEW || !settled || navigationRequested) {
-        navigate(SettingsDestination.OVERVIEW)
-    }
+    val blocked = !settled || navigationRequested
     PyriteScreenTransition(
         targetState = destination,
+        backTarget = SettingsDestination.OVERVIEW.takeUnless { destination == it },
+        onBack = { navigate(SettingsDestination.OVERVIEW) },
         direction = ::settingsNavigationDirection,
         contentKey = { it.name },
         stateHolder = stateHolder
@@ -51,4 +51,5 @@ internal fun SettingsNavigationHost(
         }
         Box(Modifier.testTag("settings-page-${screen.name}")) { content(screen, navigate) }
     }
+    BackHandler(enabled = blocked) { }
 }

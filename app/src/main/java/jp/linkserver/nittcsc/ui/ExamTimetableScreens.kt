@@ -49,6 +49,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -294,6 +295,7 @@ fun ExamTimetableEditorScreen(
     existingLessons: Map<Pair<LocalDate, Int>, ExamLessonEntity>,
     subjectSuggestions: List<String> = emptyList(),
     subjectTeacherCandidates: Map<String, List<String>> = emptyMap(),
+    onBackBlockedChange: ((Boolean) -> Unit)? = null,
     onBack: () -> Unit,
     onSave: (List<ExamDayScheduleEntity>, List<ExamLessonEntity>) -> Unit
 ) {
@@ -404,7 +406,8 @@ fun ExamTimetableEditorScreen(
         }
     }
 
-    BackHandler { handleBackRequest() }
+    SideEffect { onBackBlockedChange?.invoke(hasUnsavedChanges) }
+    BackHandler(enabled = onBackBlockedChange == null || hasUnsavedChanges) { handleBackRequest() }
 
     if (showExamNameDialog) {
         AlertDialog(

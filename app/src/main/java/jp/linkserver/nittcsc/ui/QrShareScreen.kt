@@ -70,6 +70,8 @@ import jp.linkserver.nittcsc.qr.qrWorkDirectory
 import jp.linkserver.nittcsc.qr.QrShareMedia
 import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
+import jp.linkserver.pyrite.screen.PyriteNavigationDirection
+import jp.linkserver.pyrite.screen.PyriteScreenTransition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -169,8 +171,18 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
         if (pickerSection != null) pickerSection = null
         else if (page == QrPage.HOME) onBack() else page = QrPage.HOME
     }
-    BackHandler { back() }
-    QrShareNavigation(page, isReturning = { it == QrPage.HOME }, modifier = Modifier.fillMaxSize()) { visiblePage ->
+    // 生成の中止と選択モードの解除は画面遷移ではない。HOME の戻る操作は親が担当する。
+    val handleLocally = measuring != null || busy || pickerSection != null
+    BackHandler(enabled = handleLocally) { back() }
+    PyriteScreenTransition(
+        targetState = page,
+        backTarget = QrPage.HOME.takeUnless { handleLocally || page == it },
+        onBack = ::back,
+        direction = { _, target ->
+            if (target == QrPage.HOME) PyriteNavigationDirection.Backward else PyriteNavigationDirection.Forward
+        },
+        transitionSpec = { qrShareMotion(targetState == QrPage.HOME) }
+    ) { visiblePage ->
         val currentPage = page == visiblePage
         if (visiblePage == QrPage.SCAN) {
             QrShareScanner(state, viewModel, onBusyChanged = { busy = it }, onBack = ::back, isCurrentPage = currentPage)

@@ -139,6 +139,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -952,10 +953,6 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
         showUpdateOverview = true
     }
 
-    BackHandler(enabled = showOssLicenses) { showOssLicenses = false }
-    BackHandler(enabled = showUpdateOverview) { showUpdateOverview = false }
-    BackHandler(enabled = showNearbySync) { showNearbySync = false }
-
     // スタンバイ広告中に相手から接続要求が来たら自動的に Nearby 画面へ遷移
     val nearbyPhase by viewModel.nearbyState.collectAsState()
     LaunchedEffect(nearbyPhase.phase) {
@@ -963,53 +960,13 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
             showNearbySync = true
         }
     }
-    BackHandler(enabled = showSyncDiscovery) { showSyncDiscovery = false }
-    BackHandler(enabled = showSync && !showSyncDiscovery && !showNearbySync) {
-        showSync = false
-    }
-    BackHandler(enabled = showAbout && !showOssLicenses) {
-        showAbout = false
-        showSettings = true
-    }
-    BackHandler(enabled = showSettings && timetableSettingsPage != null && !showAbout && !showOssLicenses) {
-        timetableSettingsPage = null
-    }
-    BackHandler(enabled = showSettings && timetableSettingsPage == null && !showSpecialTimetableSettings && !showAbout && !showOssLicenses) {
-        showSettings = false
-    }
-    BackHandler(enabled = showSpecialTimetableSettings && !showNearbySync && !showUpdateOverview) {
-        showSpecialTimetableSettings = false
-    }
-    BackHandler(enabled = showVlmImport) { showVlmImport = false }
-    BackHandler(enabled = showLessonSearch) { showLessonSearch = false }
-    BackHandler(enabled = showTaskPlanCalendar) { showTaskPlanCalendar = false }
-    BackHandler(enabled = selectedExamPeriodStartEpochDay != null) {
-        closeExamTimetableEditor()
-    }
-    BackHandler(enabled = showExamTimetablePeriods && selectedExamPeriodStartEpochDay == null) {
-        closeExamTimetablePeriods()
-    }
-    BackHandler(enabled = transientTabOrigin != null && transientTabTarget == selectedTab) {
+    val transientTabBack = transientTabOrigin != null && transientTabTarget == selectedTab
+    BackHandler(enabled = transientTabBack) {
         selectedTab = transientTabOrigin ?: selectedTab
         transientTabOrigin = null
         transientTabTarget = null
         focusedTaskId = null
         focusedPlanId = null
-    }
-    BackHandler(enabled = showTaskEditor) {
-        showTaskEditor = false
-        editingTaskId = null
-        clearLessonTaskPrefill()
-        naturalLanguageTaskDraft = null
-    }
-    BackHandler(enabled = showPlanEditor) {
-        showPlanEditor = false
-        editingPlanId = null
-        clearLessonTaskPrefill()
-        naturalLanguageTaskDraft = null
-    }
-    BackHandler(enabled = lessonChangeEditor != null) {
-        lessonChangeEditor = null
     }
     val snackbarHostState = remember { SnackbarHostState() }
     val appScope = rememberCoroutineScope()
@@ -1821,23 +1778,40 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     }
     val currentLessonAutocompleteOptions by rememberUpdatedState(lessonAutocompleteOptions)
 
-    val currentScreenResource = when {
-        showOssLicenses -> "oss"
-        showUpdateOverview -> "update"
-        showAbout -> "about"
-        showNearbySync -> "nearbySync"
-        showSyncDiscovery -> "syncDiscovery"
-        showSync -> "sync"
-        showVlmImport -> "vlm"
-        showSpecialTimetableSettings -> "specialTimetableSettings"
-        showSettings -> "settings"
-        lessonChangeEditor != null -> "lessonChange"
-        selectedExamPeriod != null -> "examTimetableEditor"
-        showExamTimetablePeriods -> "examTimetablePeriods"
-        showQrShare && InternalFeatureFlags.QR_SHARE_BETA -> "qrShare"
-        showLessonSearch -> "lessonSearch"
-        showTaskPlanCalendar -> "taskPlanCalendar"
-        else -> "main"
+    val screens = schedulerScreens(
+        oss = showOssLicenses, update = showUpdateOverview, about = showAbout,
+        nearbySync = showNearbySync, syncDiscovery = showSyncDiscovery, sync = showSync,
+        vlm = showVlmImport, specialTimetableSettings = showSpecialTimetableSettings,
+        settings = showSettings, lessonChange = lessonChangeEditor != null,
+        examEditor = selectedExamPeriod != null, examPeriods = showExamTimetablePeriods,
+        examFromTimetable = examTimetableSourceDateEpochDay != null,
+        qrShare = showQrShare && InternalFeatureFlags.QR_SHARE_BETA,
+        lessonSearch = showLessonSearch, taskPlanCalendar = showTaskPlanCalendar
+    )
+    val currentScreenResource = screens.first()
+    var editorBackBlocked by remember(currentScreenResource) { mutableStateOf(false) }
+    // 一時的なタブ移動の解除には画面のプレビューを表示しない。
+    val restoreTabFirst = transientTabBack && currentScreenResource !in setOf(
+        "lessonChange", "examTimetableEditor", "qrShare"
+    )
+    fun closeCurrentScreen() {
+        when (currentScreenResource) {
+            "oss" -> showOssLicenses = false
+            "update" -> showUpdateOverview = false
+            "about" -> { showAbout = false; showSettings = true }
+            "nearbySync" -> showNearbySync = false
+            "syncDiscovery" -> showSyncDiscovery = false
+            "sync" -> showSync = false
+            "vlm" -> showVlmImport = false
+            "specialTimetableSettings" -> showSpecialTimetableSettings = false
+            "settings" -> if (timetableSettingsPage != null) timetableSettingsPage = null else showSettings = false
+            "lessonChange" -> lessonChangeEditor = null
+            "examTimetableEditor" -> closeExamTimetableEditor()
+            "examTimetablePeriods" -> closeExamTimetablePeriods()
+            "qrShare" -> showQrShare = false
+            "lessonSearch" -> showLessonSearch = false
+            "taskPlanCalendar" -> showTaskPlanCalendar = false
+        }
     }
 
     pendingLessonMoveDialog?.let { dialogState ->
@@ -1920,6 +1894,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     Box(modifier = Modifier.fillMaxSize()) {
         PyriteScreenTransition(
             targetState = currentScreenResource,
+            backTarget = screens.getOrNull(1)?.takeUnless { editorBackBlocked || restoreTabFirst },
+            onBack = ::closeCurrentScreen,
             direction = ::schedulerNavigationDirection
         ) { screen ->
             when (screen) {
@@ -1966,6 +1942,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                             subjectTeacherLocationCandidates = lessonAutocompleteOptions.subjectTeacherLocationCandidates,
                             subjectLocationCandidates = lessonAutocompleteOptions.subjectLocationCandidates,
                             canClear = editorState.existingChangedLesson != null,
+                            onBackBlockedChange = { if (screen == currentScreenResource) editorBackBlocked = it },
                             onSave = { subject, teacher, location ->
                                 saveChangedLessonWithPrompt(editorState, subject, teacher, location)
                             },
@@ -2037,6 +2014,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                             subjectSuggestions = lessonAutocompleteOptions.subjectSuggestions,
                             subjectTeacherCandidates = lessonAutocompleteOptions.subjectTeacherCandidates,
                             onBack = ::closeExamTimetableEditor,
+                            onBackBlockedChange = { if (screen == currentScreenResource) editorBackBlocked = it },
                             onSave = { schedules, lessons ->
                                 viewModel.saveExamPeriodSchedules(schedules, lessons)
                                 closeExamTimetableEditor()
@@ -2437,26 +2415,36 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     )
                 }
 
-                AnimatedContent(
-                    targetState = isAnyEditorVisible,
-                    transitionSpec = {
-                        val spec = tween<IntOffset>(220, easing = FastOutSlowInEasing)
-                        if (targetState) {
-                            slideInHorizontally { it } + fadeIn() togetherWith
-                                slideOutHorizontally { -it / 3 } + fadeOut()
-                        } else {
-                            slideInHorizontally { -it / 3 } + fadeIn() togetherWith
-                                slideOutHorizontally { it } + fadeOut()
+                val attachmentSession = rememberSaveable(isAnyEditorVisible, showPlanEditor, editingPlanId, editingTaskId) {
+                    java.util.UUID.randomUUID().toString()
+                }
+                fun closeTaskEditor() {
+                    if (showPlanEditor) {
+                        showPlanEditor = false
+                        editingPlanId = null
+                    } else {
+                        showTaskEditor = false
+                        editingTaskId = null
+                    }
+                    clearLessonTaskPrefill()
+                    naturalLanguageTaskDraft = null
+                }
+                var taskBackBlocked by remember(attachmentSession) { mutableStateOf(false) }
+                TaskEditorTransition(isAnyEditorVisible, taskBackBlocked, onBack = {
+                    // 未保存・添付中の戻る操作は AddTaskScreen が先に処理する。
+                    closeTaskEditor()
+                    if (InternalFeatureFlags.TASK_ATTACHMENTS) {
+                        appScope.launch {
+                            val store = jp.linkserver.nittcsc.data.AttachmentStore(context)
+                            store.discard(attachmentSession)
+                            store.collectGarbage(jp.linkserver.nittcsc.data.AppDatabase.getInstance(context))
                         }
-                    },
-                    label = "TaskEditorTransition"
-                ) { isTaskEditorVisible ->
+                    }
+                }) { isTaskEditorVisible ->
                     if (isTaskEditorVisible) {
-                        val attachmentSession = rememberSaveable(showPlanEditor, editingPlanId, editingTaskId) {
-                            java.util.UUID.randomUUID().toString()
-                        }
                         AddTaskScreen(
                             attachmentSessionId = attachmentSession,
+                            onBackBlockedChange = { if (isAnyEditorVisible) taskBackBlocked = it },
                             saving = duplicateBusy,
                             task = if (showPlanEditor) editingPlan?.toTaskEntityLike()
                                 ?: newlyDuplicated?.takeIf { it.first && it.second.id == editingPlanId }?.second ?: prefillPlanTemplate
@@ -2542,17 +2530,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                                     }
                                 }
                             },
-                            onBack = {
-                                if (showPlanEditor) {
-                                    showPlanEditor = false
-                                    editingPlanId = null
-                                } else {
-                                    showTaskEditor = false
-                                    editingTaskId = null
-                                }
-                                clearLessonTaskPrefill()
-                                naturalLanguageTaskDraft = null
-                            }
+                            onBack = ::closeTaskEditor
                         )
                     } else {
                         val tabContent: @Composable (PaddingValues) -> Unit = { padding ->
@@ -7483,6 +7461,7 @@ private fun ChangeLessonScreen(
     subjectTeacherLocationCandidates: Map<Pair<String, String>, List<String>>,
     subjectLocationCandidates: Map<String, List<String>>,
     canClear: Boolean,
+    onBackBlockedChange: (Boolean) -> Unit,
     onSave: (String, String, String?) -> Unit,
     onClear: () -> Unit,
     onBack: () -> Unit
@@ -7522,7 +7501,8 @@ private fun ChangeLessonScreen(
         }
     }
 
-    BackHandler { handleBackRequest() }
+    SideEffect { onBackBlockedChange(hasUnsavedChanges) }
+    BackHandler(enabled = hasUnsavedChanges) { handleBackRequest() }
 
     if (showDiscardConfirmDialog) {
         AlertDialog(
