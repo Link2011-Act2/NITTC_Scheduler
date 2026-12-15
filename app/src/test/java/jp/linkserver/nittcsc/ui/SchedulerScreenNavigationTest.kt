@@ -5,6 +5,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class SchedulerScreenNavigationTest {
+    @Test fun notificationsAndIncomingConnectionsReturnToOpenEditor() {
+        assertEquals(listOf(TASK_EDITOR, "main"), schedulerScreens(taskEditor = true))
+        assertEquals(listOf("update", TASK_EDITOR, "main"),
+            schedulerScreens(update = true, taskEditor = true))
+        assertEquals(listOf("nearbySync", TASK_EDITOR, "main"),
+            schedulerScreens(nearbySync = true, taskEditor = true))
+        assertEquals(PyriteNavigationDirection.Backward, schedulerNavigationDirection("update", TASK_EDITOR))
+        assertEquals(PyriteNavigationDirection.Forward, schedulerNavigationDirection(TASK_EDITOR, "nearbySync"))
+    }
+
     @Test fun closingTopScreenRevealsOnlyActiveParents() {
         assertEquals(listOf("main"), schedulerScreens())
         assertEquals(listOf("oss", "about", "settings", "main"), schedulerScreens(oss = true, about = true))

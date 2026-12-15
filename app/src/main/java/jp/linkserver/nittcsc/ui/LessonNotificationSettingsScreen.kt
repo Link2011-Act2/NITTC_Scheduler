@@ -28,12 +28,15 @@ internal fun LessonNotificationNavigation(
     showDetails: Boolean,
     onBack: () -> Unit,
     details: @Composable () -> Unit,
-    overview: @Composable () -> Unit
+    overview: @Composable () -> Unit,
+    recordOverview: Boolean = true
 ) {
     PyriteScreenTransition(
         targetState = showDetails,
         backTarget = false.takeIf { showDetails },
         onBack = onBack,
+        isRoot = !showDetails,
+        recordingEnabled = !showDetails && recordOverview,
         direction = { _, entering ->
             if (entering) PyriteNavigationDirection.Forward else PyriteNavigationDirection.Backward
         },

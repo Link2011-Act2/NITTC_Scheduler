@@ -2,6 +2,8 @@ package jp.linkserver.nittcsc.ui
 
 import jp.linkserver.pyrite.screen.PyriteNavigationDirection
 
+internal const val TASK_EDITOR = "taskEditor"
+
 /** 表示中のフラグを画面の重なり順に並べる。先頭を閉じた後に見える画面が戻り先。 */
 internal fun schedulerScreens(
     oss: Boolean = false,
@@ -19,7 +21,8 @@ internal fun schedulerScreens(
     examFromTimetable: Boolean = false,
     qrShare: Boolean = false,
     lessonSearch: Boolean = false,
-    taskPlanCalendar: Boolean = false
+    taskPlanCalendar: Boolean = false,
+    taskEditor: Boolean = false
 ): List<String> = buildList {
     if (oss) add("oss")
     if (update) add("update")
@@ -37,10 +40,11 @@ internal fun schedulerScreens(
     if (qrShare) add("qrShare")
     if (lessonSearch) add("lessonSearch")
     if (taskPlanCalendar) add("taskPlanCalendar")
+    if (taskEditor) add(TASK_EDITOR)
     add("main")
 }
 
-/** App-owned route hierarchy; editors and date movement keep their own internal transitions. */
+/** 編集画面とメイン画面の間だけは従来の専用モーションを使う。 */
 internal fun schedulerNavigationDirection(initial: String, target: String): PyriteNavigationDirection =
     if (schedulerScreenDepth(target) < schedulerScreenDepth(initial)) {
         PyriteNavigationDirection.Backward
@@ -49,7 +53,7 @@ internal fun schedulerNavigationDirection(initial: String, target: String): Pyri
     }
 
 private fun schedulerScreenDepth(screen: String): Int = when (screen) {
-    "main" -> 0
+    "main", TASK_EDITOR -> 0
     "settings", "lessonChange", "examTimetablePeriods", "qrShare", "lessonSearch", "taskPlanCalendar", "vlm" -> 1
     "about", "sync", "specialTimetableSettings", "examTimetableEditor" -> 2
     "oss", "update", "syncDiscovery" -> 3

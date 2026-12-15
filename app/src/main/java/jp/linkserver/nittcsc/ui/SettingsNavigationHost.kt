@@ -20,36 +20,46 @@ internal fun settingsNavigationDirection(initial: SettingsDestination, target: S
 internal fun SettingsNavigationHost(
     destination: SettingsDestination,
     onNavigate: (SettingsDestination) -> Unit,
+    recordOverview: Boolean = true,
     content: @Composable (SettingsDestination, (SettingsDestination) -> Unit) -> Unit
 ) {
     val stateHolder = rememberSaveableStateHolder()
-    val renderedScreens = remember { mutableStateListOf<SettingsDestination>() }
-    var navigationRequested by remember { mutableStateOf(false) }
-    val settled = renderedScreens.size == 1 && renderedScreens.single() == destination
-    LaunchedEffect(destination, settled) {
-        if (settled) navigationRequested = false
+    val rendered = remember { mutableIntStateOf(0) }
+    val requested = remember(destination) { mutableStateOf(false) }
+    val blocked = {
+        requested.value || rendered.intValue != destination.mask
     }
     val navigate: (SettingsDestination) -> Unit = { target ->
-        if (!navigationRequested && settled && target != destination) {
-            navigationRequested = true
+        if (target != destination && !blocked()) {
+            requested.value = true
             onNavigate(target)
         }
     }
-    val blocked = !settled || navigationRequested
+    val overview = destination == SettingsDestination.OVERVIEW
     PyriteScreenTransition(
         targetState = destination,
-        backTarget = SettingsDestination.OVERVIEW.takeUnless { destination == it },
+        backTarget = SettingsDestination.OVERVIEW.takeUnless { overview },
         onBack = { navigate(SettingsDestination.OVERVIEW) },
+        isRoot = overview,
+        recordingEnabled = overview && recordOverview,
         direction = ::settingsNavigationDirection,
         contentKey = { it.name },
         stateHolder = stateHolder
     ) { screen ->
         // 退出画面の破棄はPyriteの実際の遷移完了に従う。別のTransitionやタイマーは作らない。
         DisposableEffect(screen) {
-            renderedScreens.add(screen)
-            onDispose { renderedScreens.remove(screen) }
+            rendered.intValue = rendered.intValue or screen.mask
+            onDispose { rendered.intValue = rendered.intValue and screen.mask.inv() }
         }
         Box(Modifier.testTag("settings-page-${screen.name}")) { content(screen, navigate) }
     }
-    BackHandler(enabled = blocked) { }
+    BlockBackDuringNavigation(blocked)
+}
+
+// 各キーの表示は一度だけ。遷移先だけが残った時点で操作を再開する。
+private val SettingsDestination.mask get() = 1 shl ordinal
+
+@Composable
+private fun BlockBackDuringNavigation(blocked: () -> Boolean) {
+    BackHandler(enabled = blocked()) { }
 }

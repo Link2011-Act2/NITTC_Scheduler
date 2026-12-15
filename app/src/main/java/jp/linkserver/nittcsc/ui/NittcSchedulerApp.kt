@@ -6,7 +6,6 @@ import jp.linkserver.nittcsc.logic.normalizeSubjectRomanNumerals
 
 import jp.linkserver.nittcsc.ui.theme.appDialogSectionColor
 import jp.linkserver.nittcsc.ui.theme.appCardContainerColor
-import jp.linkserver.pyrite.screen.PyriteScreenTransition
 
 import android.Manifest
 import android.content.Context
@@ -142,6 +141,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -263,6 +263,8 @@ import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import jp.linkserver.nittcsc.sync.NearbyPhase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Job
 import jp.linkserver.nittcsc.logic.forDuplicate
 import androidx.compose.runtime.mutableLongStateOf
@@ -460,7 +462,7 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
     ) {
         var manualAffiliationYear by rememberSaveable(NittcYearSimulationSession.runId) { mutableStateOf<Int?>(null) }
         NittcYearSimulationFrame(simulation, realState.nittcProfiles) {
-            NittcSchedulerContent(viewModel, startOnTimetable, openTransferRequest, affiliationActions,
+            NittcSchedulerContent(viewModel, realState, state, startOnTimetable, openTransferRequest, affiliationActions,
                 consumeSetupNotificationRequest = {
                     notificationPermissionRequestedInSetup.also { notificationPermissionRequestedInSetup = false }
                 }
@@ -543,11 +545,10 @@ private val LocalTimetableUnset = staticCompositionLocalOf { TimetableUnsetDispl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetable: Boolean, openTransferRequest: Long,
+private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: SchedulerUiState, uiState: SchedulerUiState,
+    startOnTimetable: Boolean, openTransferRequest: Long,
     affiliationActions: NittcAffiliationActions, consumeSetupNotificationRequest: () -> Boolean,
     onConfigureAffiliation: (Int) -> Unit) {
-    val rawUiState by viewModel.uiState.collectAsState()
-    val uiState = rememberDisplayedUiState(rawUiState)
     val simulatingYear = NittcYearSimulationSession.activeState != null
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -588,9 +589,6 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     var showAbout by rememberSaveable { mutableStateOf(false) }
     val transferModel = if (BuildConfig.LEGACY) null else
         androidx.lifecycle.viewmodel.compose.viewModel<jp.linkserver.nittcsc.update.UpdateDownloadViewModel>()
-    val transferSelection = transferModel?.selection?.collectAsState()?.value
-    val updateTransferState = transferModel?.state?.collectAsState()?.value
-    val availableUpdate = uiState.appUpdate.availableUpdate ?: transferSelection
     var showUpdateOverview by rememberSaveable { mutableStateOf(false) }
     var showUpdatePrompt by rememberSaveable { mutableStateOf(false) }
     var showOssLicenses by rememberSaveable { mutableStateOf(false) }
@@ -954,10 +952,9 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     }
 
     // スタンバイ広告中に相手から接続要求が来たら自動的に Nearby 画面へ遷移
-    val nearbyPhase by viewModel.nearbyState.collectAsState()
-    LaunchedEffect(nearbyPhase.phase) {
-        if (nearbyPhase.phase == NearbyPhase.AUTH_CONFIRM && !showNearbySync) {
-            showNearbySync = true
+    LaunchedEffect(viewModel) {
+        viewModel.nearbyState.map { it.phase }.distinctUntilChanged().collect { phase ->
+            if (phase == NearbyPhase.AUTH_CONFIRM && !showNearbySync) showNearbySync = true
         }
     }
     val transientTabBack = transientTabOrigin != null && transientTabTarget == selectedTab
@@ -1778,24 +1775,59 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     }
     val currentLessonAutocompleteOptions by rememberUpdatedState(lessonAutocompleteOptions)
 
-    val screens = schedulerScreens(
-        oss = showOssLicenses, update = showUpdateOverview, about = showAbout,
-        nearbySync = showNearbySync, syncDiscovery = showSyncDiscovery, sync = showSync,
-        vlm = showVlmImport, specialTimetableSettings = showSpecialTimetableSettings,
-        settings = showSettings, lessonChange = lessonChangeEditor != null,
-        examEditor = selectedExamPeriod != null, examPeriods = showExamTimetablePeriods,
-        examFromTimetable = examTimetableSourceDateEpochDay != null,
-        qrShare = showQrShare && InternalFeatureFlags.QR_SHARE_BETA,
-        lessonSearch = showLessonSearch, taskPlanCalendar = showTaskPlanCalendar
-    )
+    val hasExamEditor = selectedExamPeriod != null
+    val screens by remember(hasExamEditor) {
+        derivedStateOf {
+            schedulerScreens(
+                oss = showOssLicenses, update = showUpdateOverview, about = showAbout,
+                nearbySync = showNearbySync, syncDiscovery = showSyncDiscovery, sync = showSync,
+                vlm = showVlmImport, specialTimetableSettings = showSpecialTimetableSettings,
+                settings = showSettings, lessonChange = lessonChangeEditor != null,
+                examEditor = hasExamEditor, examPeriods = showExamTimetablePeriods,
+                examFromTimetable = examTimetableSourceDateEpochDay != null,
+                qrShare = showQrShare && InternalFeatureFlags.QR_SHARE_BETA,
+                lessonSearch = showLessonSearch, taskPlanCalendar = showTaskPlanCalendar,
+                taskEditor = showTaskEditor || showPlanEditor
+            )
+        }
+    }
     val currentScreenResource = screens.first()
+    val mainOrEditor = currentScreenResource == "main" || currentScreenResource == TASK_EDITOR
     var editorBackBlocked by remember(currentScreenResource) { mutableStateOf(false) }
     // 一時的なタブ移動の解除には画面のプレビューを表示しない。
-    val restoreTabFirst = transientTabBack && currentScreenResource !in setOf(
-        "lessonChange", "examTimetableEditor", "qrShare"
-    )
+    val restoreTabFirst = transientTabBack && when (currentScreenResource) {
+        "lessonChange", "examTimetableEditor", "qrShare", TASK_EDITOR -> false
+        else -> true
+    }
+    val editing = showTaskEditor || showPlanEditor
+    val attachmentSession = rememberSaveable(editing, showPlanEditor, editingPlanId, editingTaskId) {
+        java.util.UUID.randomUUID().toString()
+    }
+    var taskBackBlocked by remember(attachmentSession) { mutableStateOf(false) }
+    fun closeTaskEditor() {
+        if (showPlanEditor) {
+            showPlanEditor = false
+            editingPlanId = null
+        } else {
+            showTaskEditor = false
+            editingTaskId = null
+        }
+        clearLessonTaskPrefill()
+        naturalLanguageTaskDraft = null
+    }
     fun closeCurrentScreen() {
         when (currentScreenResource) {
+            TASK_EDITOR -> {
+                // 未保存・添付中の戻る操作は AddTaskScreen が先に処理する。
+                closeTaskEditor()
+                if (InternalFeatureFlags.TASK_ATTACHMENTS) {
+                    appScope.launch {
+                        val store = jp.linkserver.nittcsc.data.AttachmentStore(context)
+                        store.discard(attachmentSession)
+                        store.collectGarbage(jp.linkserver.nittcsc.data.AppDatabase.getInstance(context))
+                    }
+                }
+            }
             "oss" -> showOssLicenses = false
             "update" -> showUpdateOverview = false
             "about" -> { showAbout = false; showSettings = true }
@@ -1892,17 +1924,17 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        PyriteScreenTransition(
-            targetState = currentScreenResource,
-            backTarget = screens.getOrNull(1)?.takeUnless { editorBackBlocked || restoreTabFirst },
-            onBack = ::closeCurrentScreen,
-            direction = ::schedulerNavigationDirection
+        SchedulerScreenTransition(
+            screens = screens,
+            backBlocked = if (currentScreenResource == TASK_EDITOR) taskBackBlocked else editorBackBlocked || restoreTabFirst,
+            onBack = ::closeCurrentScreen
         ) { screen ->
             when (screen) {
                 "oss" -> {
                     OssLicensesScreen(onBack = { showOssLicenses = false })
                 }
                 "about" -> {
+                    val updateTransferState = transferModel?.state?.collectAsState()?.value
                     AboutScreen(
                         onCheckForUpdates = viewModel::checkForAppUpdatesManually,
                         onBack = {
@@ -1917,6 +1949,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     )
                 }
                 "update" -> {
+                    val availableUpdate = uiState.appUpdate.availableUpdate ?: transferModel?.selection?.collectAsState()?.value
                     UpdateOverviewScreen(updateInfo=availableUpdate,onBack={showUpdateOverview=false})
                 }
                 "lessonChange" -> {
@@ -2229,310 +2262,281 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                     formatTimestamp = viewModel::formatSyncTimestamp
                 )
             }
-            "main" -> {
-                // 編集タブから開く配信時間割の手動取り込み。表示中の学期とは別に、取り込む学期をダイアログで選ぶ。
-                if (showSktjfImport && !simulatingYear && uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
-                    mode = uiState.usageMode, profiles = uiState.nittcProfiles,
-                    defaultYear = currentSchoolTerm(uiState.settings, currentDate).academicYear,
-                    defaultTerm = currentSchoolTerm(uiState.settings, currentDate).sktjfCode,
-                    semestersEnabled = uiState.settings?.enableSemesterTimetables ?: true,
-                    discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf, listTerms = viewModel::listSktjfTerms,
-                    preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
-                    previewTimed = viewModel::previewTimedSktjf,
-                    previewSelections = viewModel::previewSelectionSktjf,
-                    onApplied = {
-                        appScope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.sktjf_applied)) }
-                        appScope.launch { refreshAfterSktjfApply(context) }
-                    },
-                    onDismiss = { showSktjfImport = false }
-                )
-                val useDrawerNavigation = uiState.settings?.useDrawerNavigation ?: false
-                val useLargeScreenLayout =
-                    InternalFeatureFlags.ADAPTIVE_LARGE_SCREEN_LAYOUT &&
-                        shouldUseLargeScreenLayout(LocalConfiguration.current.screenWidthDp)
-                val useNavigationRail = shouldUseNavigationRail(
-                    useLargeScreenLayout = useLargeScreenLayout,
-                    useDrawerNavigation = useDrawerNavigation
-                )
-                val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-                val drawerScope = rememberCoroutineScope()
-
-                val taskSubjectSuggestions = lessonAutocompleteOptions.subjectSuggestions
-                val taskTeacherCandidates = lessonAutocompleteOptions.subjectTeacherCandidates
-                val editingTask = editingTaskId?.let { id ->
-                    uiState.tasks.firstOrNull { it.id == id }
-                }
-                val editingPlan = editingPlanId?.let { id ->
-                    uiState.plans.firstOrNull { it.id == id }
-                }
-                val prefillDueDate = prefillDueDateEpochDay?.let(LocalDate::ofEpochDay)
-                val templateDueHour = prefillDueHour ?: uiState.settings?.firstPeriodStartHour ?: 8
-                val templateDueMinute = prefillDueMinute ?: uiState.settings?.firstPeriodStartMinute ?: 40
-                val prefillTaskTemplate = when {
-                    editingTask != null || showPlanEditor -> null
-                    naturalLanguageTaskDraft != null -> naturalLanguageTaskDraft
-                    prefillSubject.isNotBlank() -> TaskEntity(
-                        subject = prefillSubject,
-                        lessonId = prefillLessonId,
-                        extraLessonId = prefillExtraLessonId,
-                        teacher = prefillTeacher.takeIf { it.isNotBlank() },
-                        title = "",
-                        dueDate = prefillDueDate ?: LocalDate.now(),
-                        dueHour = templateDueHour,
-                        dueMinute = templateDueMinute,
-                        createdDate = LocalDate.now()
-                    )
-                    else -> null
-                }
-                val prefillPlanTemplate = if (editingPlan == null && showPlanEditor && prefillSubject.isNotBlank()) {
-                    TaskEntity(
-                        subject = prefillSubject,
-                        lessonId = prefillLessonId,
-                        extraLessonId = prefillExtraLessonId,
-                        teacher = prefillTeacher.takeIf { it.isNotBlank() },
-                        title = "",
-                        dueDate = prefillDueDate ?: LocalDate.now(),
-                        dueHour = templateDueHour,
-                        dueMinute = templateDueMinute,
-                        createdDate = LocalDate.now()
-                    )
-                } else null
-                val isAnyEditorVisible = showTaskEditor || showPlanEditor
-
-                suspend fun openNaturalLanguageTaskAdd(
-                    input: String,
-                    modelOption: NaturalLanguageModelOption,
-                    onStatusUpdate: (String) -> Unit
-                ): Boolean {
-                    val naturalLanguageLessonCandidates = lessonAutocompleteOptions.naturalLanguageCandidates
-                    val fallbackResult = NaturalLanguageTaskParser.parse(
-                        input = input,
-                        candidates = naturalLanguageLessonCandidates,
-                        today = LocalDate.now(),
-                        now = LocalTime.now()
-                    ) ?: return false
-                    val serviceIntent = android.content.Intent(context, VlmInferenceService::class.java)
-                    ContextCompat.startForegroundService(context, serviceIntent)
-                    val aiResult = try {
-                        naturalLanguageInferenceEngine.analyzeNaturalLanguageTask(
-                            modelFile = modelOption.modelFile,
-                            input = input,
-                            candidates = naturalLanguageLessonCandidates,
-                            now = LocalDateTime.now(),
-                            onStatusUpdate = onStatusUpdate
+                TASK_EDITOR -> {
+                    val taskSubjectSuggestions = lessonAutocompleteOptions.subjectSuggestions
+                    val taskTeacherCandidates = lessonAutocompleteOptions.subjectTeacherCandidates
+                    val editingTask = editingTaskId?.let { id ->
+                        uiState.tasks.firstOrNull { it.id == id }
+                    }
+                    val editingPlan = editingPlanId?.let { id ->
+                        uiState.plans.firstOrNull { it.id == id }
+                    }
+                    val prefillDueDate = prefillDueDateEpochDay?.let(LocalDate::ofEpochDay)
+                    val templateDueHour = prefillDueHour ?: uiState.settings?.firstPeriodStartHour ?: 8
+                    val templateDueMinute = prefillDueMinute ?: uiState.settings?.firstPeriodStartMinute ?: 40
+                    val prefillTaskTemplate = when {
+                        editingTask != null || showPlanEditor -> null
+                        naturalLanguageTaskDraft != null -> naturalLanguageTaskDraft
+                        prefillSubject.isNotBlank() -> TaskEntity(
+                            subject = prefillSubject,
+                            lessonId = prefillLessonId,
+                            extraLessonId = prefillExtraLessonId,
+                            teacher = prefillTeacher.takeIf { it.isNotBlank() },
+                            title = "",
+                            dueDate = prefillDueDate ?: LocalDate.now(),
+                            dueHour = templateDueHour,
+                            dueMinute = templateDueMinute,
+                            createdDate = LocalDate.now()
                         )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        snackbarHostState.showSnackbar(
-                            resources.getString(R.string.msg_natural_language_ai_fallback)
+                        else -> null
+                    }
+                    val prefillPlanTemplate = if (editingPlan == null && showPlanEditor && prefillSubject.isNotBlank()) {
+                        TaskEntity(
+                            subject = prefillSubject,
+                            lessonId = prefillLessonId,
+                            extraLessonId = prefillExtraLessonId,
+                            teacher = prefillTeacher.takeIf { it.isNotBlank() },
+                            title = "",
+                            dueDate = prefillDueDate ?: LocalDate.now(),
+                            dueHour = templateDueHour,
+                            dueMinute = templateDueMinute,
+                            createdDate = LocalDate.now()
                         )
-                        null
-                    } finally {
-                        context.stopService(serviceIntent)
-                    }
-
-                    val matchedAiCandidate = aiResult?.subject
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { aiSubject ->
-                            naturalLanguageLessonCandidates.firstOrNull { candidate ->
-                                sameSubject(candidate.subject, aiSubject) &&
-                                    (
-                                        aiResult.teacher.isNullOrBlank() ||
-                                            candidate.teacher.equals(aiResult.teacher, ignoreCase = true)
-                                        )
-                            } ?: naturalLanguageLessonCandidates.firstOrNull { candidate ->
-                                sameSubject(candidate.subject, aiSubject)
-                            }
-                        }
-                    val resolvedSubject = matchedAiCandidate?.subject ?: fallbackResult.subject
-                    val suggestedTeacher = when {
-                        matchedAiCandidate == null -> fallbackResult.teacher
-                        aiResult.teacher.isNullOrBlank() -> matchedAiCandidate.teacher ?: fallbackResult.teacher
-                        matchedAiCandidate.teacher.equals(aiResult.teacher, ignoreCase = true) ->
-                            matchedAiCandidate.teacher
-                        else -> fallbackResult.teacher
-                    }
-                    val resolvedTeacher = currentLessonAutocompleteOptions
-                        .resolveTeacherForAutoFill(resolvedSubject, suggestedTeacher)
-                    val resolvedTime = if (aiResult?.dueHour != null && aiResult.dueMinute != null) {
-                        aiResult.dueHour to aiResult.dueMinute
-                    } else {
-                        fallbackResult.dueHour to fallbackResult.dueMinute
-                    }
-                    naturalLanguageTaskDraft = TaskEntity(
-                        subject = resolvedSubject,
-                        teacher = resolvedTeacher,
-                        title = aiResult?.title?.takeIf { it.isNotBlank() } ?: fallbackResult.title,
-                        description = aiResult?.description ?: fallbackResult.description,
-                        dueDate = aiResult?.dueDate ?: fallbackResult.dueDate,
-                        dueHour = resolvedTime.first,
-                        dueMinute = resolvedTime.second,
-                        createdDate = LocalDate.now(),
-                        useTeacherMatching = resolvedTeacher != null
-                    )
-                    clearLessonTaskPrefill()
-                    editingTaskId = null
-                    editingPlanId = null
-                    showPlanEditor = false
-                    showTaskEditor = true
-                    return true
-                }
-
-                if (
-                    InternalFeatureFlags.NATURAL_LANGUAGE_TASK_ADD &&
-                    showNaturalLanguageTaskAddDialog
-                ) {
-                    val naturalLanguageModelFamilies = rememberModelFamilies()
-                    val naturalLanguageModelManager = remember { ModelDownloadManager(context) }
-                    val naturalLanguageModelOptions = remember(
-                        naturalLanguageModelFamilies
-                    ) {
-                        val downloadedFiles = naturalLanguageModelManager.getDownloadedModels()
-                            .filter { it.isFile && it.length() > 0L }
-                        val downloadedByName = downloadedFiles.associateBy { it.name }
-                        val knownModels = naturalLanguageModelFamilies.values.flatten()
-                        val knownOptions = knownModels.mapNotNull { model ->
-                            val primaryName = model.assets.firstOrNull()?.fileName ?: return@mapNotNull null
-                            val modelFile = downloadedByName[primaryName] ?: return@mapNotNull null
-                            NaturalLanguageModelOption(model.name, modelFile)
-                        }
-                        val knownPrimaryNames = knownModels.mapNotNull { it.assets.firstOrNull()?.fileName }.toSet()
-                        val unknownOptions = downloadedFiles
-                            .filter {
-                                it.extension.equals("gguf", ignoreCase = true) &&
-                                    !it.name.startsWith("mmproj", ignoreCase = true) &&
-                                    it.name !in knownPrimaryNames
-                            }
-                            .map { NaturalLanguageModelOption(it.nameWithoutExtension, it) }
-                        (knownOptions + unknownOptions).distinctBy { it.modelFile.name }
-                    }
-                    NaturalLanguageTaskAddDialog(
-                        modelOptions = naturalLanguageModelOptions,
-                        onDismiss = { showNaturalLanguageTaskAddDialog = false },
-                        onCancelInference = naturalLanguageInferenceEngine::cancelInference,
-                        onCreateDraft = ::openNaturalLanguageTaskAdd
-                    )
-                }
-
-                val attachmentSession = rememberSaveable(isAnyEditorVisible, showPlanEditor, editingPlanId, editingTaskId) {
-                    java.util.UUID.randomUUID().toString()
-                }
-                fun closeTaskEditor() {
-                    if (showPlanEditor) {
-                        showPlanEditor = false
-                        editingPlanId = null
-                    } else {
-                        showTaskEditor = false
-                        editingTaskId = null
-                    }
-                    clearLessonTaskPrefill()
-                    naturalLanguageTaskDraft = null
-                }
-                var taskBackBlocked by remember(attachmentSession) { mutableStateOf(false) }
-                TaskEditorTransition(isAnyEditorVisible, taskBackBlocked, onBack = {
-                    // 未保存・添付中の戻る操作は AddTaskScreen が先に処理する。
-                    closeTaskEditor()
-                    if (InternalFeatureFlags.TASK_ATTACHMENTS) {
-                        appScope.launch {
-                            val store = jp.linkserver.nittcsc.data.AttachmentStore(context)
-                            store.discard(attachmentSession)
-                            store.collectGarbage(jp.linkserver.nittcsc.data.AppDatabase.getInstance(context))
-                        }
-                    }
-                }) { isTaskEditorVisible ->
-                    if (isTaskEditorVisible) {
-                        AddTaskScreen(
-                            attachmentSessionId = attachmentSession,
-                            onBackBlockedChange = { if (isAnyEditorVisible) taskBackBlocked = it },
-                            saving = duplicateBusy,
-                            task = if (showPlanEditor) editingPlan?.toTaskEntityLike()
-                                ?: newlyDuplicated?.takeIf { it.first && it.second.id == editingPlanId }?.second ?: prefillPlanTemplate
-                            else editingTask ?: newlyDuplicated?.takeIf { !it.first && it.second.id == editingTaskId }?.second ?: prefillTaskTemplate,
-                            onDuplicate = { duplicateItem(it, showPlanEditor, attachmentSession) },
-                            subjectSuggestions = taskSubjectSuggestions,
-                            subjectTeacherCandidates = taskTeacherCandidates,
-                            defaultDueHour = uiState.settings?.firstPeriodStartHour ?: 8,
-                            defaultDueMinute = uiState.settings?.firstPeriodStartMinute ?: 40,
-                            autoResolveInitialSubject = naturalLanguageTaskDraft == null && prefillDueDateEpochDay == null && prefillExtraLessonId == null,
-                            showLessonDateNavigation = !prefillFromExamSlot,
-                            showWeekdayOnDates = uiState.settings?.showWeekdayOnDates ?: false,
-                            isPlan = showPlanEditor,
-                            onResolveNextLessonDateTime = { subject, teacher, fromDate, fromTime ->
-                                viewModel.calculateNextLessonDateTime(
-                                    subject = subject,
-                                    teacher = teacher,
-                                    useTeacherMatching = true,
-                                    fromDate = fromDate,
-                                    fromTime = fromTime
-                                )
-                            },
-                            onResolvePreviousLessonDateTime = { subject, teacher, fromDate, fromTime ->
-                                viewModel.calculatePreviousLessonDateTime(
-                                    subject = subject,
-                                    teacher = teacher,
-                                    useTeacherMatching = true,
-                                    fromDate = fromDate,
-                                    currentTime = fromTime
-                                )
-                            },
-                            onResolveNextLessonDateTimeSkipCurrent = { subject, teacher, fromDate, fromTime ->
-                                viewModel.calculateNextLessonDateTimeSkipCurrent(
-                                    subject = subject,
-                                    teacher = teacher,
-                                    useTeacherMatching = true,
-                                    fromDate = fromDate,
-                                    currentTime = fromTime
-                                )
-                            },
-                            onSave = save@{ task ->
-                                if (duplicateBusy) return@save
-                                duplicateBusy = true
-                                val isPlan = showPlanEditor
-                                val syncCalendar = !BuildConfig.LEGACY && uiState.settings?.addTasksToCalendar == true
-                                appScope.launch {
-                                    var persisted = false
-                                    try {
-                                        if (isPlan) {
-                                            val saved = savePlanWithIntegrations(task.toPlanEntityLike(editingPlan), syncCalendar) {
-                                                persisted = true
-                                            }
-                                            if (syncCalendar && !hasCalendarPermission(context)) pendingPlanCalendarSync = saved
-                                        } else {
-                                            val saved = saveTaskWithIntegrations(task, syncCalendar) { persisted = true }
-                                            if (syncCalendar && !hasCalendarPermission(context)) pendingTaskCalendarSync = saved
+                    } else null
+                    AddTaskScreen(
+                        attachmentSessionId = attachmentSession,
+                        onBackBlockedChange = { if (editing) taskBackBlocked = it },
+                        saving = duplicateBusy,
+                        task = if (showPlanEditor) editingPlan?.toTaskEntityLike()
+                            ?: newlyDuplicated?.takeIf { it.first && it.second.id == editingPlanId }?.second ?: prefillPlanTemplate
+                        else editingTask ?: newlyDuplicated?.takeIf { !it.first && it.second.id == editingTaskId }?.second ?: prefillTaskTemplate,
+                        onDuplicate = { duplicateItem(it, showPlanEditor, attachmentSession) },
+                        subjectSuggestions = taskSubjectSuggestions,
+                        subjectTeacherCandidates = taskTeacherCandidates,
+                        defaultDueHour = uiState.settings?.firstPeriodStartHour ?: 8,
+                        defaultDueMinute = uiState.settings?.firstPeriodStartMinute ?: 40,
+                        autoResolveInitialSubject = naturalLanguageTaskDraft == null && prefillDueDateEpochDay == null && prefillExtraLessonId == null,
+                        showLessonDateNavigation = !prefillFromExamSlot,
+                        showWeekdayOnDates = uiState.settings?.showWeekdayOnDates ?: false,
+                        isPlan = showPlanEditor,
+                        onResolveNextLessonDateTime = { subject, teacher, fromDate, fromTime ->
+                            viewModel.calculateNextLessonDateTime(
+                                subject = subject,
+                                teacher = teacher,
+                                useTeacherMatching = true,
+                                fromDate = fromDate,
+                                fromTime = fromTime
+                            )
+                        },
+                        onResolvePreviousLessonDateTime = { subject, teacher, fromDate, fromTime ->
+                            viewModel.calculatePreviousLessonDateTime(
+                                subject = subject,
+                                teacher = teacher,
+                                useTeacherMatching = true,
+                                fromDate = fromDate,
+                                currentTime = fromTime
+                            )
+                        },
+                        onResolveNextLessonDateTimeSkipCurrent = { subject, teacher, fromDate, fromTime ->
+                            viewModel.calculateNextLessonDateTimeSkipCurrent(
+                                subject = subject,
+                                teacher = teacher,
+                                useTeacherMatching = true,
+                                fromDate = fromDate,
+                                currentTime = fromTime
+                            )
+                        },
+                        onSave = save@{ task ->
+                            if (duplicateBusy) return@save
+                            duplicateBusy = true
+                            val isPlan = showPlanEditor
+                            val syncCalendar = !BuildConfig.LEGACY && uiState.settings?.addTasksToCalendar == true
+                            appScope.launch {
+                                var persisted = false
+                                try {
+                                    if (isPlan) {
+                                        val saved = savePlanWithIntegrations(task.toPlanEntityLike(editingPlan), syncCalendar) {
+                                            persisted = true
                                         }
-                                        if (syncCalendar && !hasCalendarPermission(context)) {
-                                            calendarPermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
-                                        }
-                                        launch { snackbarHostState.showSnackbar(resources.getString(
-                                            if (isPlan) R.string.msg_plan_saved else R.string.msg_task_saved)) }
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (_: Exception) {
-                                        val msg = if (persisted) R.string.task_integration_error else R.string.task_save_error
-                                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
-                                    } finally {
-                                        duplicateBusy = false
+                                        if (syncCalendar && !hasCalendarPermission(context)) pendingPlanCalendarSync = saved
+                                    } else {
+                                        val saved = saveTaskWithIntegrations(task, syncCalendar) { persisted = true }
+                                        if (syncCalendar && !hasCalendarPermission(context)) pendingTaskCalendarSync = saved
                                     }
-                                    if (persisted) {
-                                        showPlanEditor = false
-                                        showTaskEditor = false
-                                        editingTaskId = null
-                                        editingPlanId = null
-                                        clearLessonTaskPrefill()
-                                        naturalLanguageTaskDraft = null
-                                        if (InternalFeatureFlags.TASK_ATTACHMENTS) {
-                                            val store = jp.linkserver.nittcsc.data.AttachmentStore(context)
-                                            store.discard(attachmentSession)
-                                            store.collectGarbage(jp.linkserver.nittcsc.data.AppDatabase.getInstance(context))
-                                        }
+                                    if (syncCalendar && !hasCalendarPermission(context)) {
+                                        calendarPermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                                    }
+                                    launch { snackbarHostState.showSnackbar(resources.getString(
+                                        if (isPlan) R.string.msg_plan_saved else R.string.msg_task_saved)) }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    val msg = if (persisted) R.string.task_integration_error else R.string.task_save_error
+                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                                } finally {
+                                    duplicateBusy = false
+                                }
+                                if (persisted) {
+                                    showPlanEditor = false
+                                    showTaskEditor = false
+                                    editingTaskId = null
+                                    editingPlanId = null
+                                    clearLessonTaskPrefill()
+                                    naturalLanguageTaskDraft = null
+                                    if (InternalFeatureFlags.TASK_ATTACHMENTS) {
+                                        val store = jp.linkserver.nittcsc.data.AttachmentStore(context)
+                                        store.discard(attachmentSession)
+                                        store.collectGarbage(jp.linkserver.nittcsc.data.AppDatabase.getInstance(context))
                                     }
                                 }
-                            },
-                            onBack = ::closeTaskEditor
+                            }
+                        },
+                        onBack = ::closeTaskEditor
+                    )
+                }
+                "main" -> {
+                    // 編集タブから開く配信時間割の手動取り込み。表示中の学期とは別に、取り込む学期をダイアログで選ぶ。
+                    if (showSktjfImport && !simulatingYear && uiState.usageMode?.mode == jp.linkserver.nittcsc.data.SchedulerUsageMode.NITTC.name) SktjfImportDialog(
+                        mode = uiState.usageMode, profiles = uiState.nittcProfiles,
+                        defaultYear = currentSchoolTerm(uiState.settings, currentDate).academicYear,
+                        defaultTerm = currentSchoolTerm(uiState.settings, currentDate).sktjfCode,
+                        semestersEnabled = uiState.settings?.enableSemesterTimetables ?: true,
+                        discover = viewModel::discoverSktjf, fetch = viewModel::fetchSktjf, listTerms = viewModel::listSktjfTerms,
+                        preview = viewModel::previewSktjf, apply = viewModel::applySktjf,
+                        previewTimed = viewModel::previewTimedSktjf,
+                        previewSelections = viewModel::previewSelectionSktjf,
+                        onApplied = {
+                            appScope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.sktjf_applied)) }
+                            appScope.launch { refreshAfterSktjfApply(context) }
+                        },
+                        onDismiss = { showSktjfImport = false }
+                    )
+                    val useDrawerNavigation = uiState.settings?.useDrawerNavigation ?: false
+                    val useLargeScreenLayout =
+                        InternalFeatureFlags.ADAPTIVE_LARGE_SCREEN_LAYOUT &&
+                            shouldUseLargeScreenLayout(LocalConfiguration.current.screenWidthDp)
+                    val useNavigationRail = shouldUseNavigationRail(
+                        useLargeScreenLayout = useLargeScreenLayout,
+                        useDrawerNavigation = useDrawerNavigation
+                    )
+                    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+                    val drawerScope = rememberCoroutineScope()
+
+                    suspend fun openNaturalLanguageTaskAdd(
+                        input: String,
+                        modelOption: NaturalLanguageModelOption,
+                        onStatusUpdate: (String) -> Unit
+                    ): Boolean {
+                        val naturalLanguageLessonCandidates = lessonAutocompleteOptions.naturalLanguageCandidates
+                        val fallbackResult = NaturalLanguageTaskParser.parse(
+                            input = input,
+                            candidates = naturalLanguageLessonCandidates,
+                            today = LocalDate.now(),
+                            now = LocalTime.now()
+                        ) ?: return false
+                        val serviceIntent = android.content.Intent(context, VlmInferenceService::class.java)
+                        ContextCompat.startForegroundService(context, serviceIntent)
+                        val aiResult = try {
+                            naturalLanguageInferenceEngine.analyzeNaturalLanguageTask(
+                                modelFile = modelOption.modelFile,
+                                input = input,
+                                candidates = naturalLanguageLessonCandidates,
+                                now = LocalDateTime.now(),
+                                onStatusUpdate = onStatusUpdate
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            snackbarHostState.showSnackbar(
+                                resources.getString(R.string.msg_natural_language_ai_fallback)
+                            )
+                            null
+                        } finally {
+                            context.stopService(serviceIntent)
+                        }
+
+                        val matchedAiCandidate = aiResult?.subject
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { aiSubject ->
+                                naturalLanguageLessonCandidates.firstOrNull { candidate ->
+                                    sameSubject(candidate.subject, aiSubject) &&
+                                        (
+                                            aiResult.teacher.isNullOrBlank() ||
+                                                candidate.teacher.equals(aiResult.teacher, ignoreCase = true)
+                                            )
+                                } ?: naturalLanguageLessonCandidates.firstOrNull { candidate ->
+                                    sameSubject(candidate.subject, aiSubject)
+                                }
+                            }
+                        val resolvedSubject = matchedAiCandidate?.subject ?: fallbackResult.subject
+                        val suggestedTeacher = when {
+                            matchedAiCandidate == null -> fallbackResult.teacher
+                            aiResult.teacher.isNullOrBlank() -> matchedAiCandidate.teacher ?: fallbackResult.teacher
+                            matchedAiCandidate.teacher.equals(aiResult.teacher, ignoreCase = true) ->
+                                matchedAiCandidate.teacher
+                            else -> fallbackResult.teacher
+                        }
+                        val resolvedTeacher = currentLessonAutocompleteOptions
+                            .resolveTeacherForAutoFill(resolvedSubject, suggestedTeacher)
+                        val resolvedTime = if (aiResult?.dueHour != null && aiResult.dueMinute != null) {
+                            aiResult.dueHour to aiResult.dueMinute
+                        } else {
+                            fallbackResult.dueHour to fallbackResult.dueMinute
+                        }
+                        naturalLanguageTaskDraft = TaskEntity(
+                            subject = resolvedSubject,
+                            teacher = resolvedTeacher,
+                            title = aiResult?.title?.takeIf { it.isNotBlank() } ?: fallbackResult.title,
+                            description = aiResult?.description ?: fallbackResult.description,
+                            dueDate = aiResult?.dueDate ?: fallbackResult.dueDate,
+                            dueHour = resolvedTime.first,
+                            dueMinute = resolvedTime.second,
+                            createdDate = LocalDate.now(),
+                            useTeacherMatching = resolvedTeacher != null
                         )
-                    } else {
+                        clearLessonTaskPrefill()
+                        editingTaskId = null
+                        editingPlanId = null
+                        showPlanEditor = false
+                        showTaskEditor = true
+                        return true
+                    }
+
+                    if (
+                        InternalFeatureFlags.NATURAL_LANGUAGE_TASK_ADD &&
+                        showNaturalLanguageTaskAddDialog
+                    ) {
+                        val naturalLanguageModelFamilies = rememberModelFamilies()
+                        val naturalLanguageModelManager = remember { ModelDownloadManager(context) }
+                        val naturalLanguageModelOptions = remember(
+                            naturalLanguageModelFamilies
+                        ) {
+                            val downloadedFiles = naturalLanguageModelManager.getDownloadedModels()
+                                .filter { it.isFile && it.length() > 0L }
+                            val downloadedByName = downloadedFiles.associateBy { it.name }
+                            val knownModels = naturalLanguageModelFamilies.values.flatten()
+                            val knownOptions = knownModels.mapNotNull { model ->
+                                val primaryName = model.assets.firstOrNull()?.fileName ?: return@mapNotNull null
+                                val modelFile = downloadedByName[primaryName] ?: return@mapNotNull null
+                                NaturalLanguageModelOption(model.name, modelFile)
+                            }
+                            val knownPrimaryNames = knownModels.mapNotNull { it.assets.firstOrNull()?.fileName }.toSet()
+                            val unknownOptions = downloadedFiles
+                                .filter {
+                                    it.extension.equals("gguf", ignoreCase = true) &&
+                                        !it.name.startsWith("mmproj", ignoreCase = true) &&
+                                        it.name !in knownPrimaryNames
+                                }
+                                .map { NaturalLanguageModelOption(it.nameWithoutExtension, it) }
+                            (knownOptions + unknownOptions).distinctBy { it.modelFile.name }
+                        }
+                        NaturalLanguageTaskAddDialog(
+                            modelOptions = naturalLanguageModelOptions,
+                            onDismiss = { showNaturalLanguageTaskAddDialog = false },
+                            onCancelInference = naturalLanguageInferenceEngine::cancelInference,
+                            onCreateDraft = ::openNaturalLanguageTaskAdd
+                        )
+                    }
                         val tabContent: @Composable (PaddingValues) -> Unit = { padding ->
                             Crossfade(
                                 targetState = selectedTab,
@@ -2819,7 +2823,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
 
                             Scaffold(
                                 snackbarHost = {
-                                    if (currentScreenResource == "main") {
+                                    if (mainOrEditor) {
                                         SnackbarHost(hostState = snackbarHostState)
                                     }
                                 },
@@ -3048,13 +3052,12 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
                         } else {
                             appScaffold()
                         }
-                    }
                 }
             }
         }
 
         // メイン画面以外にも同じ通知を表示する。遷移中もHostを二重に配置しない。
-        if (currentScreenResource != "main") {
+        if (!mainOrEditor) {
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -3063,7 +3066,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
         }
 
         AnimatedVisibility(
-            visible = currentScreenResource == "main" && activeTutorialHint != null,
+            visible = mainOrEditor && activeTutorialHint != null,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
@@ -3126,7 +3129,6 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, startOnTimetabl
             modifier=Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal=16.dp,vertical=12.dp),
             strings=goldyNotificationStrings())
     }
-}
 }
 
 @Composable

@@ -610,6 +610,7 @@ internal fun InitialSetupScreen(
                         targetState = step,
                         backTarget = previousStep,
                         onBack = ::back,
+                        isRoot = step == SetupStep.SCHOOL,
                         direction = { initial, target ->
                             if (position(target) >= position(initial)) PyriteNavigationDirection.Forward
                             else PyriteNavigationDirection.Backward
@@ -635,6 +636,7 @@ internal fun InitialSetupScreen(
                         targetState = step,
                         backTarget = previousStep,
                         onBack = ::back,
+                        isRoot = step == SetupStep.SCHOOL,
                         direction = { initial, target ->
                             if (position(target) >= position(initial)) PyriteNavigationDirection.Forward
                             else PyriteNavigationDirection.Backward
@@ -673,17 +675,25 @@ internal fun InitialSetupScreen(
             )
         }
     }
+    // 外側のホストで通知詳細の戻り先になるのは「便利な機能」のページだけ。
+    val canOpenNotifications = step == SetupStep.CONVENIENCE
     if (expressive) {
         val destination = if (showNotificationDetails) SettingsDestination.LESSON_NOTIFICATIONS else SettingsDestination.OVERVIEW
-        SettingsNavigationHost(destination, onNavigate = { showNotificationDetails = it == SettingsDestination.LESSON_NOTIFICATIONS }) {
-            screen, navigate ->
+        SettingsNavigationHost(
+            destination,
+            onNavigate = { showNotificationDetails = it == SettingsDestination.LESSON_NOTIFICATIONS },
+            recordOverview = canOpenNotifications
+        ) { screen, navigate ->
             if (screen == SettingsDestination.LESSON_NOTIFICATIONS) {
                 notificationDetails { navigate(SettingsDestination.OVERVIEW) }
             } else setupBody()
         }
     } else {
         val close = { showNotificationDetails = false }
-        LessonNotificationNavigation(showNotificationDetails, close, { notificationDetails(close) }, setupBody)
+        LessonNotificationNavigation(
+            showNotificationDetails, close, { notificationDetails(close) }, setupBody,
+            recordOverview = canOpenNotifications
+        )
     }
     (phase as? AutoFillPhase.Importing)?.let { importing ->
         val fetched = importing.result

@@ -178,6 +178,8 @@ fun QrShareScreen(state: SchedulerUiState, viewModel: SchedulerViewModel, onBack
         targetState = page,
         backTarget = QrPage.HOME.takeUnless { handleLocally || page == it },
         onBack = ::back,
+        isRoot = page == QrPage.HOME,
+        recordingEnabled = page == QrPage.HOME,
         direction = { _, target ->
             if (target == QrPage.HOME) PyriteNavigationDirection.Backward else PyriteNavigationDirection.Forward
         },
