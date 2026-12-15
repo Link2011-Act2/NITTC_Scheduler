@@ -26,6 +26,7 @@ import jp.linkserver.nittcsc.logic.resolveTimetableSlot
 import jp.linkserver.nittcsc.logic.firstSemesterRange
 import jp.linkserver.nittcsc.logic.formatExamPeriodLabel
 import jp.linkserver.nittcsc.logic.defaultDayType
+import jp.linkserver.nittcsc.logic.duplicateLongBreaks
 import jp.linkserver.nittcsc.logic.shouldAdvanceAcademicYear
 import jp.linkserver.nittcsc.logic.timetableTermForDate
 import jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra
@@ -38,6 +39,7 @@ import jp.linkserver.nittcsc.sktjf.SktjfCycle
 import jp.linkserver.nittcsc.sktjf.editSktjfExtraLesson as editSktjfExtraLessonContent
 import jp.linkserver.nittcsc.sktjf.installedSktjfSources
 import jp.linkserver.nittcsc.sktjf.blockedSktjfApply
+import jp.linkserver.nittcsc.sktjf.reconfirmedSchoolVacations
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -1097,11 +1099,18 @@ class SchedulerRepository(
             if (dao.getUsageMode()?.mode != SchedulerUsageMode.NITTC.name) return@withTransaction false
             val existing = dao.getSchoolVacations()
             val updates = jp.linkserver.nittcsc.sktjf.updatedSchoolVacations(revision, periods, existing)
-            if (updates.isEmpty()) return@withTransaction false
             val obsolete = jp.linkserver.nittcsc.sktjf.supersededSpringIds(updates, existing)
             if (obsolete.isNotEmpty()) dao.deleteSchoolVacations(obsolete)
-            dao.upsertSchoolVacations(updates)
-            true
+            if (updates.isNotEmpty()) dao.upsertSchoolVacations(updates)
+
+            val official = updates + reconfirmedSchoolVacations(revision, periods, existing)
+            if (official.isEmpty()) return@withTransaction false
+            val duplicates = duplicateLongBreaks(dao.getLongBreaksOnce(), official)
+            if (duplicates.isNotEmpty()) {
+                duplicates.forEach { dao.deleteLongBreak(it) }
+                touchSyncDatasetMeta(DATASET_LONG_BREAKS)
+            }
+            updates.isNotEmpty() || duplicates.isNotEmpty()
         }
 
     internal suspend fun editSchoolVacation(expected: SchoolVacationEntity, local: SchoolVacationPeriod?): Boolean =

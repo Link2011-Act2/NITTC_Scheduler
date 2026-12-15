@@ -7,10 +7,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.*
+import jp.linkserver.nittcsc.sktjf.SktjfVacation
+import jp.linkserver.nittcsc.sktjf.SktjfVacationSource
 import jp.linkserver.nittcsc.ui.theme.AppTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -21,6 +26,34 @@ class BreakCardsTest {
 
     @Test fun material() = exercise(UiDesignMode.MATERIAL_3)
     @Test fun expressive() = exercise(UiDesignMode.MATERIAL_3_EXPRESSIVE)
+
+    @Test fun onlyOfficialDatesAreShownAfterCleanup() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        val (manual, official) = try {
+            runBlocking {
+                db.schedulerDao().upsertUsageMode(UsageModeEntity(mode = "NITTC"))
+                val repo = SchedulerRepository(db, UiDesignPreferences(context))
+                val start = LocalDate.parse("2026-12-21")
+                val end = LocalDate.parse("2026-12-25")
+                repo.upsertLongBreak(null, "冬休み", start, end)
+                repo.upsertLongBreak(null, "冬期休業", start.minusDays(2), end.plusDays(2))
+                val source = SktjfVacationSource("calendar.pdf", null, "a".repeat(64), 1)
+                val winter = SktjfVacation("2026-winter", "winter", "冬季休業", start, end, end, null, listOf(source))
+                repo.applySchoolVacations("2026.F.1", listOf(winter))
+                repo.longBreaksFlow.first() to repo.schoolVacationsFlow.first()
+            }
+        } finally {
+            db.close()
+        }
+        compose.setContent {
+            AppTheme(UiDesignMode.MATERIAL_3, dynamicColor = false) {
+                Column { BreakCards(manual, official, false, { _, _, _, _ -> }, {}, { _, _ -> }) }
+            }
+        }
+        compose.onNodeWithText("冬休み: 2026/12/21 - 2026/12/25").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription(context.getString(R.string.btn_delete)).assertCountEquals(1)
+    }
 
     private fun exercise(mode: UiDesignMode) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

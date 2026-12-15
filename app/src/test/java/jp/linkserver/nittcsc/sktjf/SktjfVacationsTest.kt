@@ -104,6 +104,11 @@ class SktjfVacationsTest {
         assertEquals(old.start, merged.base.start)
         assertEquals(last, merged.base.end)
         assertEquals(2, org.json.JSONArray(merged.sources).length())
+        for (periods in listOf(listOf(spring), listOf(old, spring))) {
+            assertEquals(listOf(merged), reconfirmedSchoolVacations("2027.S.0", periods, listOf(merged)))
+            assertTrue(reconfirmedSchoolVacations("2027.S.0.Beta", periods, listOf(merged)).isEmpty())
+        }
+        assertTrue(reconfirmedSchoolVacations("2027.S.0", listOf(old), listOf(merged)).isEmpty())
         val deleted = listOf(merged.copy(local = null))
         for (tag in listOf("2027.S.0", "2027.S.0.Beta")) {
             assertTrue(updatedSchoolVacations(tag, listOf(spring), deleted).isEmpty())

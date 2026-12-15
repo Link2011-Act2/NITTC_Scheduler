@@ -6,6 +6,25 @@ import jp.linkserver.nittcsc.data.SchoolVacationPeriod
 import org.json.JSONArray
 import org.json.JSONObject
 
+private fun SktjfVacation.toPeriod() = SchoolVacationPeriod(name, start, end, confirmedThrough, estimatedEndMonth)
+
+/** 再取得した版のうち、今回の配信で期間を確認できた保存済みの休業だけを照合する。 */
+internal fun reconfirmedSchoolVacations(
+    revision: String, periods: List<SktjfVacation>, existing: List<SchoolVacationEntity>
+): List<SchoolVacationEntity> {
+    val byId = periods.associateBy { it.id }
+    return existing.filter { event ->
+        if (event.revision != revision) return@filter false
+        val period = byId[event.id]
+        if (period?.toPeriod() == event.base) return@filter true
+        // 旧配信で翌年度の spring が前年度の year_end に統合済みの場合。
+        if (!event.id.endsWith("-year_end")) return@filter false
+        val spring = byId["${event.id.take(4).toInt() + 1}-spring"] ?: return@filter false
+        val start = period?.start ?: event.base.start
+        start < spring.start && spring.toPeriod().copy(name = "春休み", start = start) == event.base
+    }
+}
+
 /** 同じ版の再取得では端末の編集と削除（local == null）も保持する。 */
 internal fun updatedSchoolVacations(
     revision: String, periods: List<SktjfVacation>, existing: List<SchoolVacationEntity>
@@ -18,7 +37,7 @@ internal fun updatedSchoolVacations(
         require(year == release.year || (period.type == "year_end" && year == release.year - 1))
         val previous = byId[period.id]
         if (previous != null && compareVacationRevisions(revision, previous.revision) <= 0) return@mapNotNull null
-        val dates = SchoolVacationPeriod(period.name, period.start, period.end, period.confirmedThrough, period.estimatedEndMonth)
+        val dates = period.toPeriod()
         require(dates.isValid())
         val sources = JSONArray(period.sources.map { source ->
             JSONObject().put("name", source.name).put("url", source.url ?: JSONObject.NULL)

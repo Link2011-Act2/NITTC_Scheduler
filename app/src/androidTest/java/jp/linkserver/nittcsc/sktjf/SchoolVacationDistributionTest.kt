@@ -72,7 +72,13 @@ class SchoolVacationDistributionTest {
             dao.upsertDayTypes(listOf(DayTypeEntity(march, DayType.A), DayTypeEntity(april, DayType.A)))
             assertEquals(SktjfDiscoveryResult.Found("2026.F.1.Beta"), client.discover(2026, "F"))
             assertEquals(SktjfDiscoveryResult.Found(firstTag), client.discoverVacations(2026))
-            suspend fun refresh(year: Int = 2026) = checkSchoolData(repo, client, year, "F", true, null, { null }, { false }, true, {})
+            var calendarChanges = 0
+            suspend fun refresh(year: Int = 2026) = checkSchoolData(repo, client, year, "F", true, null, { null }, { false }, true) {
+                calendarChanges++
+            }
+            val start = LocalDate.parse("2027-02-20")
+            val end = LocalDate.parse("2027-04-05")
+            repo.upsertLongBreak(null, "春休み", start, march)
             pageReads = 0
             assertEquals(SktjfAutomaticCheckResult.NoUpdate, refresh())
             assertEquals(1, pageReads)
@@ -82,10 +88,13 @@ class SchoolVacationDistributionTest {
             assertNull(original.base.end)
             assertEquals(4, original.base.estimatedEndMonth)
             assertEquals(SktjfDiscoveryResult.NotPublished, client.discoverVacations(2027))
+            assertTrue(repo.deleteLongBreak(dao.getLongBreaksOnce().single()))
+            repo.upsertLongBreak(null, "春休み", start, end)
 
             assertTrue(repo.editSchoolVacation(original, original.base.copy(name = "手動編集")))
             refresh()
             assertEquals("手動編集", dao.getSchoolVacations().single().local?.name)
+            assertEquals(end, dao.getLongBreaksOnce().single().endDate)
             assertTrue(repo.editSchoolVacation(dao.getSchoolVacations().single(), null))
             refresh()
             assertNull(dao.getSchoolVacations().single().local)
@@ -97,16 +106,35 @@ class SchoolVacationDistributionTest {
             corrupt = true
             assertEquals(SktjfAutomaticCheckResult.Failed, refresh())
             assertEquals(saved, dao.getSchoolVacations())
+            assertEquals(end, dao.getLongBreaksOnce().single().endDate)
             corrupt = false
             refresh()
+            assertTrue(dao.getLongBreaksOnce().isEmpty())
             refresh(2027)
             val final = dao.getSchoolVacations().single()
             assertEquals(id, final.id)
             assertEquals(final.base, final.local)
             assertEquals(DayType.HOLIDAY, dao.getEffectiveDayType(april)?.dayType)
             assertEquals(DayType.A, dao.getDayType(april)?.dayType)
-            assertEquals(LocalDate.parse("2027-04-05"), final.local?.end)
+            assertEquals(end, final.local?.end)
             assertEquals("2027.S.0.Beta", final.revision)
+
+            repo.upsertLongBreak(null, "春期休業", start.plusDays(2), end)
+            calendarChanges = 0
+            offline = true
+            assertEquals(SktjfAutomaticCheckResult.Failed, refresh(2027))
+            offline = false
+            corrupt = true
+            assertEquals(SktjfAutomaticCheckResult.Failed, refresh(2027))
+            assertEquals(1, dao.getLongBreaksOnce().size)
+            assertEquals(0, calendarChanges)
+            corrupt = false
+            refresh(2027)
+            assertTrue(dao.getLongBreaksOnce().isEmpty())
+            assertEquals(1, calendarChanges)
+            refresh(2027)
+            assertEquals(1, calendarChanges)
+            assertEquals(final, dao.getSchoolVacations().single())
         } finally {
             db.close()
         }

@@ -35,6 +35,103 @@ class SchoolCalendarTest {
 
     @After fun tearDown() = db.close()
 
+    private val spring = SktjfVacation("2026-spring", "spring", "春休み", start, end, end, null,
+        listOf(SktjfVacationSource("calendar.pdf", null, "a".repeat(64), 1)))
+
+    @Test fun officialDatesReplaceAllDuplicatesAndTouchOnlyLongBreaks() = runBlocking {
+        dao.upsertUsageMode(UsageModeEntity(mode = "NITTC"))
+        val saturday = start.minusDays(2)
+        val days = listOf(DayTypeEntity(saturday, DayType.B), DayTypeEntity(start, DayType.A))
+        dao.upsertDayTypes(days)
+        repo.upsertLongBreak(null, "春季休業", saturday, end)
+        repo.upsertLongBreak(null, "春期休業", start, end.plusDays(2))
+        repo.upsertLongBreak(null, "旅行", start, end)
+        val before = dao.getAllSyncDatasetMeta().single()
+        assertEquals(DayType.HOLIDAY, dao.getEffectiveDayType(saturday)?.dayType)
+        assertTrue(repo.applySchoolVacations("2026.S.1", listOf(spring)))
+        val official = repo.schoolVacationsFlow.first().single()
+        assertEquals(spring.id, official.id)
+        assertEquals(start, official.local?.start)
+        assertEquals(end, official.local?.end)
+        assertEquals("旅行", repo.longBreaksFlow.first().single().name)
+        assertEquals(days, dao.getDayTypesOnce())
+        assertEquals(DayType.B, dao.getEffectiveDayType(saturday)?.dayType)
+        assertEquals(DayType.HOLIDAY, dao.getEffectiveDayType(start)?.dayType)
+        assertNull(dao.getEffectiveDayType(end.plusDays(1)))
+        val after = dao.getAllSyncDatasetMeta().single()
+        assertEquals(SchedulerRepository.DATASET_LONG_BREAKS, after.datasetKey)
+        assertTrue(after.lastUpdatedAt > before.lastUpdatedAt)
+        assertFalse(repo.applySchoolVacations("2026.S.1", listOf(spring)))
+        assertEquals(after, dao.getAllSyncDatasetMeta().single())
+    }
+
+    @Test fun sameRevisionCleansUpAfterBackupSyncAndQrWithoutRewritingOfficialRows() = runBlocking {
+        dao.upsertUsageMode(UsageModeEntity(mode = "NITTC"))
+        val periods = listOf(spring)
+        assertTrue(repo.applySchoolVacations("2026.S.1", periods))
+        val saved = dao.getSchoolVacations().single()
+        repo.upsertLongBreak(null, "学年末休業", start, end)
+        val backup = repo.exportAllData()
+        val key = SchedulerRepository.DATASET_LONG_BREAKS
+        val sync = JSONObject().putCurrentSyncProtocolVersion().put(SECOND_TERM_START_SYNC_KEY, "10-1")
+            .put(key, repo.exportSyncPayload().getJSONArray(key))
+        val qr = repo.exportQrShare(QrShareSelection(2026, setOf(QrShareSection.DAY_TYPES)))
+        suspend fun checkCleanup() {
+            assertEquals(1, dao.getLongBreaksOnce().size)
+            val before = dao.getAllSyncDatasetMeta().associateBy { it.datasetKey }
+            assertTrue(repo.applySchoolVacations("2026.S.1", periods))
+            assertTrue(dao.getLongBreaksOnce().isEmpty())
+            assertEquals(saved, dao.getSchoolVacations().single())
+            val after = dao.getAllSyncDatasetMeta().associateBy { it.datasetKey }
+            assertTrue(after.getValue(key).lastUpdatedAt > before.getValue(key).lastUpdatedAt)
+            assertEquals(before - key, after - key)
+            assertFalse(repo.applySchoolVacations("2026.S.1", periods))
+        }
+        dao.deleteAllLongBreaks()
+        repo.importAllData(backup, requireSettings = true)
+        checkCleanup()
+        repo.applySyncPayload(sync)
+        checkCleanup()
+        repo.importQrShare(qr)
+        checkCleanup()
+    }
+
+    @Test fun skipsOtherModesStaleRevisionsEditsAndDeletions() = runBlocking {
+        val periods = listOf(spring)
+        dao.upsertUsageMode(UsageModeEntity(mode = "NITTC"))
+        assertTrue(repo.applySchoolVacations("2026.S.2", periods))
+        val original = dao.getSchoolVacations().single()
+        repo.upsertLongBreak(null, "春休み", start, end)
+        val manual = dao.getLongBreaksOnce()
+        val meta = dao.getAllSyncDatasetMeta()
+        dao.upsertUsageMode(UsageModeEntity(mode = "GENERIC"))
+        assertFalse(repo.applySchoolVacations("2026.S.2", periods))
+        dao.upsertUsageMode(UsageModeEntity(mode = "NITTC"))
+        assertFalse(repo.applySchoolVacations("2026.S.1", periods))
+        assertFalse(repo.applySchoolVacations("2026.S.2", listOf(spring.copy(start = start.plusDays(1)))))
+        assertTrue(repo.editSchoolVacation(original, original.base.copy(start = start.minusDays(2))))
+        val edited = dao.getSchoolVacations().single()
+        assertFalse(repo.applySchoolVacations("2026.S.2", periods))
+        assertTrue(repo.editSchoolVacation(edited, null))
+        assertFalse(repo.applySchoolVacations("2026.S.2", periods))
+        assertNull(dao.getSchoolVacations().single().local)
+        assertEquals(manual, dao.getLongBreaksOnce())
+        assertEquals(meta, dao.getAllSyncDatasetMeta())
+    }
+
+    @Test fun failedCleanupRollsBackTheOfficialUpdateAndManualDeletion() = runBlocking {
+        dao.upsertUsageMode(UsageModeEntity(mode = "NITTC"))
+        repo.upsertLongBreak(null, "春休み", start, end)
+        val before = dao.getAllSyncDatasetMeta()
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER fail_meta BEFORE INSERT ON sync_dataset_meta BEGIN SELECT RAISE(ABORT, 'fail'); END"
+        )
+        assertTrue(runCatching { repo.applySchoolVacations("2026.S.1", listOf(spring)) }.isFailure)
+        assertTrue(dao.getSchoolVacations().isEmpty())
+        assertEquals("春休み", dao.getLongBreaksOnce().single().name)
+        assertEquals(before, dao.getAllSyncDatasetMeta())
+    }
+
     @Test fun staleEditsCannotResurrectOrDeleteReplacedBreaks() = runBlocking {
         repo.upsertLongBreak(null, "旧", start, end)
         val first = dao.getLongBreaksOnce().single()
