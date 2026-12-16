@@ -328,7 +328,8 @@ internal fun UnifiedTaskPlanScreen(
     onDeletePlan: (PlanEntity) -> Unit,
     onMarkPlanComplete: (PlanEntity) -> Unit,
     onMarkPlanIncomplete: (PlanEntity) -> Unit,
-    showCreateAction: Boolean = true
+    showCreateAction: Boolean = true,
+    onOpenAttachments: (TaskEntity, Boolean) -> Unit = { _, _ -> }
 ) {
     val tabs = listOf(
         stringResource(R.string.tab_tasks) to 0,
@@ -345,6 +346,7 @@ internal fun UnifiedTaskPlanScreen(
 
         when (selectedTabIndex) {
             0 -> TaskScreen(
+                onOpenAttachments = onOpenAttachments,
                 modifier = Modifier.fillMaxSize(),
                 tasks = uiState.incompleteTasks,
                 completedTasks = uiState.tasks.filter { it.isCompleted },
@@ -363,6 +365,7 @@ internal fun UnifiedTaskPlanScreen(
                 showCreateAction = showCreateAction
             )
             1 -> TaskScreen(
+                onOpenAttachments = onOpenAttachments,
                 modifier = Modifier.fillMaxSize(),
                 tasks = uiState.incompletePlans.map { it.toTaskEntityLike() },
                 completedTasks = uiState.plans.filter { it.isCompleted }.map { it.toTaskEntityLike() },

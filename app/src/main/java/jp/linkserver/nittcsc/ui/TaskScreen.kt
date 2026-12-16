@@ -4,8 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.foundation.layout.sizeIn
 import jp.linkserver.nittcsc.logic.validSubmissionUrl
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,11 +40,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.ui.layout.AlignmentLine
-import androidx.compose.ui.layout.LastBaseline
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.unit.constrainWidth
-import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -157,7 +150,8 @@ fun TaskScreen(
     showNaturalLanguageTaskAdd: Boolean = false,
     onOpenNaturalLanguageTaskAdd: () -> Unit = {},
     showCreateAction: Boolean = true,
-    isPlan: Boolean = false
+    isPlan: Boolean = false,
+    onOpenAttachments: (TaskEntity, Boolean) -> Unit = { _, _ -> }
 ) {
     var deletingTask by remember { mutableStateOf<TaskEntity?>(null) }
     var expandCompleted by remember { mutableStateOf(false) }
@@ -248,6 +242,7 @@ fun TaskScreen(
                                 tasks = tasks,
                                 showWeekdayOnDates = showWeekdayOnDates,
                                 onOpen = { onOpenTaskEditor(it) },
+                                onFiles = { onOpenAttachments(it, isPlan) },
                                 onComplete = onMarkComplete
                             )
                         }
@@ -270,6 +265,7 @@ fun TaskScreen(
                         task = task,
                         showWeekdayOnDates = showWeekdayOnDates,
                         onEdit = { onOpenTaskEditor(it) },
+                        onFiles = { onOpenAttachments(it, isPlan) },
                         onDelete = { deletingTask = it },
                         onDuplicate = onDuplicateTask,
                         onMarkComplete = { onMarkComplete(it) },
@@ -287,6 +283,7 @@ fun TaskScreen(
                         task = task,
                         showWeekdayOnDates = showWeekdayOnDates,
                         onEdit = { onOpenTaskEditor(it) },
+                        onFiles = { onOpenAttachments(it, isPlan) },
                         onDelete = { deletingTask = it },
                         onDuplicate = onDuplicateTask,
                         onMarkComplete = { onMarkComplete(it) },
@@ -304,6 +301,7 @@ fun TaskScreen(
                         task = task,
                         showWeekdayOnDates = showWeekdayOnDates,
                         onEdit = { onOpenTaskEditor(it) },
+                        onFiles = { onOpenAttachments(it, isPlan) },
                         onDelete = { deletingTask = it },
                         onDuplicate = onDuplicateTask,
                         onMarkComplete = { onMarkComplete(it) },
@@ -329,6 +327,7 @@ fun TaskScreen(
                             task = task,
                             showWeekdayOnDates = showWeekdayOnDates,
                             onEdit = { onOpenTaskEditor(it) },
+                            onFiles = { onOpenAttachments(it, isPlan) },
                             onDelete = { deletingTask = it },
                             onDuplicate = onDuplicateTask,
                             onMarkIncomplete = { onMarkIncomplete(it) },
@@ -420,6 +419,7 @@ private fun CurrentTaskDeadlineHero(
     tasks: List<TaskEntity>,
     showWeekdayOnDates: Boolean,
     onOpen: (TaskEntity) -> Unit,
+    onFiles: (TaskEntity) -> Unit,
     onComplete: (TaskEntity) -> Unit
 ) {
     val currentDateTime = rememberCurrentDateTime(enabled = true)
@@ -437,7 +437,7 @@ private fun CurrentTaskDeadlineHero(
     val task = expressiveDeadlineTask ?: return
     val now = currentDateTime ?: return
     ExpressiveTaskDeadlineHero(task, now, showWeekdayOnDates,
-        onOpen = { onOpen(task) }, onComplete = { onComplete(task) })
+        onOpen = { onOpen(task) }, onFiles = { onFiles(task) }, onComplete = { onComplete(task) })
 }
 
 @Composable
@@ -446,8 +446,11 @@ private fun ExpressiveTaskDeadlineHero(
     now: LocalDateTime,
     showWeekdayOnDates: Boolean,
     onOpen: () -> Unit,
+    onFiles: () -> Unit,
     onComplete: () -> Unit
 ) {
+    val hasFiles = task.hasFileAction
+    val bothActions = hasFiles && remember(task.submissionUrl) { validSubmissionUrl(task.submissionUrl) != null }
     val isOverdue = task.dueDateTime().isBefore(now)
     val containerColor = MaterialTheme.colorScheme.tertiaryContainer
     val contentColor = MaterialTheme.colorScheme.onTertiaryContainer
@@ -492,23 +495,25 @@ private fun ExpressiveTaskDeadlineHero(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (bothActions) 4.dp else 12.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = statusContainerColor,
-                    contentColor = statusContentColor
-                ) {
-                    Text(
-                        text = stringResource(
-                            if (isOverdue) R.string.m3e_task_overdue_deadline else R.string.m3e_task_next_deadline
-                        ),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        style = MaterialTheme.typography.labelLarge
-                    )
+                Box(Modifier.weight(1f)) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = statusContainerColor,
+                        contentColor = statusContentColor
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (isOverdue) R.string.m3e_task_overdue_deadline else R.string.m3e_task_next_deadline
+                            ),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                 }
-                Spacer(modifier = Modifier.weight(1f))
-                SubmissionAction(task.submissionUrl)
+                if (hasFiles) AttachmentAction(contentColor, onFiles)
+                SubmissionAction(task.submissionUrl, contentColor)
                 FilledIconButton(
                     onClick = {
                         if (!completionPending) {
@@ -606,43 +611,34 @@ internal fun TaskCreateFab(expressive: Boolean, label: String, onCreate: () -> U
 }
 
 private val TaskActionRailWidth = 56.dp
+private val TaskEntity.hasFileAction get() = jp.linkserver.nittcsc.InternalFeatureFlags.TASK_ATTACHMENTS && attachments.isNotEmpty()
 
 @Composable
-private fun SubmissionAction(rawUrl: String?, atCardBottom: Boolean = false) {
+private fun SubmissionAction(rawUrl: String?, tint: Color) {
     val url = remember(rawUrl) { validSubmissionUrl(rawUrl) } ?: return
     val context = LocalContext.current
-    Column(
-        modifier = Modifier
-            .clickable(role = Role.Button) {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url).normalizeScheme())
-                    .addCategory(Intent.CATEGORY_BROWSABLE)
-                try {
-                    context.startActivity(intent)
-                } catch (_: android.content.ActivityNotFoundException) {
-                    Toast.makeText(context, R.string.submission_url_open_error, Toast.LENGTH_SHORT).show()
-                } catch (_: SecurityException) {
-                    Toast.makeText(context, R.string.submission_url_open_error, Toast.LENGTH_SHORT).show()
-                }
-            }
-            .then(if (atCardBottom) Modifier.layout { measurable, constraints ->
-                val content = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
-                // The visible icon and label are centred in the 56dp rail. Mirror their side inset below.
-                val sideInset = (TaskActionRailWidth.roundToPx() - content.width) / 2
-                val baseline = content[LastBaseline]
-                val descent = if (baseline == AlignmentLine.Unspecified) 0 else content.height - baseline
-                // The label's line box includes space below the glyphs.
-                val inset = (sideInset - descent / 2).coerceAtLeast(0)
-                val width = constraints.constrainWidth(maxOf(48.dp.roundToPx(), content.width))
-                val height = constraints.constrainHeight(maxOf(48.dp.roundToPx(), content.height + inset))
-                layout(width, height) {
-                    content.placeRelative((width - content.width) / 2, (height - inset - content.height).coerceAtLeast(0))
-                }
-            } else Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-        Text(stringResource(R.string.submission_action), style = MaterialTheme.typography.labelSmall)
+    CardLinkAction(R.drawable.ic_symbol_outbox, R.string.submission_action, tint) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url).normalizeScheme())
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        try {
+            context.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(context, R.string.submission_url_open_error, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(context, R.string.submission_url_open_error, Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+@Composable
+private fun AttachmentAction(tint: Color, onClick: () -> Unit) {
+    CardLinkAction(R.drawable.ic_symbol_draft, R.string.attachment_action, tint, onClick)
+}
+
+@Composable
+private fun CardLinkAction(icon: Int, label: Int, tint: Color, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+        Icon(painterResource(icon), stringResource(label), modifier = Modifier.size(22.dp), tint = tint)
     }
 }
 
@@ -668,7 +664,8 @@ internal fun TaskCard(
     onMarkIncomplete: ((TaskEntity) -> Unit)? = null,
     showMarkComplete: Boolean = false,
     showMarkIncomplete: Boolean = false,
-    isCompleted: Boolean = false
+    isCompleted: Boolean = false,
+    onFiles: (TaskEntity) -> Unit = {}
 ) {
     val today = LocalDate.now()
     val currentTime = LocalTime.now()
@@ -816,12 +813,18 @@ internal fun TaskCard(
             colors = CardDefaults.cardColors(containerColor = backgroundColor)
         ) {
             val hasSubmission = remember(task.submissionUrl) { validSubmissionUrl(task.submissionUrl) != null }
+            val hasFiles = task.hasFileAction
+            val hasLinks = hasFiles || hasSubmission
+            val deadlineColor = MaterialTheme.colorScheme.onSurfaceVariant
             Row(
-                modifier = Modifier.fillMaxWidth().then(if (hasSubmission) Modifier.height(IntrinsicSize.Min) else Modifier),
+                modifier = Modifier.fillMaxWidth().then(if (hasLinks) Modifier.height(IntrinsicSize.Min) else Modifier),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
-                    modifier = Modifier.width(TaskActionRailWidth).then(if (hasSubmission) Modifier.fillMaxHeight() else Modifier),
+                    modifier = Modifier.width(TaskActionRailWidth).then(
+                        if (hasLinks) Modifier.fillMaxHeight().padding(bottom = (TaskActionRailWidth - 48.dp) / 2)
+                        else Modifier
+                    ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -845,7 +848,14 @@ internal fun TaskCard(
                     val markLabel = stringResource(if (showMarkIncomplete) R.string.btn_mark_incomplete else R.string.btn_mark_complete)
                     Box(
                         modifier = Modifier
-                            .then(if (hasSubmission) Modifier.weight(1f).wrapContentHeight().size(48.dp) else Modifier.size(28.dp))
+                            .then(
+                                if (hasLinks) Modifier.weight(1f)
+                                    // 最小時は正方形の中央に置き、上と左の余白を揃える。
+                                    .heightIn(min = TaskActionRailWidth)
+                                    .wrapContentHeight()
+                                    .size(48.dp)
+                                else Modifier.size(28.dp)
+                            )
                             .semantics { contentDescription = markLabel }
                             .clickable(enabled = !pendingComplete, role = Role.Checkbox, onClick = toggleComplete),
                         contentAlignment = Alignment.Center
@@ -873,7 +883,8 @@ internal fun TaskCard(
                             )
                         }
                     }
-                    if (hasSubmission) SubmissionAction(task.submissionUrl, atCardBottom = true)
+                    if (hasFiles) AttachmentAction(deadlineColor) { onFiles(task) }
+                    if (hasSubmission) SubmissionAction(task.submissionUrl, deadlineColor)
                 }
 
                 HorizontalDivider(
@@ -930,7 +941,7 @@ internal fun TaskCard(
                     Text(
                         text = formatDateTimeForDisplay(task.dueDate, task.dueHour, task.dueMinute, showWeekdayOnDates),
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = deadlineColor,
                         fontWeight = FontWeight.Medium
                     )
 

@@ -127,7 +127,11 @@ class AttachmentEditorViewerTest {
         } finally { runBlocking { store.discard(session) } }
     }
 
-    @Test fun pickViewSearchNavigateShareAndRestoreDraft() {
+    @Test fun pickViewSearchNavigateShareAndRestoreDraft() = exerciseEditor(false)
+
+    @Test fun filesOnlyCanAddViewAndSaveWithoutEditingTask() = exerciseEditor(true)
+
+    private fun exerciseEditor(filesOnly: Boolean) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val dir = File(context.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
@@ -145,11 +149,16 @@ class AttachmentEditorViewerTest {
         val original = pdf.readBytes()
         fun uri(file: File) = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
         val uris = listOf(uri(pdf), uri(text))
+        var external: Intent? = null
         var shared: Intent? = null
         val monitor = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? = when (intent.action) {
                 Intent.ACTION_OPEN_DOCUMENT -> Instrumentation.ActivityResult(Activity.RESULT_OK,
                     Intent().apply { clipData = ClipData.newRawUri("pdf", uris[0]).apply { addItem(ClipData.Item(uris[1])) } })
+                Intent.ACTION_VIEW -> {
+                    external = intent
+                    Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+                }
                 Intent.ACTION_CHOOSER -> {
                     @Suppress("DEPRECATION")
                     shared = intent.getParcelableExtra(Intent.EXTRA_INTENT)
@@ -166,12 +175,32 @@ class AttachmentEditorViewerTest {
         try {
             restoration.setContent {
                 AppTheme(UiDesignMode.MATERIAL_3, dynamicColor = false) {
-                    AddTaskScreen(task = item, attachmentSessionId = session, onBack = {}, onSave = { saved = it })
+                    AddTaskScreen(task = item, attachmentsOnly = filesOnly, attachmentSessionId = session,
+                        onBack = {}, onSave = { saved = it })
                 }
             }
             compose.onNodeWithText(context.getString(R.string.attach_add)).performClick()
             compose.waitUntil(10000) { compose.onAllNodesWithText(pdf.name).fetchSemanticsNodes().size == 1 }
-            screenshot(compose.onRoot(), "attachment-editor")
+            if (filesOnly) {
+                compose.onNodeWithText(context.getString(R.string.section_task_basic)).assertDoesNotExist()
+                compose.onNodeWithText(context.getString(R.string.attachments)).assertIsDisplayed()
+                compose.onNodeWithText(text.name).performClick()
+                compose.waitUntil(5000) { external != null }
+                val intent = requireNotNull(external)
+                assertEquals("text/plain", intent.type)
+                assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+                assertArrayEquals(text.readBytes(), context.contentResolver.openInputStream(requireNotNull(intent.data))!!.use { it.readBytes() })
+            }
+            for (name in listOf(pdf.name, text.name)) {
+                // サムネイルの読み込みで行高が変わるため、同じフレームで両方を測る。
+                val remove = hasContentDescription(context.getString(R.string.attach_remove, name))
+                val nodes = compose.onAllNodes(hasText(name) or remove).fetchSemanticsNodes()
+                compose.runOnIdle {
+                    assertEquals(2, nodes.size)
+                    assertEquals(nodes[0].boundsInRoot.center.y, nodes[1].boundsInRoot.center.y, 1f)
+                }
+            }
+            screenshot(compose.onRoot(), if (filesOnly) "attachment-only" else "attachment-editor")
             pdf.delete(); text.delete()
             compose.onNodeWithText(pdf.name).performClick()
             compose.onNodeWithContentDescription(context.getString(R.string.attach_search)).performClick()
@@ -199,7 +228,13 @@ class AttachmentEditorViewerTest {
             compose.onAllNodesWithContentDescription(context.getString(R.string.cd_back)).onLast().performClick()
             restoration.emulateSavedInstanceStateRestore()
             compose.onNodeWithContentDescription(context.getString(R.string.attach_remove, text.name)).performClick()
+            if (filesOnly) {
+                compose.onNodeWithContentDescription(context.getString(R.string.cd_back)).performClick()
+                compose.onNodeWithText(context.getString(R.string.dialog_unsaved_task_changes_title)).assertIsDisplayed()
+                compose.onNodeWithText(context.getString(R.string.btn_cancel)).performClick()
+            }
             compose.onNodeWithText("保存").performClick()
+            if (filesOnly) compose.runOnIdle { assertEquals(item, saved?.copy(attachments = emptyList())) }
             compose.runOnIdle { assertEquals(listOf(pdf.name), saved?.attachments?.map { it.name }); assertTrue(item.attachments.isEmpty()) }
         } finally {
             instrumentation.removeMonitor(monitor)

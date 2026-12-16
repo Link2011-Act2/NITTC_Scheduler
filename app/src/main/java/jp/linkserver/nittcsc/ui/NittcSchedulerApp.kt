@@ -616,6 +616,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
         examTimetableSourceDateEpochDay = null
     }
     var showTaskEditor by rememberSaveable { mutableStateOf(false) }
+    var attachmentsOnly by rememberSaveable { mutableStateOf(false) }
     var editingTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
     var focusedTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showPlanEditor by rememberSaveable { mutableStateOf(false) }
@@ -1806,14 +1807,20 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
         java.util.UUID.randomUUID().toString()
     }
     var taskBackBlocked by remember(attachmentSession) { mutableStateOf(false) }
+    fun openAttachments(item: TaskEntity, isPlan: Boolean) {
+        attachmentsOnly = true
+        editingTaskId = item.id.takeUnless { isPlan }
+        editingPlanId = item.id.takeIf { isPlan }
+        showTaskEditor = !isPlan
+        showPlanEditor = isPlan
+        naturalLanguageTaskDraft = null
+    }
     fun closeTaskEditor() {
-        if (showPlanEditor) {
-            showPlanEditor = false
-            editingPlanId = null
-        } else {
-            showTaskEditor = false
-            editingTaskId = null
-        }
+        attachmentsOnly = false
+        showPlanEditor = false
+        showTaskEditor = false
+        editingPlanId = null
+        editingTaskId = null
         clearLessonTaskPrefill()
         naturalLanguageTaskDraft = null
     }
@@ -2265,6 +2272,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                 )
             }
                 TASK_EDITOR -> {
+                    // 戻るアニメーションが終わるまで表示中の編集モードを維持する。
+                    val filesOnly = remember { attachmentsOnly }
                     val taskSubjectSuggestions = lessonAutocompleteOptions.subjectSuggestions
                     val taskTeacherCandidates = lessonAutocompleteOptions.subjectTeacherCandidates
                     val editingTask = editingTaskId?.let { id ->
@@ -2306,6 +2315,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                         )
                     } else null
                     AddTaskScreen(
+                        attachmentsOnly = filesOnly,
                         attachmentSessionId = attachmentSession,
                         onBackBlockedChange = { if (editing) taskBackBlocked = it },
                         saving = duplicateBusy,
@@ -2352,11 +2362,14 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                             if (duplicateBusy) return@save
                             duplicateBusy = true
                             val isPlan = showPlanEditor
-                            val syncCalendar = !BuildConfig.LEGACY && uiState.settings?.addTasksToCalendar == true
+                            val syncCalendar = !filesOnly && !BuildConfig.LEGACY && uiState.settings?.addTasksToCalendar == true
                             appScope.launch {
                                 var persisted = false
                                 try {
-                                    if (isPlan) {
+                                    if (filesOnly) {
+                                        viewModel.saveAttachments(task, isPlan)
+                                        persisted = true
+                                    } else if (isPlan) {
                                         val saved = savePlanWithIntegrations(task.toPlanEntityLike(editingPlan), syncCalendar) {
                                             persisted = true
                                         }
@@ -2369,7 +2382,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                                         calendarPermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
                                     }
                                     launch { snackbarHostState.showSnackbar(resources.getString(
-                                        if (isPlan) R.string.msg_plan_saved else R.string.msg_task_saved)) }
+                                        if (filesOnly) R.string.attachments_saved
+                                        else if (isPlan) R.string.msg_plan_saved else R.string.msg_task_saved)) }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: Exception) {
@@ -2379,12 +2393,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                                     duplicateBusy = false
                                 }
                                 if (persisted) {
-                                    showPlanEditor = false
-                                    showTaskEditor = false
-                                    editingTaskId = null
-                                    editingPlanId = null
-                                    clearLessonTaskPrefill()
-                                    naturalLanguageTaskDraft = null
+                                    closeTaskEditor()
                                     if (InternalFeatureFlags.TASK_ATTACHMENTS) {
                                         val store = jp.linkserver.nittcsc.data.AttachmentStore(context)
                                         store.discard(attachmentSession)
@@ -2660,6 +2669,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                                         if (unifyTaskPlanView) {
                                             // 統合ビュー：課題・予定を上部タブで切り替え
                                             UnifiedTaskPlanScreen(
+                                                onOpenAttachments = ::openAttachments,
                                                 modifier = Modifier.padding(padding),
                                                 uiState = uiState,
                                                 selectedTabIndex = unifiedTaskPlanSelectedTabIndex,
@@ -2706,6 +2716,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                                         } else {
                                             // 従来のビュー：課題のみ
                                             TaskScreen(
+                                                onOpenAttachments = ::openAttachments,
                                                 modifier = Modifier.padding(padding),
                                                 tasks = uiState.incompleteTasks,
                                                 completedTasks = uiState.tasks.filter { it.isCompleted },
@@ -2732,6 +2743,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                                     }
 
                                     AppTab.Plans -> TaskScreen(
+                                        onOpenAttachments = ::openAttachments,
                                         modifier = Modifier.padding(padding),
                                         tasks = uiState.incompletePlans.map { it.toTaskEntityLike() },
                                         completedTasks = uiState.plans.filter { it.isCompleted }.map { it.toTaskEntityLike() },

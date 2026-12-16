@@ -1457,6 +1457,8 @@
     <string name="submission_url_invalid">http:// または https:// で始まる有効なURLを入力してください</string>
     <string name="submission_url_open_error">提出先を開けませんでした</string>
     <string name="submission_action">提出</string>
+    <string name="attachment_action">ファイル</string>
+    <string name="attachments_saved">添付ファイルを保存しました</string>
     <string name="task_duplicate">複製</string>
     <string name="task_duplicate_title">%1$sのコピー</string>
     <string name="task_duplicate_error">複製できませんでした</string>

@@ -6,16 +6,11 @@ import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -31,7 +26,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
-import jp.linkserver.nittcsc.logic.PdfScrollGeometry
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
@@ -43,7 +37,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -62,6 +57,7 @@ import com.github.panpf.zoomimage.subsampling.fromFile
 import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.AttachmentStore
 import jp.linkserver.nittcsc.data.TaskAttachment
+import jp.linkserver.nittcsc.logic.PdfScrollGeometry
 import kotlinx.coroutines.*
 import java.io.File
 import kotlin.math.roundToInt
@@ -154,7 +150,8 @@ internal fun PdfContent(file: File, searchOpen: Boolean, list: LazyListState = r
         if (hits.isEmpty()) return
         selected = Math.floorMod(selected + delta, hits.size)
     }
-    var zoom by rememberSaveable(file.path) { mutableFloatStateOf(1f) }
+    val zoom = rememberSaveable(file.path) { mutableFloatStateOf(1f) }
+    val horizontal = rememberSaveable(file.path) { mutableFloatStateOf(0f) }
     Column(Modifier.fillMaxSize()) {
         if (searchOpen) {
             val searchLabel = stringResource(R.string.attach_search)
@@ -191,43 +188,36 @@ internal fun PdfContent(file: File, searchOpen: Boolean, list: LazyListState = r
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val width = maxWidth * zoom
             val density = LocalDensity.current
-            val widthPx = with(density) { width.roundToPx().coerceAtLeast(1) }
             val gap = with(density) { 6.dp.roundToPx() }
-            val geometry = remember(aspects, widthPx, gap) { PdfScrollGeometry(aspects, widthPx, gap) }
-            val horizontal = rememberScrollState()
+            val viewport = remember(aspects, constraints.maxWidth, gap, list) {
+                PdfViewport(aspects, constraints.maxWidth.coerceAtLeast(1), gap, list, zoom, horizontal)
+            }
+            val geometry = viewport.geometry
+            SideEffect { viewport.onGeometryApplied(geometry) }
             val hit = hits.getOrNull(selected)
             LaunchedEffect(hit) {
                 if (hit != null) {
                     val area = hit.areas.firstOrNull()
-                    val viewport = list.layoutInfo.viewportSize.height
-                    val offset = ((area?.centerY() ?: 0f) * geometry.height(hit.page) - viewport / 2f).roundToInt()
+                    val height = list.layoutInfo.viewportSize.height
+                    val offset = ((area?.centerY() ?: 0f) * geometry.height(hit.page) - height / 2f).roundToInt()
                     list.scrollToItem(hit.page, offset.coerceAtLeast(0))
-                    if (area != null) horizontal.scrollTo((area.centerX() * widthPx - constraints.maxWidth / 2f).roundToInt())
+                    if (area != null) viewport.scrollX(area.centerX() * geometry.width - constraints.maxWidth / 2f)
                 }
             }
-            val renderWidth = with(LocalDensity.current) { maxWidth.roundToPx() } * (if (zoom < 1.6f) 1 else 2)
-            Box(Modifier.fillMaxSize().pointerInput(file) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.changes.count { it.pressed } >= 2) {
-                            zoom = (zoom * event.calculateZoom()).coerceIn(1f, 4f)
-                            event.changes.forEach { it.consume() }
-                        }
-                    } while (event.changes.any { it.pressed })
-                }
-            }.horizontalScroll(horizontal)) {
-                LazyColumn(state = list, modifier = Modifier.width(width).fillMaxHeight(),
+            val renderWidth = constraints.maxWidth * (if (zoom.floatValue < 1.6f) 1 else 2)
+            Box(Modifier.fillMaxSize().clipToBounds().pdfGestures(viewport)) {
+                LazyColumn(state = list, modifier = Modifier.fillMaxHeight().layout { measurable, bounds ->
+                    val page = measurable.measure(bounds.copy(minWidth = geometry.width, maxWidth = geometry.width))
+                    layout(bounds.maxWidth, page.height) { page.place(-viewport.x.roundToInt(), 0) }
+                },
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(pdf.count, key = { it }) { index ->
                         PdfPageView(pdf, index, renderWidth, with(density) { geometry.height(index).toDp() }, hitsByPage[index].orEmpty(), hit)
                     }
                 }
             }
-            PdfPageScroller(list, geometry)
+            PdfPageScroller(list, geometry, viewport.transforming)
         }
     }
 }
@@ -262,7 +252,7 @@ private fun PdfPageView(pdf: AttachmentPdfDocument, index: Int, width: Int, heig
 }
 
 @Composable
-private fun BoxWithConstraintsScope.PdfPageScroller(list: LazyListState, geometry: PdfScrollGeometry) {
+private fun BoxWithConstraintsScope.PdfPageScroller(list: LazyListState, geometry: PdfScrollGeometry, transforming: Boolean) {
     val count = geometry.count
     val viewport = constraints.maxHeight
     fun fraction() = geometry.fraction(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, viewport)
@@ -271,9 +261,9 @@ private fun BoxWithConstraintsScope.PdfPageScroller(list: LazyListState, geometr
     var dragging by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(true) }
     val access = LocalContext.current.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
-    LaunchedEffect(list.isScrollInProgress, page, dragging) {
+    LaunchedEffect(list.isScrollInProgress, page, dragging, transforming) {
         visible = true
-        if (!list.isScrollInProgress && !dragging && access?.isEnabled != true) { delay(2000); visible = false }
+        if (!list.isScrollInProgress && !dragging && !transforming && access?.isEnabled != true) { delay(2000); visible = false }
     }
     Text("${page + 1} / $count", Modifier.align(Alignment.BottomCenter).background(MaterialTheme.colorScheme.surface)
         .padding(horizontal = 8.dp), style = MaterialTheme.typography.labelMedium)

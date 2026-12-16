@@ -38,8 +38,17 @@ class AttachmentStoreTest {
             val plan = repo.upsertPlan(PlanEntity(subject = "", title = "予定", dueDate = date, createdDate = date,
                 attachments = listOf(renamed)))
             val copy = repo.upsertTask(task.copy(id = 0))
+            val latest = repo.upsertTask(task.copy(title = "変更後", isCompleted = true, completedDate = date))
+            repo.saveAttachments(task.id, false, emptyList())
+            assertEquals(latest.copy(attachments = emptyList()),
+                repo.getTaskById(task.id)?.copy(updatedAt = latest.updatedAt))
+            repo.saveAttachments(plan.id, true, listOf(ref, renamed))
+            assertEquals(plan.copy(attachments = listOf(ref, renamed)),
+                repo.getPlanById(plan.id)?.copy(updatedAt = plan.updatedAt))
             store.discard(session)
             repo.deleteTask(task.id)
+            assertTrue(runCatching { repo.saveAttachments(task.id, false, listOf(ref)) }.isFailure)
+            assertNull(repo.getTaskById(task.id))
             store.collectGarbage(db)
             assertEquals(listOf(ref, different), repo.getTaskById(copy.id)?.attachments)
             assertArrayEquals(data, store.file(ref).readBytes())

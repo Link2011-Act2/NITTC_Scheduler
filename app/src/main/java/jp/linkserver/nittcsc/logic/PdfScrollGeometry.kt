@@ -4,7 +4,7 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /** Pixel positions in the LazyColumn, including its spacing but no trailing gap. */
-internal class PdfScrollGeometry(aspects: FloatArray, width: Int, private val gap: Int) {
+internal class PdfScrollGeometry(aspects: FloatArray, val width: Int, private val gap: Int) {
     private val starts = LongArray(aspects.size)
     private val heights = IntArray(aspects.size)
     private val contentHeight: Long
@@ -24,6 +24,21 @@ internal class PdfScrollGeometry(aspects: FloatArray, width: Int, private val ga
 
     val count get() = heights.size
     fun height(page: Int) = heights[page]
+    fun pixel(page: Int, offset: Int) = starts[page] + offset
+
+    // ページ内は高さに比例させ、ページ間の固定余白はそのまま保つ。
+    fun mapTo(target: PdfScrollGeometry, y: Double): Double {
+        if (this === target) return y
+        val page = pageAt(y.toLong())
+        val local = y - starts[page]
+        val height = heights[page]
+        return target.starts[page] + if (local < height) {
+            local / height * target.height(page)
+        } else {
+            target.height(page) + (local - height)
+        }
+    }
+
     fun distance(viewport: Int) = (contentHeight - viewport).coerceAtLeast(0)
     fun fraction(page: Int, offset: Int, viewport: Int): Double {
         val distance = distance(viewport)
@@ -33,8 +48,16 @@ internal class PdfScrollGeometry(aspects: FloatArray, width: Int, private val ga
 
     fun position(fraction: Double, viewport: Int): Pair<Int, Int> {
         val pixel = (distance(viewport) * fraction.coerceIn(0.0, 1.0)).roundToLong()
+        return positionAt(pixel)
+    }
+
+    private fun pageAt(pixel: Long): Int {
         val index = starts.binarySearch(pixel)
-        val page = if (index >= 0) index else (-index - 2).coerceAtLeast(0)
+        return if (index >= 0) index else (-index - 2).coerceAtLeast(0)
+    }
+
+    fun positionAt(pixel: Long): Pair<Int, Int> {
+        val page = pageAt(pixel)
         return page to (pixel - starts[page]).toInt()
     }
 }

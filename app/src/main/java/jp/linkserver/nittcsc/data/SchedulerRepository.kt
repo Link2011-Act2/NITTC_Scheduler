@@ -1359,6 +1359,17 @@ class SchedulerRepository(
 
     // Task管理メソッド
 
+    suspend fun saveAttachments(id: Long, isPlan: Boolean, attachments: List<TaskAttachment>) {
+        db.withTransaction {
+            // 編集中に変更された完了状態や期限を上書きせず、削除済みの項目も再作成しない。
+            if (isPlan) {
+                upsertPlan(checkNotNull(dao.getPlanById(id)).copy(attachments = attachments))
+            } else {
+                upsertTask(checkNotNull(dao.getTaskById(id)).copy(attachments = attachments))
+            }
+        }
+    }
+
     suspend fun upsertTask(task: TaskEntity): TaskEntity {
         return db.withTransaction {
             verifyAttachmentFiles(task.attachments)

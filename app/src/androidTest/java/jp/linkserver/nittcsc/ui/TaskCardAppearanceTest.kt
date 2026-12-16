@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import jp.linkserver.nittcsc.R
+import jp.linkserver.nittcsc.data.TaskAttachment
 import jp.linkserver.nittcsc.data.TaskEntity
 import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.ui.components.AppFabMenu
@@ -78,6 +79,30 @@ class TaskCardAppearanceTest {
         compose.runOnIdle { assertEquals(1, created) }
     }
 
+    @Test fun fileAndSubmissionIconsKeepFullTouchTargets() {
+        val file = TaskAttachment("資料.pdf", "application/pdf", 12, "a".repeat(64))
+        compose.setContent {
+            AppTheme(UiDesignMode.MATERIAL_3, dynamicColor = false) {
+                Box(Modifier.width(300.dp).testTag("card")) {
+                    TaskCard(task.copy(attachments = listOf(file)), true, {}, {}, {})
+                }
+            }
+        }
+        for (label in listOf(R.string.attachment_action, R.string.submission_action)) {
+            val name = context.getString(label)
+            compose.onNodeWithContentDescription(name, useUnmergedTree = true)
+                .assertWidthIsEqualTo(22.dp).assertHeightIsEqualTo(22.dp)
+            compose.onNodeWithContentDescription(name)
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        }
+        val card = compose.onNodeWithTag("card")
+        val bounds = card.getUnclippedBoundsInRoot()
+        val check = compose.onNodeWithContentDescription(context.getString(R.string.btn_mark_complete))
+            .getUnclippedBoundsInRoot()
+        assertEquals((check.left - bounds.left).value, (check.top - bounds.top).value, 0.5f)
+        snapshot(card, "file-and-outbox")
+    }
+
     @Test fun submissionStaysAtTheLowerCornerOfShortAndTallCards() {
         var tall by mutableStateOf(false)
         var complete by mutableStateOf(false)
@@ -107,15 +132,17 @@ class TaskCardAppearanceTest {
             for (isTall in listOf(false, true)) {
                 compose.runOnIdle { design = mode; scale = font; tall = isTall; complete = isTall; hasUrl = true }
                 val bounds = card.getUnclippedBoundsInRoot()
-                val text = compose.onNodeWithText(name, useUnmergedTree = true).getUnclippedBoundsInRoot()
-                val side = text.left - bounds.left
-                val bottom = bounds.bottom - text.bottom
+                val icon = compose.onNodeWithContentDescription(name, useUnmergedTree = true).getUnclippedBoundsInRoot()
+                val side = icon.left - bounds.left
+                val bottom = bounds.bottom - icon.bottom
                 assertTrue(side > 0.dp && bottom > 0.dp)
-                val tap = compose.onNodeWithText(name).getUnclippedBoundsInRoot()
+                val tap = compose.onNodeWithContentDescription(name).getUnclippedBoundsInRoot()
                 val check = compose.onNodeWithContentDescription(context.getString(
                     if (isTall) R.string.btn_mark_incomplete else R.string.btn_mark_complete)).getUnclippedBoundsInRoot()
                 assertTrue(tap.bottom - tap.top >= 47.5.dp && tap.right - tap.left >= 47.5.dp)
                 assertTrue(check.bottom <= tap.top && check.bottom - check.top >= 47.5.dp)
+                assertTrue(check.top - bounds.top >= check.left - bounds.left - 0.5.dp)
+                if (isTall) assertEquals((tap.top - check.bottom).value, (check.top - bounds.top).value, 0.5f)
                 assertTrue(bounds.bottom - bounds.top > previousHeight)
                 previousHeight = bounds.bottom - bounds.top
                 android.util.Log.i("TaskCardInsets", "$mode font=$font tall=$isTall left=$side bottom=$bottom height=$previousHeight")
@@ -141,7 +168,7 @@ class TaskCardAppearanceTest {
                 }
             }
             compose.runOnIdle { hasUrl = false }
-            compose.onNodeWithText(name).assertDoesNotExist()
+            compose.onNodeWithContentDescription(name).assertDoesNotExist()
         }
         compose.runOnIdle { hasUrl = true }
         card.performTouchInput { swipeLeft() }

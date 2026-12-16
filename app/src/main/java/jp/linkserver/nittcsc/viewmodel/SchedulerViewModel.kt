@@ -985,6 +985,10 @@ class SchedulerViewModel(
 
     // Task 管理メソッド
 
+    suspend fun saveAttachments(task: TaskEntity, isPlan: Boolean) {
+        repository.saveAttachments(task.id, isPlan, task.attachments)
+    }
+
     fun saveTask(task: TaskEntity) {
         launchRepositoryUpdate("課題を保存しました。") { repository.upsertTask(task) }
     }

@@ -21,6 +21,93 @@ class TaskActionsTest {
     private val task = TaskEntity(id = 11, subject = "数学", title = "レポート", dueDate = date, createdDate = date,
         submissionUrl = "https://example.org/submit?test=%2B#report")
 
+    private val ref = TaskAttachment("資料.txt", "text/plain", 12, "a".repeat(64))
+
+    @Test fun removingLastAttachmentKeepsEditorUntilSavedAndUpdatesCard() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = AttachmentStore(context)
+        val session = java.util.UUID.randomUUID().toString()
+        val file = kotlinx.coroutines.runBlocking {
+            store.ingest(byteArrayOf(1).inputStream(), session, ref.name, ref.mime, 1)
+        }
+        val original = task.copy(isCompleted = true, completedDate = date, attachments = listOf(file))
+        var item by mutableStateOf(original)
+        var editing by mutableStateOf(false)
+        var blocked by mutableStateOf(false)
+        try {
+            compose.setContent {
+                AppTheme(UiDesignMode.MATERIAL_3_EXPRESSIVE) {
+                    SchedulerScreenTransition(schedulerScreens(taskEditor = editing), blocked, { editing = false }) { screen ->
+                        if (screen == TASK_EDITOR) AddTaskScreen(task = item, attachmentsOnly = true, isPlan = true,
+                            attachmentSessionId = session, onBackBlockedChange = { blocked = it },
+                            onBack = { editing = false }, onSave = { item = it; editing = false })
+                        else TaskCard(task = item, showWeekdayOnDates = false, isCompleted = true,
+                            onEdit = {}, onDelete = {}, onDuplicate = {}, onFiles = { editing = true })
+                    }
+                }
+            }
+            val action = compose.onNodeWithContentDescription(context.getString(R.string.attachment_action))
+            action.performClick()
+            compose.onNodeWithContentDescription(context.getString(R.string.attach_remove, ref.name)).performClick()
+            compose.onNodeWithText(context.getString(R.string.attach_add)).assertIsEnabled()
+            compose.runOnIdle { assertTrue(blocked) }
+            androidx.test.espresso.Espresso.pressBack()
+            compose.onNodeWithText(context.getString(R.string.btn_save_and_back)).performClick()
+            action.assertDoesNotExist()
+            compose.runOnIdle { assertEquals(original.copy(attachments = emptyList()), item) }
+        } finally {
+            kotlinx.coroutines.runBlocking { store.discard(session) }
+        }
+    }
+
+    @Test fun fileAndSubmissionActionsAreIndependentAndOrdered() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var mode by mutableStateOf(UiDesignMode.MATERIAL_3)
+        var item by mutableStateOf(task)
+        var opened: TaskEntity? = null
+        compose.setContent {
+            AppTheme(mode, dynamicColor = false) {
+                TaskScreen(tasks = listOf(item), completedTasks = emptyList(),
+                    onOpenTaskEditor = { fail("Unexpected edit") }, onOpenAttachments = { t, _ -> opened = t },
+                    onDeleteTask = {}, onDuplicateTask = {}, onMarkComplete = {}, onMarkIncomplete = {},
+                    showCreateAction = false)
+            }
+        }
+        val files = compose.onAllNodesWithContentDescription(context.getString(R.string.attachment_action))
+        val urls = compose.onAllNodesWithContentDescription(context.getString(R.string.submission_action))
+        for (design in UiDesignMode.entries) for (count in 0..2) for (url in listOf(false, true)) {
+            compose.runOnIdle {
+                mode = design
+                item = task.copy(submissionUrl = task.submissionUrl.takeIf { url }, attachments = List(count) { ref })
+            }
+            val cards = if (design == UiDesignMode.MATERIAL_3_EXPRESSIVE) 2 else 1
+            if (cards == 2) compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription(context.getString(R.string.m3e_task_complete_description))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            files.assertCountEquals(if (count > 0) cards else 0)
+            urls.assertCountEquals(if (url) cards else 0)
+            compose.onNodeWithText(context.getString(R.string.attachment_action)).assertDoesNotExist()
+            compose.onNodeWithText(context.getString(R.string.submission_action)).assertDoesNotExist()
+            if (count == 0) continue
+            for (i in 0 until cards) {
+                val bounds = files[i].fetchSemanticsNode().boundsInRoot
+                val hero = i == 0 && cards == 2
+                val mark = if (hero) R.string.m3e_task_complete_description else R.string.btn_mark_complete
+                val button = compose.onNodeWithContentDescription(context.getString(mark)).fetchSemanticsNode().boundsInRoot
+                if (hero) assertTrue(bounds.right <= button.left) else assertTrue(bounds.top >= button.bottom)
+                if (url) {
+                    val link = urls[i].fetchSemanticsNode().boundsInRoot
+                    if (hero) assertTrue(bounds.right <= link.left && link.right <= button.left)
+                    else assertTrue(bounds.bottom <= link.top)
+                }
+                opened = null
+                files[i].performClick()
+                compose.runOnIdle { assertEquals(item, opened) }
+            }
+        }
+    }
+
     @Test fun submissionOpensExternallyWithoutCompletingOrEditingAndCopyIsBelowDelete() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -51,7 +138,7 @@ class TaskActionsTest {
             }
             for (design in UiDesignMode.entries) for (isPlan in listOf(false, true)) {
                 compose.runOnIdle { mode = design; plan = isPlan }
-                val actions = compose.onAllNodesWithText(context.getString(R.string.submission_action))
+                val actions = compose.onAllNodesWithContentDescription(context.getString(R.string.submission_action))
                 compose.waitUntil(8000) { actions.fetchSemanticsNodes().isNotEmpty() }
                 val count = actions.fetchSemanticsNodes().size
                 for (index in 0 until count) actions[index].performClick()
@@ -76,18 +163,20 @@ class TaskActionsTest {
 
     @Test fun completedItemsKeepTheirOwnerAndSubmissionActionInUnifiedView() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val done = task.copy(isCompleted = true, completedDate = date)
+        val done = task.copy(isCompleted = true, completedDate = date, attachments = listOf(ref))
         val plan = done.copy(title = "完了済みの予定").toPlanEntityLike()
         var tab by mutableIntStateOf(0)
         var design by mutableStateOf(UiDesignMode.MATERIAL_3)
         var school by mutableStateOf(SchedulerUsageMode.NITTC)
         var copiedPlan: Boolean? = null
+        var fileOwner: Boolean? = null
         compose.setContent {
             AppTheme(design, dynamicColor = false) {
                 key(school, design, tab) {
                     UnifiedTaskPlanScreen(uiState = jp.linkserver.nittcsc.viewmodel.SchedulerUiState(
                         usageMode = UsageModeEntity(mode = school.name), tasks = listOf(done), plans = listOf(plan)
                     ), selectedTabIndex = tab, onSelectedTabIndexChange = { tab = it },
+                        onOpenAttachments = { _, planOwner -> fileOwner = planOwner },
                         onOpenTask = {}, onCreateTask = {}, onDuplicate = { copy, isPlan ->
                             assertTrue(copy.isCompleted); assertEquals(task.submissionUrl, copy.submissionUrl)
                             copiedPlan = isPlan
@@ -103,7 +192,9 @@ class TaskActionsTest {
                 compose.runOnIdle { school = usage; design = theme; tab = index; copiedPlan = null }
                 val header = if (index == 1) R.string.section_completed_plans_count else R.string.section_completed_tasks_count
                 compose.onNodeWithText(context.getString(header, 1)).performClick()
-                compose.onNodeWithText(context.getString(R.string.submission_action)).assertHasClickAction()
+                compose.onNodeWithContentDescription(context.getString(R.string.attachment_action)).performClick()
+                compose.runOnIdle { assertEquals(index == 1, fileOwner); fileOwner = null }
+                compose.onNodeWithContentDescription(context.getString(R.string.submission_action)).assertHasClickAction()
                 compose.onNodeWithText(if (index == 1) plan.title else done.title).performTouchInput { swipeLeft() }
                 compose.onNodeWithContentDescription(context.getString(R.string.task_duplicate)).performClick()
                 compose.runOnIdle { assertEquals(index == 1, copiedPlan) }

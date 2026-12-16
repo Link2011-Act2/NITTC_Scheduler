@@ -97,6 +97,7 @@ fun AddTaskScreen(
     onResolvePreviousLessonDateTime: suspend (subject: String, teacher: String?, fromDate: LocalDate, fromTime: LocalTime) -> Pair<LocalDate, LocalTime>? = { _, _, _, _ -> null },
     onResolveNextLessonDateTimeSkipCurrent: suspend (subject: String, teacher: String?, fromDate: LocalDate, fromTime: LocalTime) -> Pair<LocalDate, LocalTime>? = { _, _, _, _ -> null },
     attachmentSessionId: String? = null,
+    attachmentsOnly: Boolean = false,
     saving: Boolean = false,
     onBackBlockedChange: ((Boolean) -> Unit)? = null,
     onDuplicate: ((TaskEntity) -> Unit)? = null,
@@ -210,7 +211,7 @@ fun AddTaskScreen(
         )
     }
     val initialAttachments = remember(editorStateKey) { task?.attachments.orEmpty() }
-    val hasUnsavedChanges = currentSnapshot() != initialSnapshot || attachments != initialAttachments
+    val hasUnsavedChanges = attachments != initialAttachments || (!attachmentsOnly && currentSnapshot() != initialSnapshot)
 
     val teacherCandidatesForSubject = remember(subject, subjectTeacherCandidates) {
         val key = subject.trim()
@@ -263,7 +264,9 @@ fun AddTaskScreen(
         autoFilledSubject = subject.trim()
     }
 
-    val canSave = !saving && !attachmentsBusy && !invalidUrl && title.isNotBlank() && (isPlan || subject.isNotBlank())
+    val canSave = !saving && !attachmentsBusy && if (attachmentsOnly) {
+        task != null && task.id > 0 && hasUnsavedChanges
+    } else !invalidUrl && title.isNotBlank() && (isPlan || subject.isNotBlank())
 
     val fieldColors = TextFieldDefaults.colors(
         focusedContainerColor = Color.Transparent,
@@ -272,6 +275,10 @@ fun AddTaskScreen(
 
     fun saveTask(duplicate: Boolean = false) {
         if (!canSave) return
+        if (attachmentsOnly) {
+            onSave(requireNotNull(task).copy(attachments = attachments))
+            return
+        }
         val action = if (duplicate) onDuplicate ?: return else onSave
         action(
             TaskEntity(
@@ -374,7 +381,8 @@ fun AddTaskScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = if (task != null) stringResource(if (isPlan) R.string.title_edit_plan else R.string.title_edit_task)
+                        text = if (attachmentsOnly) stringResource(R.string.attachments)
+                               else if (task != null) stringResource(if (isPlan) R.string.title_edit_plan else R.string.title_edit_task)
                                else stringResource(if (isPlan) R.string.title_add_plan else R.string.title_add_task),
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -389,7 +397,7 @@ fun AddTaskScreen(
                     }
                 },
                 actions = {
-                    if ((task?.id ?: 0L) > 0 && onDuplicate != null) {
+                    if (!attachmentsOnly && (task?.id ?: 0L) > 0 && onDuplicate != null) {
                         TextButton(onClick = { saveTask(duplicate = true) }, enabled = canSave) {
                             Text(stringResource(R.string.task_duplicate))
                         }
@@ -419,10 +427,13 @@ fun AddTaskScreen(
 
             if (InternalFeatureFlags.TASK_ATTACHMENTS) {
                 AttachmentSection(attachments, attachmentSession,
+                    showHeading = !attachmentsOnly,
                     onChange = { attachmentsJson = it.toAttachmentJson().toString() },
                     onBusy = { attachmentsBusy = it },
                     onView = { previewAttachment = attachments.indexOf(it) })
             }
+
+            if (attachmentsOnly) return@Column
 
             // ── 基本情報 ──────────────────────────────────────────
             SectionLabel(stringResource(R.string.section_task_basic))

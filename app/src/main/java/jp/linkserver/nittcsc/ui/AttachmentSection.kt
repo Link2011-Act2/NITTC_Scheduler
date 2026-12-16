@@ -94,7 +94,7 @@ internal suspend fun attachmentThumbnail(context: Context, file: File, ref: Task
 
 @Composable
 internal fun AttachmentSection(refs: List<TaskAttachment>, session: String, onChange: (List<TaskAttachment>) -> Unit,
-    onBusy: (Boolean) -> Unit, onView: (TaskAttachment) -> Unit) {
+    onBusy: (Boolean) -> Unit, onView: (TaskAttachment) -> Unit, showHeading: Boolean = true) {
     val context = LocalContext.current
     val store = remember(context) { AttachmentStore(context) }
     val scope = rememberCoroutineScope()
@@ -133,7 +133,8 @@ internal fun AttachmentSection(refs: List<TaskAttachment>, session: String, onCh
         catch (_: Exception) { alert(R.string.attach_read_error) }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        SectionLabel(stringResource(R.string.attachments), Modifier.weight(1f))
+        if (showHeading) SectionLabel(stringResource(R.string.attachments), Modifier.weight(1f))
+        else Spacer(Modifier.weight(1f))
         OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = job == null && refs.size < TaskAttachment.MAX_FILES) {
             Icon(Icons.Filled.Add, null, Modifier.size(ButtonDefaults.IconSize))
             Spacer(Modifier.width(ButtonDefaults.IconSpacing))
@@ -177,7 +178,7 @@ internal fun AttachmentSection(refs: List<TaskAttachment>, session: String, onCh
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { onChange(refs.filterIndexed { i, _ -> i != index }) },
-                        enabled = job == null, modifier = Modifier.align(Alignment.Top)) {
+                        enabled = job == null) {
                         Icon(Icons.Filled.Close, stringResource(R.string.attach_remove, ref.name))
                     }
                 }
