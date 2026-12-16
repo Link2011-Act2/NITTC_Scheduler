@@ -43,29 +43,35 @@ internal class LessonNotificationDeliveryCoordinator(
         manager.activeNotifications.any { it.id == liveNotificationId }
     }.getOrDefault(false)
 
-    suspend fun postLive(owner: String, post: suspend () -> Boolean): Boolean = gate.exclusively {
-        val state = read()
-        if (!state.canPostLive(liveSignature, owner)) return@exclusively false
-        val starting = state.copy(phase = LessonLivePhase.STARTING, liveSignature = liveSignature,
-            owner = owner, heartbeatElapsed = SystemClock.elapsedRealtime(), bootCount = bootCount)
-        if (state.phase != LessonLivePhase.ACTIVE || state.owner != owner) save(starting)
-        if (!post()) {
-            save(starting.copy(phase = LessonLivePhase.FAILED))
-            manager.cancel(liveNotificationId)
-            return@exclusively false
+    suspend fun postLive(owner: String, post: suspend () -> Boolean): Boolean {
+        val started = gate.exclusively {
+            val state = read()
+            if (!state.canPostLive(liveSignature, owner)) return@exclusively null
+            val now = SystemClock.elapsedRealtime()
+            val updating = state.phase == LessonLivePhase.ACTIVE && state.owner == owner
+            val starting = state.copy(phase = LessonLivePhase.STARTING, liveSignature = liveSignature,
+                owner = owner, heartbeatElapsed = now, bootCount = bootCount)
+            if (!updating) save(starting)
+            if (!post()) return@exclusively null
+            if (updating && liveVisible()) {
+                if (now - state.heartbeatElapsed >= 15_000) save(state.copy(heartbeatElapsed = now))
+                return@exclusively state
+            }
+            if (updating) save(starting)
+            starting
+        } ?: return false
+        if (started.phase == LessonLivePhase.ACTIVE) return true
+
+        // OSの登録を待つ間は他の授業の配信を止めない。待機中に通常通知が送られた場合も上書きしない。
+        while (!liveVisible()) {
+            if (SystemClock.elapsedRealtime() - started.heartbeatElapsed >= 12_000) return false
+            delay(200)
         }
-        // notify()の呼び出しだけで配信成功にしない。システム側への登録を確認する。
-        var visible = liveVisible()
-        repeat(10) {
-            if (!visible) { delay(100); visible = liveVisible() }
+        return gate.exclusively {
+            if (read() != started) return@exclusively false
+            save(started.copy(phase = LessonLivePhase.ACTIVE, heartbeatElapsed = SystemClock.elapsedRealtime()))
+            true
         }
-        if (!visible || state.phase != LessonLivePhase.ACTIVE || state.owner != owner ||
-            SystemClock.elapsedRealtime() - state.heartbeatElapsed >= 15_000) {
-            save(starting.copy(phase = if (visible) LessonLivePhase.ACTIVE else LessonLivePhase.FAILED,
-                heartbeatElapsed = SystemClock.elapsedRealtime()))
-        }
-        if (!visible) manager.cancel(liveNotificationId)
-        visible
     }
 
     suspend fun finishLive(owner: String, completed: Boolean): Boolean = gate.exclusively {
@@ -79,18 +85,29 @@ internal class LessonNotificationDeliveryCoordinator(
 
     suspend fun deliverStandard(
         liveAvailable: Boolean,
-        sinceStandardAtMillis: Long,
+        remainingLiveMillis: Long,
         beforeDecision: () -> Unit,
-        scheduleRecovery: () -> Unit,
+        requestLive: () -> Unit,
+        scheduleRecovery: (Long) -> Unit,
         cancelLiveWork: () -> Unit,
         post: () -> Boolean
     ) = gate.exclusively {
         beforeDecision()
         val state = read()
+        val now = SystemClock.elapsedRealtime()
         when (lessonStandardDelivery(state, liveSignature, liveAvailable, liveVisible(),
-            SystemClock.elapsedRealtime(), bootCount, sinceStandardAtMillis)) {
+            now, bootCount, remainingLiveMillis)) {
             LessonStandardDelivery.DONE -> Unit
-            LessonStandardDelivery.WAIT_FOR_LIVE -> scheduleRecovery()
+            LessonStandardDelivery.REQUEST_LIVE -> {
+                save(state.copy(phase = LessonLivePhase.WAITING, liveSignature = liveSignature,
+                    heartbeatElapsed = now, bootCount = bootCount))
+                scheduleRecovery(LESSON_LIVE_START_GRACE_MS)
+                requestLive()
+            }
+            LessonStandardDelivery.WAIT_FOR_LIVE -> scheduleRecovery(
+                if (state.phase == LessonLivePhase.ACTIVE) 30_000L
+                else LESSON_LIVE_START_GRACE_MS - (now - state.heartbeatElapsed)
+            )
             LessonStandardDelivery.SEND -> {
                 // 古いLive Workerが次の更新で再投稿できないよう、同じロック内で所有権を外す。
                 save(state.copy(phase = LessonLivePhase.FAILED, owner = ""))

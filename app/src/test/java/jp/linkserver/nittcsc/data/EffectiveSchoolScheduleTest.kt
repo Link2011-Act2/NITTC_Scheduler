@@ -43,7 +43,17 @@ class EffectiveSchoolScheduleTest {
         val selection = findTodaysUpcomingLesson(resolved.lessonsOn(monday), monday.atTime(9, 45), monday)
         assertEquals("試験", selection?.candidate?.content?.subject)
         assertEquals(UpcomingLessonPhase.ONGOING, selection?.phase)
+        assertEquals(35, selection?.candidate?.progressAt(monday.atTime(9, 45))?.remainingMinutes)
         assertNull(findTodaysUpcomingLesson(resolved.lessonsOn(monday), monday.atTime(10, 20), monday))
+    }
+
+    @Test fun actualCardTimingUsesBWeekChangesAndSkipsCancelledPeriods() {
+        val resolved = schedule(settings.copy(periodDurationMin = 40), changed = mapOf(
+            (monday to 0) to ChangedLessonEntity(monday, 0, "化学", "担当")), cancelled = setOf(monday to 1))
+        val candidates = resolved.lessonsOn(monday)
+        assertEquals("化学", candidates.single().content.subject)
+        assertEquals(20, candidates.single().progressAt(monday.atTime(9, 0))?.remainingMinutes)
+        assertNull(findTodaysUpcomingLesson(candidates, monday.atTime(9, 30), monday))
     }
 
     @Test fun holidayAndOutsideTermHaveNoLessonsButHaveFallbackTimes() {

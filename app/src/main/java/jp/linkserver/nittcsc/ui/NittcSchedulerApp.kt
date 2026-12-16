@@ -53,6 +53,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -4084,13 +4086,24 @@ internal fun OutputScreen(
                                 emptyMap()
                             }
                             val showUpcoming = useExpressiveDesign && pageDate == today
+                            val candidates = if (showUpcoming) {
+                                remember(schoolSchedule, today) { schoolSchedule?.lessonsOn(today).orEmpty() }
+                            } else emptyList()
+                            val minuteClock = if (pageDate == today && (candidates.isNotEmpty() || showCurrentTimeMarker)) {
+                                // Pagerが先読みしているだけのページでは時計を動かさない。
+                                val visible by remember(pagerState, page) {
+                                    derivedStateOf { pagerState.layoutInfo.visiblePagesInfo.any { it.index == page } }
+                                }
+                                if (visible) rememberMinuteClock() else null
+                            } else null
+                            val arrivalTime = remember(schoolSchedule, pageDate) { schoolSchedule?.arrivalTime(pageDate) }
                             TimetableDayPage(
                                 date = pageDate,
-                                candidates = if (showUpcoming) {
-                                    remember(schoolSchedule, today) { schoolSchedule?.lessonsOn(today).orEmpty() }
-                                } else emptyList(),
-                                showUpcoming = showUpcoming
-                            ) {
+                                candidates = candidates,
+                                showUpcoming = showUpcoming,
+                                arrivalTime = arrivalTime,
+                                clock = minuteClock
+                            ) { ongoing ->
                                 SktjfAdditionalLessons(
                                     extraLessons, state.sktjfExtraDataError,
                                     pageTasks, pagePlans, onOpenTask, onOpenPlan,
@@ -4118,14 +4131,14 @@ internal fun OutputScreen(
                                     onOpenTask = onOpenTask,
                                     onOpenPlan = onOpenPlan,
                                     classSlots = pageClassSlots,
-                                    arrivalMin = remember(schoolSchedule, pageDate) { schoolSchedule?.arrivalTime(pageDate) }
-                                        ?.let { it.hour * 60 + it.minute },
+                                    arrivalMin = arrivalTime?.let { it.hour * 60 + it.minute },
                                     departureMin = if (isExamDate) null else departureMin,
                                     isExamSchedule = isExamDate,
                                     examTimetableUnset = isExamTimetableUnset(pageDate),
                                     onConfigureExamTimetable = { onShowExamSetup(pageDate) },
                                     examMemos = examMemos,
-                                    showCurrentTimeMarker = showCurrentTimeMarker && pageDate == today,
+                                    markerClock = if (showCurrentTimeMarker) minuteClock else null,
+                                    ongoing = ongoing,
                                     showTaskPlanDetails = shouldRenderPageDetails,
                                     onAddFromLesson = onAddFromLesson,
                                     onSetLessonCancelled = onSetLessonCancelled,
@@ -5814,7 +5827,7 @@ private fun BoxScope.DayCurrentTimeMarker(clock: State<LocalDateTime>, minutes: 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DayScheduleTable(
+internal fun DayScheduleTable(
     date: LocalDate,
     today: LocalDate,
     dayType: DayType,
@@ -5835,7 +5848,8 @@ private fun DayScheduleTable(
     examTimetableUnset: Boolean = false,
     onConfigureExamTimetable: () -> Unit = {},
     examMemos: Map<Int, String> = emptyMap(),
-    showCurrentTimeMarker: Boolean = false,
+    markerClock: State<LocalDateTime>? = null,
+    ongoing: OngoingLesson? = null,
     showTaskPlanDetails: Boolean = true,
     onAddFromLesson: ((subject: String, teacher: String, isPlan: Boolean, date: LocalDate, time: LocalTime, isExamSlot: Boolean, lessonId: Long?, extraLessonId: String?) -> Unit)? = null,
     onSetLessonCancelled: (LocalDate, Int, Boolean) -> Unit,
@@ -5907,7 +5921,7 @@ private fun DayScheduleTable(
             }
         )
     }
-    val minuteClock = if (showCurrentTimeMarker && date == today) rememberMinuteClock() else null
+    val minuteClock = markerClock.takeIf { date == today }
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val dpPerMinute = 1.3f
@@ -5925,8 +5939,9 @@ private fun DayScheduleTable(
             else -> R.string.label_no_class_short
         }
     )
-    val strHasTask = stringResource(R.string.label_task_exists)
-    val strHasPlan = stringResource(R.string.label_plan_exists)
+    val expressive = LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE
+    val strHasTask = stringResource(if (expressive) R.string.tab_tasks else R.string.label_task_exists)
+    val strHasPlan = stringResource(if (expressive) R.string.tab_plans else R.string.label_plan_exists)
     val strCancelled = stringResource(R.string.label_cancelled)
     val isHoliday = dayType == DayType.HOLIDAY && !isExamSchedule
     val unsetExamCardMinHeight = if (examTimetableUnset) {
@@ -6288,12 +6303,17 @@ private fun DayScheduleTable(
             val electiveOptions = if (!isHoliday && !isExamSchedule && !isCancelled && slot != null && changedLesson == null)
                 resolveElectiveOptions(date, slot.index) else emptyList()
 
-            Row(
-                modifier = Modifier.fillMaxWidth().height(heightDp)
+            val activeLesson = ongoing?.takeIf {
+                date == today && slot?.index == it.slotIndex && lesson != null && !isCancelled && electiveOptions.isEmpty()
+            }
+            // 進行中のみ内容に合わせて行を伸ばし、左の時刻線も同じ高さにする。
+            Box(
+                modifier = Modifier.fillMaxWidth()
+                    .then(if (activeLesson == null) Modifier.height(heightDp) else Modifier.heightIn(min = heightDp))
                     .bringIntoViewRequester(slotRequester)
             ) {
                 // 左: 時刻ラベル + 縦線
-                Box(modifier = Modifier.width(timeColWidth).fillMaxHeight()) {
+                Box(modifier = Modifier.matchParentSize().wrapContentWidth(Alignment.Start).width(timeColWidth)) {
                     // 縦線: 刻み目の中心から始まるよう offset でずらす
                     if (hasCompressedSpan) {
                         // 省略セグメント: 縦線は連続のまま中央に省略記号を重ねる
@@ -6424,9 +6444,8 @@ private fun DayScheduleTable(
                 // 右: コンテンツ
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .padding(start = 8.dp, end = 4.dp, bottom = 2.dp)
+                        .then(if (activeLesson == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+                        .padding(start = timeColWidth + 8.dp, end = 4.dp, bottom = 2.dp)
                 ) {
                     val overlayTickReserveWidth = if (slot != null && sortedSegTicks.isNotEmpty()) {
                         with(density) {
@@ -6440,10 +6459,11 @@ private fun DayScheduleTable(
                         0.dp
                     }
                     if (slot != null) {
+                        val containerColor = timetableLessonContainerColor(usesNoLessonAppearance)
                         Card(
                             modifier = Modifier
                                 .testTag("timetable-slot-$date-${slot.index}")
-                                .fillMaxSize()
+                                .then(if (activeLesson == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
                                 .padding(start = overlayTickReserveWidth)
                                 .offset(y = 8.dp)
                                 .combinedClickable(
@@ -6470,34 +6490,26 @@ private fun DayScheduleTable(
                                         }
                                     } else null
                                 ),
-                            colors = CardDefaults.cardColors(
-                                containerColor = timetableLessonContainerColor(usesNoLessonAppearance)
-                            ),
+                            colors = CardDefaults.cardColors(containerColor = containerColor),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             val teacherInfoMaxWidth = if (hasLessonDetails) 136.dp else 176.dp
                             val teacherInfoMaxLines = if (hasLessonDetails) 1 else 2
+                            val badgePadding = if (activeLesson != null) 6.dp else 8.dp
 
-                            Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-                                if (examTimetableUnset && slot.index == 0) {
-                                    ExamTimetableEntryIcon(Modifier.align(Alignment.TopEnd).size(24.dp))
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                            DayLessonCardContent(
+                                ongoing = activeLesson,
+                                containerColor = containerColor,
+                                minimumHeight = heightDp - 2.dp,
+                                showExamEntry = examTimetableUnset && slot.index == 0,
+                                badges = {
                                         Surface(
                                             shape = RoundedCornerShape(50),
                                             color = MaterialTheme.colorScheme.primaryContainer
                                         ) {
                                             Text(
                                                 slot.label,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.padding(horizontal = badgePadding, vertical = 2.dp),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                                             )
@@ -6509,7 +6521,7 @@ private fun DayScheduleTable(
                                             ) {
                                                 Text(
                                                     text = strHasTask,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.padding(horizontal = badgePadding, vertical = 2.dp),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = LegacyTaskBadgeOnContainer,
                                                     fontWeight = FontWeight.Bold
@@ -6537,14 +6549,15 @@ private fun DayScheduleTable(
                                             ) {
                                                 Text(
                                                     text = strHasPlan,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.padding(horizontal = badgePadding, vertical = 2.dp),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                     fontWeight = FontWeight.Bold
                                                 )
                                             }
                                         }
-                                    }
+                                },
+                                teacher = {
                                     if (lesson != null) {
                                         Column(
                                             horizontalAlignment = Alignment.End,
@@ -6575,11 +6588,8 @@ private fun DayScheduleTable(
                                         }
                                     }
                                 }
-                                BoxWithConstraints(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .fillMaxWidth()
-                                ) {
+                            ) { bodyModifier ->
+                                BoxWithConstraints(bodyModifier.fillMaxWidth()) {
                                     val subjectStyle = MaterialTheme.typography.titleLarge.copy(
                                         fontWeight = if (usesNoLessonAppearance) FontWeight.Normal else FontWeight.Bold
                                     )
@@ -6652,7 +6662,11 @@ private fun DayScheduleTable(
                                     val resolvedLessonDetailsMinWidth = lessonDetailsMinWidth
                                         .coerceAtMost((availableContentWidth * 0.4f).coerceAtLeast(72.dp))
 
-                                    val lessonDetailsWidth = if (!hasLessonDetails) {
+                                    val stackDetails = activeLesson != null && hasLessonDetails &&
+                                        availableContentWidth < subjectMinWidth + lessonDetailsMinWidth
+                                    val lessonDetailsWidth = if (stackDetails) {
+                                        maxWidth
+                                    } else if (!hasLessonDetails) {
                                         0.dp
                                     } else if (subjectPreferredWidth + lessonDetailsPreferredWidth <= availableContentWidth) {
                                         lessonDetailsPreferredWidth
@@ -6663,7 +6677,7 @@ private fun DayScheduleTable(
                                         resolvedLessonDetailsMinWidth
                                     }
 
-                                    val subjectWidth = if (!hasLessonDetails) {
+                                    val subjectWidth = if (!hasLessonDetails || stackDetails) {
                                         maxWidth
                                     } else {
                                         (availableContentWidth - lessonDetailsWidth)
@@ -6678,11 +6692,7 @@ private fun DayScheduleTable(
                                             originalLesson.teacher.trim() != lesson.teacher.trim()
                                         )
 
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.Bottom
-                                    ) {
+                                    LessonSubjectAndDetails(stackDetails) {
                                         Column(
                                             modifier = Modifier
                                                 .width(subjectWidth)

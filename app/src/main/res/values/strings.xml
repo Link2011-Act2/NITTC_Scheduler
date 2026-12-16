@@ -840,14 +840,12 @@
     <string name="label_lesson_start_notification_exclusion_teacher">担当が%1$sのときだけ除外</string>
     <string name="label_lesson_start_notification_exclusion_subject_only">教科名だけで除外</string>
     <string name="lesson_start_live_update_title">次の授業: %1$s</string>
-    <string name="m3e_lesson_ongoing">授業中</string>
+    <string name="m3e_lesson_remaining_minutes">あと%1$d分</string>
     <string name="m3e_lesson_next">次の授業</string>
     <string name="m3e_lesson_today">今日</string>
     <string name="a11y_timetable_contains_today">今日を含む</string>
     <string name="m3e_lesson_date">%1$d/%2$d（%3$s）</string>
-    <string name="m3e_lesson_date_time">%1$s・%2$s  %3$s–%4$s</string>
     <string name="m3e_lesson_starts_in">開始まで %1$s</string>
-    <string name="m3e_lesson_ends_in">終了まで %1$s</string>
     <string name="m3e_duration_minutes">%1$d分</string>
     <string name="m3e_duration_hours">%1$d時間</string>
     <string name="m3e_duration_hours_minutes">%1$d時間%2$d分</string>

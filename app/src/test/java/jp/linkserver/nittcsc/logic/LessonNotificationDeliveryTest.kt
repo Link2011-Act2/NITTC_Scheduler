@@ -10,8 +10,8 @@ class LessonNotificationDeliveryTest {
     private val boot = 12
     private val now = 100_000L
     private fun decide(state: LessonDeliveryRecord, available: Boolean = true, visible: Boolean = true,
-        elapsed: Long = now, currentBoot: Int = boot, sinceStandard: Long = 60_000) =
-        lessonStandardDelivery(state, liveSignature, available, visible, elapsed, currentBoot, sinceStandard)
+        elapsed: Long = now, currentBoot: Int = boot, remaining: Long = 60_000) =
+        lessonStandardDelivery(state, liveSignature, available, visible, elapsed, currentBoot, remaining)
     private fun active() = LessonDeliveryRecord(identity, phase = LessonLivePhase.ACTIVE,
         liveSignature = liveSignature, owner = "live-worker", heartbeatElapsed = now, bootCount = boot)
 
@@ -22,15 +22,31 @@ class LessonNotificationDeliveryTest {
 
     @Test fun failedStartAndDeniedPromotionUseStandardWithoutConsumingDelivery() {
         val failed = active().copy(phase = LessonLivePhase.FAILED)
-        assertEquals(LessonStandardDelivery.SEND, decide(failed, visible = false, sinceStandard = 0))
-        assertEquals(LessonStandardDelivery.SEND, decide(LessonDeliveryRecord(identity), available = false, sinceStandard = 0))
+        assertEquals(LessonStandardDelivery.SEND, decide(failed, visible = false))
+        assertEquals(LessonStandardDelivery.SEND, decide(LessonDeliveryRecord(identity), available = false))
         assertEquals(LessonStandardDelivery.DONE, decide(failed.copy(standardSent = true)))
     }
 
-    @Test fun sameTimeStartWaitsForLiveButDoesNotWaitForeverForFailedWorker() {
+    @Test fun delayedStandardRequestsLiveOnceAndWaitsFromFirstDecision() {
         val empty = LessonDeliveryRecord(identity)
-        assertEquals(LessonStandardDelivery.WAIT_FOR_LIVE, decide(empty, visible = false, sinceStandard = 0))
-        assertEquals(LessonStandardDelivery.SEND, decide(empty, visible = false, sinceStandard = LESSON_LIVE_START_GRACE_MS))
+        // 10分前の通知が実機で約23秒遅れて開始したケース。
+        assertEquals(LessonStandardDelivery.REQUEST_LIVE, decide(empty, visible = false, remaining = 577_000))
+        val waiting = active().copy(phase = LessonLivePhase.WAITING, owner = "")
+        assertTrue(waiting.canPostLive(liveSignature, "live-worker"))
+        assertEquals(LessonStandardDelivery.WAIT_FOR_LIVE, decide(waiting, visible = false, elapsed = now + 14_999))
+        assertEquals(LessonStandardDelivery.SEND, decide(waiting, visible = false, elapsed = now + LESSON_LIVE_START_GRACE_MS))
+        assertEquals(LessonStandardDelivery.SEND, decide(waiting, currentBoot = boot + 1))
+        assertEquals(LessonStandardDelivery.SEND, decide(waiting, available = false))
+    }
+
+    @Test fun endingCountdownDoesNotDelayStandardOrDuplicateAnActiveLive() {
+        for (remaining in listOf(-1L, 0L, LESSON_LIVE_START_GRACE_MS)) {
+            assertEquals(LessonStandardDelivery.SEND, decide(LessonDeliveryRecord(identity), remaining = remaining))
+            assertEquals(LessonStandardDelivery.WAIT_FOR_LIVE, decide(active(), remaining = remaining))
+        }
+    }
+
+    @Test fun startingLiveHasBoundedGraceForNotificationRegistration() {
         val starting = active().copy(phase = LessonLivePhase.STARTING)
         assertEquals(LessonStandardDelivery.WAIT_FOR_LIVE, decide(starting, visible = false))
         assertEquals(LessonStandardDelivery.SEND, decide(starting, visible = false, elapsed = now + LESSON_LIVE_START_GRACE_MS))
@@ -59,14 +75,18 @@ class LessonNotificationDeliveryTest {
             var lives = 0
             val standard: suspend () -> Unit = {
                 gate.exclusively {
-                    if (decide(persisted, visible = persisted.phase == LessonLivePhase.ACTIVE, sinceStandard = 0) == LessonStandardDelivery.SEND) {
-                        standards++; persisted = persisted.copy(standardSent = true)
+                    when (decide(persisted, visible = persisted.phase == LessonLivePhase.ACTIVE)) {
+                        LessonStandardDelivery.REQUEST_LIVE -> persisted = active().copy(phase = LessonLivePhase.WAITING, owner = "")
+                        LessonStandardDelivery.SEND -> {
+                            standards++; persisted = persisted.copy(standardSent = true)
+                        }
+                        else -> Unit
                     }
                 }
             }
             val live: suspend () -> Unit = {
                 gate.exclusively {
-                    if (!persisted.standardSent && persisted.phase != LessonLivePhase.ACTIVE) {
+                    if (persisted.canPostLive(liveSignature, "live-worker") && persisted.phase != LessonLivePhase.ACTIVE) {
                         lives++; persisted = active()
                     }
                 }

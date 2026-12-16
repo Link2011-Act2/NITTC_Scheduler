@@ -135,7 +135,7 @@ class ExpressiveComponentsTest {
 
     @Test fun countdownTicksDoNotRecomposeThePageOrTimetable() {
         val date = LocalDate.of(2026, 11, 11)
-        var now by mutableStateOf(date.atTime(8, 0))
+        val clock = mutableStateOf(date.atTime(8, 0))
         var pageCompositions = 0
         var timetableCompositions = 0
         val candidates = listOf(UpcomingLessonCandidate(date, 0, "1/2校時",
@@ -143,7 +143,7 @@ class ExpressiveComponentsTest {
         compose.setContent {
             AppTheme(UiDesignMode.MATERIAL_3_EXPRESSIVE, dynamicColor = false) {
                 SideEffect { pageCompositions++ }
-                TimetableDayPage(date, candidates, true, { now }) {
+                TimetableDayPage(date, candidates, true, LocalTime.of(8, 0), clock) {
                     SideEffect { timetableCompositions++ }
                     Text("時間割")
                 }
@@ -153,7 +153,7 @@ class ExpressiveComponentsTest {
         val initialPage = pageCompositions
         val initialTable = timetableCompositions
         repeat(10) { tick ->
-            compose.runOnIdle { now = date.atTime(8, tick + 1) }
+            compose.runOnIdle { clock.value = date.atTime(8, tick + 1) }
             compose.waitForIdle()
         }
         compose.runOnIdle {

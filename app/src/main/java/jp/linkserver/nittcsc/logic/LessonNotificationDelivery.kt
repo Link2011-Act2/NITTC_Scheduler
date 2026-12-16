@@ -1,6 +1,6 @@
 package jp.linkserver.nittcsc.logic
 
-enum class LessonLivePhase { NONE, STARTING, ACTIVE, COMPLETED, FAILED }
+enum class LessonLivePhase { NONE, WAITING, STARTING, ACTIVE, COMPLETED, FAILED }
 
 data class LessonDeliveryRecord(
     val identity: String,
@@ -12,7 +12,7 @@ data class LessonDeliveryRecord(
     val bootCount: Int = -1
 )
 
-enum class LessonStandardDelivery { DONE, WAIT_FOR_LIVE, SEND }
+enum class LessonStandardDelivery { DONE, REQUEST_LIVE, WAIT_FOR_LIVE, SEND }
 
 fun LessonDeliveryRecord.canPostLive(signature: String, workerOwner: String): Boolean =
     !standardSent && phase != LessonLivePhase.COMPLETED &&
@@ -23,8 +23,8 @@ const val LESSON_LIVE_HEARTBEAT_TIMEOUT_MS = 45_000L
 
 fun LessonDeliveryRecord.hasFreshLiveLease(nowElapsed: Long, currentBoot: Int): Boolean =
     bootCount == currentBoot && nowElapsed >= heartbeatElapsed &&
-        nowElapsed - heartbeatElapsed < if (phase == LessonLivePhase.STARTING)
-            LESSON_LIVE_START_GRACE_MS else LESSON_LIVE_HEARTBEAT_TIMEOUT_MS
+        nowElapsed - heartbeatElapsed < if (phase == LessonLivePhase.ACTIVE)
+            LESSON_LIVE_HEARTBEAT_TIMEOUT_MS else LESSON_LIVE_START_GRACE_MS
 
 /** 成功したLive Updatesだけを優先し、停止したWorkerの古い記録では抑制しない。 */
 fun lessonStandardDelivery(
@@ -34,16 +34,18 @@ fun lessonStandardDelivery(
     liveVisible: Boolean,
     nowElapsed: Long,
     bootCount: Int,
-    sinceStandardAtMillis: Long
+    remainingLiveMillis: Long
 ): LessonStandardDelivery {
     if (record.standardSent || record.phase == LessonLivePhase.COMPLETED) return LessonStandardDelivery.DONE
     if (!liveAvailable) return LessonStandardDelivery.SEND
-    if (record.liveSignature == liveSignature && record.hasFreshLiveLease(nowElapsed, bootCount)) {
-        if (record.phase == LessonLivePhase.STARTING || record.phase == LessonLivePhase.ACTIVE && liveVisible)
-            return LessonStandardDelivery.WAIT_FOR_LIVE
-    }
-    // 前倒し0分では通常Workerが先に起動することもある。失敗済みの起動は待たない。
-    if (record.phase == LessonLivePhase.NONE && sinceStandardAtMillis < LESSON_LIVE_START_GRACE_MS)
+    // 両方の起動が遅れても、最初の通常通知判定から一度だけ起動猶予を設ける。
+    if (record.phase == LessonLivePhase.NONE && remainingLiveMillis > LESSON_LIVE_START_GRACE_MS)
+        return LessonStandardDelivery.REQUEST_LIVE
+    if (record.liveSignature != liveSignature || !record.hasFreshLiveLease(nowElapsed, bootCount))
+        return LessonStandardDelivery.SEND
+    if (record.phase == LessonLivePhase.ACTIVE && liveVisible)
+        return LessonStandardDelivery.WAIT_FOR_LIVE
+    if (remainingLiveMillis > 0 && (record.phase == LessonLivePhase.WAITING || record.phase == LessonLivePhase.STARTING))
         return LessonStandardDelivery.WAIT_FOR_LIVE
     return LessonStandardDelivery.SEND
 }

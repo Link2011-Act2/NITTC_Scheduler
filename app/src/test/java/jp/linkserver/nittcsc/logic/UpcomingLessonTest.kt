@@ -27,6 +27,27 @@ class UpcomingLessonTest {
     )
 
     @Test
+    fun progressFollowsActualTimeUntilEndExclusive() {
+        assertNull(first.progressAt(first.startsAt.minusNanos(1)))
+        for (elapsed in listOf(0L, 30L, 45L, 80L)) {
+            val progress = requireNotNull(first.progressAt(first.startsAt.plusMinutes(elapsed)))
+            assertEquals((90 - elapsed) / 90f, progress.remainingFraction, 0.00001f)
+            assertEquals(90 - elapsed.toInt(), progress.remainingMinutes)
+        }
+        assertEquals(1, first.progressAt(first.endsAt.minusNanos(1))?.remainingMinutes)
+        assertNull(first.progressAt(first.endsAt))
+        assertNull(first.progressAt(first.endsAt.plusDays(1)))
+    }
+
+    @Test fun shortenedPeriodRoundsMinutesUpAndRejectsEmptyIntervals() {
+        val shortened = first.copy(end = first.start.plusMinutes(35))
+        val progress = requireNotNull(shortened.progressAt(shortened.startsAt.plusSeconds(1050)))
+        assertEquals(0.5f, progress.remainingFraction, 0f)
+        assertEquals(18, progress.remainingMinutes)
+        assertNull(first.copy(end = first.start).progressAt(first.startsAt))
+    }
+
+    @Test
     fun beforeClass_selectsFirstUpcomingLesson() {
         val result = findUpcomingLesson(listOf(second, first), LocalDateTime.of(date, LocalTime.of(8, 30)))
 
@@ -84,6 +105,16 @@ class UpcomingLessonTest {
     @Test
     fun emptyCandidates_returnsNull() {
         assertNull(findUpcomingLesson<String>(emptyList(), LocalDateTime.of(date, LocalTime.NOON)))
+    }
+
+    @Test fun firstPeriodCardWaitsUntilArrivalWithoutShowingSecondPeriodInstead() {
+        val arrival = LocalTime.of(8, 35)
+        val candidates = listOf(first, second)
+        val before = date.atTime(arrival).minusSeconds(1)
+        assertNull(findTodaysUpcomingLesson(candidates, before, date, arrival))
+        assertEquals(first, findTodaysUpcomingLesson(candidates, date.atTime(arrival), date, arrival)?.candidate)
+        assertEquals(second, findTodaysUpcomingLesson(listOf(second), before, date, arrival)?.candidate)
+        assertEquals(first, findUpcomingLesson(candidates, before)?.candidate)
     }
 
     @Test fun todayCardDoesNotFallThroughToTomorrow() {

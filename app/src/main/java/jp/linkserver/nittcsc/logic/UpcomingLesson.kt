@@ -1,8 +1,10 @@
 package jp.linkserver.nittcsc.logic
 
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import kotlin.math.ceil
 
 enum class UpcomingLessonPhase {
     ONGOING,
@@ -27,6 +29,18 @@ data class UpcomingLessonSelection<T>(
     val phase: UpcomingLessonPhase
 )
 
+internal data class LessonProgress(val remainingFraction: Float, val remainingMinutes: Int)
+
+internal fun UpcomingLessonCandidate<*>.progressAt(now: LocalDateTime): LessonProgress? {
+    if (now < startsAt || now >= endsAt) return null
+    val duration = Duration.between(startsAt, endsAt).toNanos()
+    val remaining = Duration.between(now, endsAt).toNanos()
+    return LessonProgress(
+        remainingFraction = (remaining.toDouble() / duration).toFloat(),
+        remainingMinutes = ceil(remaining.toDouble() / Duration.ofMinutes(1).toNanos()).toInt()
+    )
+}
+
 /** 授業中ならその授業を、そうでなければ開始時刻が最も近い授業を返す。 */
 fun <T> findUpcomingLesson(
     candidates: Iterable<UpcomingLessonCandidate<T>>,
@@ -50,6 +64,12 @@ fun <T> findUpcomingLesson(
 fun <T> findTodaysUpcomingLesson(
     candidates: Iterable<UpcomingLessonCandidate<T>>,
     now: LocalDateTime,
-    displayedDate: LocalDate
-): UpcomingLessonSelection<T>? = if (displayedDate != now.toLocalDate()) null else
-    findUpcomingLesson(candidates.filter { it.date == now.toLocalDate() }, now)
+    displayedDate: LocalDate,
+    arrivalTime: LocalTime? = null
+): UpcomingLessonSelection<T>? {
+    if (displayedDate != now.toLocalDate()) return null
+    val selection = findUpcomingLesson(candidates.filter { it.date == displayedDate }, now) ?: return null
+    // 1限を隠している間に2限が繰り上がって表示されないよう、選択後に判定する。
+    if (selection.candidate.slotIndex == 0 && arrivalTime != null && now.toLocalTime() < arrivalTime) return null
+    return selection
+}

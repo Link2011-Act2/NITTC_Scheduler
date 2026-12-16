@@ -88,8 +88,9 @@ class LessonStartNotificationWorker(
             settings.lessonStartNotificationLiveUpdateEarlyMinutes)
         val liveAvailable = timing.liveAt != null && canPostPromotedNotifications()
         val standardSignature = signature(candidate, settings, false)
+        val liveSignature = signature(candidate, settings, true)
         val coordinator = LessonNotificationDeliveryCoordinator(applicationContext, "$date|$slotIndex",
-            timing.standardAt.toString(), signature(candidate, settings, true), notificationId(date, slotIndex, true), deliveryGate)
+            timing.standardAt.toString(), liveSignature, notificationId(date, slotIndex, true), deliveryGate)
         if (live) {
             val target = timing.liveEndsAt ?: return Result.success()
             if (!liveAvailable || !now.isBefore(target)) return Result.success()
@@ -109,9 +110,13 @@ class LessonStartNotificationWorker(
                 }
             }
         } else {
-            coordinator.deliverStandard(liveAvailable, Duration.between(timing.standardAt, now).toMillis(),
+            coordinator.deliverStandard(liveAvailable, timing.liveEndsAt?.let { Duration.between(now, it).toMillis() } ?: 0L,
                 beforeDecision = { clearRecoveryCheck(applicationContext, date, slotIndex, standardSignature, inputData.getLong(KEY_RECOVERY_AT, 0)) },
-                scheduleRecovery = { enqueueRecovery(applicationContext, date, slotIndex, standardSignature, LocalDateTime.now().plusSeconds(30)) },
+                requestLive = { enqueueNow(applicationContext, date, slotIndex, true, liveSignature) },
+                scheduleRecovery = { delayMillis ->
+                    enqueueRecovery(applicationContext, date, slotIndex, standardSignature,
+                        LocalDateTime.now().plus(Duration.ofMillis(delayMillis)))
+                },
                 cancelLiveWork = {
                     val manager = WorkManager.getInstance(applicationContext)
                     manager.cancelUniqueWork(uniqueWorkName(date, slotIndex, true))
@@ -169,6 +174,7 @@ class LessonStartNotificationWorker(
             liveUpdateTarget
         ).toMillis()
 
+        var foregroundStarted = false
         while (remainingMillis > 0L && !isStopped) {
             val notification = buildLiveUpdateNotification(
                 lesson = lesson,
@@ -181,10 +187,13 @@ class LessonStartNotificationWorker(
                 pendingIntent = pendingIntent
             )
             if (!coordinator.postLive(id.toString()) {
-                withTimeoutOrNull(10_000) {
-                    canPostPromotedNotifications() && setForegroundSafely(notificationId, notification) &&
-                        notifySafely(notificationId, notification)
-                } ?: false
+                // 同じWorkerの更新ではサービスを再起動せず、同じIDの通知だけを更新する。
+                if (!foregroundStarted) {
+                    foregroundStarted = withTimeoutOrNull(10_000) {
+                        setForegroundSafely(notificationId, notification)
+                    } ?: false
+                }
+                foregroundStarted && notifySafely(notificationId, notification)
             }) return false
 
             delay(nextLiveUpdateDelayMillis(remainingMillis))
@@ -233,6 +242,7 @@ class LessonStartNotificationWorker(
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOnlyAlertOnce(true)
             .setAutoCancel(false)
             .setPriority(NotificationCompat.PRIORITY_MAX)
