@@ -9,14 +9,25 @@ data class LessonDeliveryRecord(
     val liveSignature: String = "",
     val owner: String = "",
     val heartbeatElapsed: Long = 0,
-    val bootCount: Int = -1
+    val bootCount: Int = -1,
+    val deadline: Long = Long.MAX_VALUE
 )
 
-enum class LessonStandardDelivery { DONE, REQUEST_LIVE, WAIT_FOR_LIVE, SEND }
+enum class LessonStandardDelivery { DONE, REQUEST_LIVE, WAIT_FOR_LIVE, FINISH_LIVE, SEND }
+
+internal fun liveTimeoutMillis(endMillis: Long, nowMillis: Long) =
+    (endMillis - nowMillis).coerceAtLeast(0L)
+
+internal fun lessonNotificationId(date: java.time.LocalDate, index: Int, live: Boolean): Int =
+    40_000 + (date.toEpochDay() % 10_000).toInt() * 20 + index + if (live) 1_000_000 else 0
 
 fun LessonDeliveryRecord.canPostLive(signature: String, workerOwner: String): Boolean =
     !standardSent && phase != LessonLivePhase.COMPLETED &&
-        (owner == workerOwner || liveSignature != signature || phase !in listOf(LessonLivePhase.STARTING, LessonLivePhase.ACTIVE))
+        when (phase) {
+            LessonLivePhase.STARTING, LessonLivePhase.ACTIVE -> owner == workerOwner && liveSignature == signature
+            LessonLivePhase.FAILED -> owner != workerOwner
+            else -> true
+        }
 
 const val LESSON_LIVE_START_GRACE_MS = 15_000L
 const val LESSON_LIVE_HEARTBEAT_TIMEOUT_MS = 45_000L
@@ -43,8 +54,8 @@ fun lessonStandardDelivery(
         return LessonStandardDelivery.REQUEST_LIVE
     if (record.liveSignature != liveSignature || !record.hasFreshLiveLease(nowElapsed, bootCount))
         return LessonStandardDelivery.SEND
-    if (record.phase == LessonLivePhase.ACTIVE && liveVisible)
-        return LessonStandardDelivery.WAIT_FOR_LIVE
+    if (record.phase == LessonLivePhase.ACTIVE && (liveVisible || remainingLiveMillis <= 0))
+        return if (remainingLiveMillis <= 0) LessonStandardDelivery.FINISH_LIVE else LessonStandardDelivery.WAIT_FOR_LIVE
     if (remainingLiveMillis > 0 && (record.phase == LessonLivePhase.WAITING || record.phase == LessonLivePhase.STARTING))
         return LessonStandardDelivery.WAIT_FOR_LIVE
     return LessonStandardDelivery.SEND

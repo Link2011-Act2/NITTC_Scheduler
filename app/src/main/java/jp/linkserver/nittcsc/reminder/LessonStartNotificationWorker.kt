@@ -58,9 +58,24 @@ class LessonStartNotificationWorker(
         val slotIndex = inputData.getInt(KEY_SLOT_INDEX, -1)
         if (slotIndex < 0) return Result.success()
 
+        val expiry = inputData.getLong(KEY_EXPIRY, 0)
+        if (expiry > 0) {
+            val now = System.currentTimeMillis()
+            if (now < expiry) return Result.retry()
+            val owner = requireNotNull(inputData.getString(KEY_OWNER))
+            val cleanup = LessonNotificationDeliveryCoordinator(applicationContext, "$date|$slotIndex",
+                requireNotNull(inputData.getString(KEY_IDENTITY)), requireNotNull(inputData.getString(KEY_SIGNATURE)),
+                notificationId(date, slotIndex, true), deliveryGate) { false }
+            cleanup.expireLive(owner, expiry, now) {
+                WorkManager.getInstance(applicationContext).cancelWorkById(java.util.UUID.fromString(owner))
+            }
+            return Result.success()
+        }
         if (!applicationContext.canPostAppNotifications()) return Result.success()
-        val schedule = EffectiveSchoolSchedule.load(AppDatabase.getInstance(applicationContext).schedulerDao())
-            ?: return Result.success()
+        // 即時実行のWorkも、登録中の配信計画が確定してから判定する。
+        val schedule = rescheduleMutex.withLock {
+            EffectiveSchoolSchedule.load(AppDatabase.getInstance(applicationContext).schedulerDao())
+        } ?: return Result.success()
         val settings = schedule.settings
         if (!settings.lessonStartNotificationEnabled) return Result.success()
         val exclusions = AppDatabase.getInstance(applicationContext).schedulerDao().getLessonNotificationExclusionsOnce()
@@ -73,7 +88,8 @@ class LessonStartNotificationWorker(
         val slot = ClassSlot(candidate.slotIndex, candidate.slotLabel, candidate.start, candidate.end)
         val actualLessonStart = candidate.startsAt
         val minutesBefore = settings.lessonStartNotificationMinutesBefore.coerceIn(0, 360)
-        val scheduledAt = notificationAt(candidate, settings, live)
+        val timing = notificationTiming(candidate, settings)
+        val scheduledAt = if (live) timing.liveAt ?: return Result.success() else timing.standardAt
         val now = LocalDateTime.now()
         if (now.isBefore(scheduledAt) || now.isAfter(actualLessonStart.plusMinutes(1))) return Result.success()
         createNotificationChannel()
@@ -83,14 +99,15 @@ class LessonStartNotificationWorker(
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-        val timing = jp.linkserver.nittcsc.logic.lessonReminderTiming(actualLessonStart, minutesBefore,
-            settings.lessonStartNotificationLiveUpdatesEnabled, Build.VERSION.SDK_INT >= 36,
-            settings.lessonStartNotificationLiveUpdateEarlyMinutes)
         val liveAvailable = timing.liveAt != null && canPostPromotedNotifications()
         val standardSignature = signature(candidate, settings, false)
         val liveSignature = signature(candidate, settings, true)
         val coordinator = LessonNotificationDeliveryCoordinator(applicationContext, "$date|$slotIndex",
-            timing.standardAt.toString(), liveSignature, notificationId(date, slotIndex, true), deliveryGate)
+            timing.standardAt.toString(), liveSignature, notificationId(date, slotIndex, true), deliveryGate) {
+            val prefs = applicationContext.getSharedPreferences(ALARM_PREFERENCES, Context.MODE_PRIVATE)
+            val plan = org.json.JSONObject(prefs.getString(PLAN_KEY, "{}").orEmpty())
+            plan.optString(alarmKey(date, slotIndex, live)) == "$signature|${ZoneId.systemDefault()}"
+        }
         if (live) {
             val target = timing.liveEndsAt ?: return Result.success()
             if (!liveAvailable || !now.isBefore(target)) return Result.success()
@@ -98,7 +115,18 @@ class LessonStartNotificationWorker(
             try {
                 completed = showLiveUpdateCountdown(notificationId, lesson, slot, target, minutesBefore,
                     settings.lessonStartNotificationProgressCountsDown, settings.lessonStartNotificationChipMode,
-                    pendingIntent, coordinator)
+                    pendingIntent, coordinator) { deadline ->
+                    val data = Data.Builder().putAll(workData(date, slotIndex, true, liveSignature))
+                        .putLong(KEY_EXPIRY, deadline).putString(KEY_IDENTITY, timing.standardAt.toString())
+                        .putString(KEY_OWNER, id.toString()).build()
+                    val cleanup = OneTimeWorkRequestBuilder<LessonStartNotificationWorker>().setInputData(data)
+                        .setInitialDelay((deadline - System.currentTimeMillis()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+                        .build()
+                    withContext(Dispatchers.IO) {
+                        WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                            "lesson_expiry_$id", ExistingWorkPolicy.REPLACE, cleanup).result.get()
+                    }
+                }
             } finally {
                 // WorkManagerの停止・Foreground化失敗でも、成功記録を残して通常通知を失わない。
                 withContext(NonCancellable) {
@@ -110,7 +138,8 @@ class LessonStartNotificationWorker(
                 }
             }
         } else {
-            coordinator.deliverStandard(liveAvailable, timing.liveEndsAt?.let { Duration.between(now, it).toMillis() } ?: 0L,
+            coordinator.deliverStandard(liveAvailable,
+                remaining = { timing.liveEndsAt?.let { Duration.between(LocalDateTime.now(), it).toMillis() } ?: 0L },
                 beforeDecision = { clearRecoveryCheck(applicationContext, date, slotIndex, standardSignature, inputData.getLong(KEY_RECOVERY_AT, 0)) },
                 requestLive = { enqueueNow(applicationContext, date, slotIndex, true, liveSignature) },
                 scheduleRecovery = { delayMillis ->
@@ -162,47 +191,39 @@ class LessonStartNotificationWorker(
         progressCountsDown: Boolean,
         chipMode: LessonStartNotificationChipMode,
         pendingIntent: PendingIntent,
-        coordinator: LessonNotificationDeliveryCoordinator
+        coordinator: LessonNotificationDeliveryCoordinator,
+        scheduleExpiry: suspend (Long) -> Unit
     ): Boolean {
         val lessonStartMillis = liveUpdateTarget
             .atZone(ZoneId.systemDefault())
             .toInstant()
             .toEpochMilli()
         val totalSeconds = (minutesBefore * 60).coerceAtLeast(1)
-        var remainingMillis = Duration.between(
-            LocalDateTime.now(ZoneId.systemDefault()),
-            liveUpdateTarget
-        ).toMillis()
-
+        fun remaining() = jp.linkserver.nittcsc.logic.liveTimeoutMillis(lessonStartMillis, System.currentTimeMillis())
         var foregroundStarted = false
-        while (remainingMillis > 0L && !isStopped) {
-            val notification = buildLiveUpdateNotification(
-                lesson = lesson,
-                slot = slot,
-                lessonStartMillis = lessonStartMillis,
-                remainingMillis = remainingMillis,
-                totalSeconds = totalSeconds,
-                progressCountsDown = progressCountsDown,
-                chipMode = chipMode,
-                pendingIntent = pendingIntent
-            )
-            if (!coordinator.postLive(id.toString()) {
-                // 同じWorkerの更新ではサービスを再起動せず、同じIDの通知だけを更新する。
+        while (!isStopped && remaining() > 0) {
+            if (!coordinator.postLive(id.toString(), lessonStartMillis) {
+                fun notification(): Notification? {
+                    val left = remaining()
+                    if (left == 0L || isStopped || !applicationContext.canPostAppNotifications()) return null
+                    return buildLiveUpdateNotification(lesson, slot, lessonStartMillis, left, totalSeconds,
+                        progressCountsDown, chipMode, pendingIntent)
+                }
                 if (!foregroundStarted) {
+                    scheduleExpiry(lessonStartMillis)
+                    val first = notification() ?: return@postLive false
                     foregroundStarted = withTimeoutOrNull(10_000) {
-                        setForegroundSafely(notificationId, notification)
+                        setForegroundSafely(notificationId, first)
                     } ?: false
                 }
-                foregroundStarted && notifySafely(notificationId, notification)
+                // Foreground昇格や配信ロックの待ち時間も期限から差し引く。
+                foregroundStarted && notifySafely(notificationId, notification() ?: return@postLive false)
             }) return false
 
-            delay(nextLiveUpdateDelayMillis(remainingMillis))
-            remainingMillis = Duration.between(
-                LocalDateTime.now(ZoneId.systemDefault()),
-                liveUpdateTarget
-            ).toMillis()
+            val left = remaining()
+            if (left > 0) delay(minOf(left, nextLiveUpdateDelayMillis(left)))
         }
-        return !isStopped && remainingMillis <= 0
+        return !isStopped && remaining() == 0L
     }
 
     @Suppress("NewApi")
@@ -242,6 +263,7 @@ class LessonStartNotificationWorker(
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
+            .setTimeoutAfter(remainingMillis)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOnlyAlertOnce(true)
             .setAutoCancel(false)
@@ -383,6 +405,9 @@ class LessonStartNotificationWorker(
         private const val CHANNEL_ID = "lesson_start_notifications"
         private const val KEY_DATE = "date"
         private const val KEY_SLOT_INDEX = "slot_index"
+        private const val KEY_EXPIRY = "expiry"
+        private const val KEY_OWNER = "live_owner"
+        private const val KEY_IDENTITY = "standard_identity"
         private const val KEY_RECOVERY_AT = "recovery_at"
         private const val RECOVERY_PREFERENCES = "lesson_notification_recovery_checks"
         internal const val KEY_LIVE = "live_update"
@@ -408,13 +433,11 @@ class LessonStartNotificationWorker(
                 settings.lessonStartNotificationProgressCountsDown, settings.lessonStartNotificationChipMode) else "standard"
         ).toString()
 
-        private fun notificationAt(candidate: jp.linkserver.nittcsc.logic.UpcomingLessonCandidate<ResolvedLesson>,
-            settings: SettingsEntity, live: Boolean): LocalDateTime {
-            val timing = jp.linkserver.nittcsc.logic.lessonReminderTiming(candidate.startsAt,
+        private fun notificationTiming(candidate: jp.linkserver.nittcsc.logic.UpcomingLessonCandidate<ResolvedLesson>,
+            settings: SettingsEntity) =
+            jp.linkserver.nittcsc.logic.lessonReminderTiming(candidate.startsAt,
                 settings.lessonStartNotificationMinutesBefore, settings.lessonStartNotificationLiveUpdatesEnabled,
                 Build.VERSION.SDK_INT >= 36, settings.lessonStartNotificationLiveUpdateEarlyMinutes)
-            return if (live) timing.liveAt ?: timing.standardAt else timing.standardAt
-        }
 
 
         /** 変更のないWorkerはKEEPし、実行中のカウントダウンを再登録で停止しない。 */
@@ -455,10 +478,10 @@ class LessonStartNotificationWorker(
                 while (date <= end) {
                     schedule.notificationLessonsOn(date) { !isExcluded(it, exclusions) }.forEach { candidate ->
                         if (candidate.startsAt.plusMinutes(1).isBefore(now)) return@forEach
+                        val timing = notificationTiming(candidate, settings)
                         for (live in listOf(false, true)) {
-                            if (live && (Build.VERSION.SDK_INT < 36 || !settings.lessonStartNotificationLiveUpdatesEnabled ||
-                                settings.lessonStartNotificationMinutesBefore <= 0)) continue
-                            val at = notificationAt(candidate, settings, live)
+                            if (live && timing.liveEndsAt?.isAfter(now) != true) continue
+                            val at = if (live) timing.liveAt ?: continue else timing.standardAt
                             val key = alarmKey(date, candidate.slotIndex, live)
                             val signature = signature(candidate, settings, live)
                             val planSignature = "$signature|${ZoneId.systemDefault()}"
@@ -481,6 +504,18 @@ class LessonStartNotificationWorker(
                     date = date.plusDays(1)
                 }
             }
+            deliveryGate.exclusively {
+                preferences.edit().putString(PLAN_KEY, next.toString()).apply()
+                previous.keys().forEach { key ->
+                    if (previous.optString(key) != next.optString(key) && key.endsWith("|true")) {
+                        val parts = key.split('|')
+                        val date = LocalDate.parse(parts[0])
+                        val index = parts[1].toInt()
+                        workManager.cancelUniqueWork(uniqueWorkName(date, index, true) + "_delivery")
+                        NotificationManagerCompat.from(appContext).cancel(notificationId(date, index, true))
+                    }
+                }
+            }
             previous.keys().forEach { key ->
                 if (!next.has(key)) {
                     val parts = key.split('|')
@@ -492,11 +527,10 @@ class LessonStartNotificationWorker(
                     if (!live) workManager.cancelUniqueWork(uniqueWorkName(date, index, false) + "_recovery")
                     ExactReminderAlarmScheduler.cancel(appContext, alarmPendingIntent(appContext, date, index, live, null))
                     // 終了済みの通常通知は残す。有効な授業の変更・OFF時には取り消す。
-                    if (live || date >= today && !wasAnyDelivered(appContext, date, index))
+                    if (!live && date >= today && !wasAnyDelivered(appContext, date, index))
                         NotificationManagerCompat.from(appContext).cancel(notificationId(date, index, live))
                 }
             }
-            preferences.edit().putString(PLAN_KEY, next.toString()).apply()
         }
 
         fun enqueueNow(context: Context, date: LocalDate, slotIndex: Int, live: Boolean = false, signature: String? = null) {
@@ -552,7 +586,7 @@ class LessonStartNotificationWorker(
         private fun uniqueWorkName(date: LocalDate, index: Int, live: Boolean) =
             "lesson_start_notification_${date}_${index}" + if (live) "_live" else ""
         private fun notificationId(date: LocalDate, index: Int, live: Boolean = false): Int =
-            40_000 + (date.toEpochDay() % 10_000).toInt() * 20 + index + if (live) 1_000_000 else 0
+            jp.linkserver.nittcsc.logic.lessonNotificationId(date, index, live)
 
         private fun deliveryPreferences(context: Context) = context.getSharedPreferences("lesson_notification_deliveries", Context.MODE_PRIVATE)
         private fun wasAnyDelivered(context: Context, date: LocalDate, index: Int) =

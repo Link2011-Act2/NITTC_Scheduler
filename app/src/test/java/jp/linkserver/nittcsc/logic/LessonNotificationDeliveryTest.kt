@@ -17,6 +17,7 @@ class LessonNotificationDeliveryTest {
 
     @Test fun successfullyPostedLiveSuppressesStandardAndNormalCompletionIsRemembered() {
         assertEquals(LessonStandardDelivery.WAIT_FOR_LIVE, decide(active()))
+        assertEquals(LessonStandardDelivery.FINISH_LIVE, decide(active(), visible = false, remaining = 0))
         assertEquals(LessonStandardDelivery.DONE, decide(active().copy(phase = LessonLivePhase.COMPLETED), visible = false))
     }
 
@@ -42,8 +43,19 @@ class LessonNotificationDeliveryTest {
     @Test fun endingCountdownDoesNotDelayStandardOrDuplicateAnActiveLive() {
         for (remaining in listOf(-1L, 0L, LESSON_LIVE_START_GRACE_MS)) {
             assertEquals(LessonStandardDelivery.SEND, decide(LessonDeliveryRecord(identity), remaining = remaining))
-            assertEquals(LessonStandardDelivery.WAIT_FOR_LIVE, decide(active(), remaining = remaining))
+            if (remaining > 0) assertEquals(LessonStandardDelivery.WAIT_FOR_LIVE, decide(active(), remaining = remaining))
+            else assertEquals(LessonStandardDelivery.FINISH_LIVE, decide(active(), remaining = remaining))
         }
+    }
+
+    @Test fun updatesExpireAtOriginalTargetAndIdsStaySeparate() {
+        val end = now + 15_000
+        assertEquals(15_000L, liveTimeoutMillis(end, now))
+        assertEquals(50L, liveTimeoutMillis(end, end - 50))
+        assertEquals(0L, liveTimeoutMillis(end, end + 5_481_000))
+        val day = java.time.LocalDate.of(2026, 12, 18)
+        assertEquals(32, (0..15).flatMap { listOf(lessonNotificationId(day, it, true),
+            lessonNotificationId(day, it, false)) }.distinct().size)
     }
 
     @Test fun startingLiveHasBoundedGraceForNotificationRegistration() {
@@ -60,6 +72,8 @@ class LessonNotificationDeliveryTest {
     }
 
     @Test fun successfulStandardPreventsLateLiveAndOtherWorkerCannotTakeOverActiveLive() {
+        assertFalse(active().canPostLive("stale-setting", "late-worker"))
+        assertFalse(active().copy(phase = LessonLivePhase.FAILED).canPostLive(liveSignature, "live-worker"))
         assertFalse(active().copy(standardSent = true).canPostLive(liveSignature, "late-worker"))
         assertFalse(active().canPostLive(liveSignature, "alarm-fallback-worker"))
         assertTrue(active().canPostLive(liveSignature, "live-worker"))
