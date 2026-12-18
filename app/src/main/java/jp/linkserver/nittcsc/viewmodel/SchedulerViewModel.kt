@@ -699,14 +699,21 @@ class SchedulerViewModel(
         }
     }
 
-    fun saveExamPeriodSchedules(
+    suspend fun saveExamPeriodSchedules(
         schedules: List<ExamDayScheduleEntity>,
-        lessons: List<ExamLessonEntity>
-    ) {
-        viewModelScope.launch {
-            repository.saveExamPeriodSchedules(schedules, lessons)
-            _snackbarMessages.emit("テスト時間割を保存しました。")
+        lessons: List<ExamLessonEntity>,
+        expectedSchedules: Map<LocalDate, ExamDayScheduleEntity>,
+        expectedLessons: Map<Pair<LocalDate, Int>, ExamLessonEntity>
+    ): Boolean {
+        val saved = try {
+            repository.saveExamPeriodSchedules(schedules, lessons, expectedSchedules, expectedLessons)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
         }
+        if (saved) _snackbarMessages.emit("テスト時間割を保存しました。")
+        return saved
     }
 
     fun saveExamLessonMemo(date: LocalDate, slotIndex: Int, text: String) {

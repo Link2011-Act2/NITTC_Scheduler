@@ -230,7 +230,7 @@ fun ExamTimetablePeriodListScreen(
     }
 }
 
-private data class ExamSlotDraft(
+internal data class ExamSlotDraft(
     val slotIndex: Int,
     val start: LocalTime,
     val end: LocalTime,
@@ -239,6 +239,26 @@ private data class ExamSlotDraft(
     val location: String,
     val memo: String
 )
+
+internal fun mergeExamDrafts(
+    initial: Map<LocalDate, List<ExamSlotDraft>>,
+    edits: Map<LocalDate, List<ExamSlotDraft>>,
+    bases: Map<LocalDate, List<ExamSlotDraft>> = emptyMap()
+) = initial.mapValues { (date, slots) ->
+    val merged = slots.associateBy { it.slotIndex }.toMutableMap()
+    for (edit in edits[date].orEmpty()) {
+        val current = merged[edit.slotIndex]
+        val base = bases[date]?.firstOrNull { it.slotIndex == edit.slotIndex }
+        // 入力していない項目（時刻や遅れて読み込まれたメモ等）は最新値を使う。
+        merged[edit.slotIndex] = if (current == null || base == null) edit else current.copy(
+            subject = if (edit.subject == base.subject) current.subject else edit.subject,
+            teacher = if (edit.teacher == base.teacher) current.teacher else edit.teacher,
+            location = if (edit.location == base.location) current.location else edit.location,
+            memo = if (edit.memo == base.memo) current.memo else edit.memo
+        )
+    }
+    merged.values.sortedBy { it.slotIndex }
+}
 
 private val ExamDraftsSaver = listSaver<Map<LocalDate, List<ExamSlotDraft>>, Any>(
     save = { draftsByDate ->
@@ -298,16 +318,15 @@ fun ExamTimetableEditorScreen(
     onBackBlockedChange: ((Boolean) -> Unit)? = null,
     onBack: () -> Unit,
     onSave: (List<ExamDayScheduleEntity>, List<ExamLessonEntity>) -> Unit
-) {
+) = androidx.compose.runtime.key(period.label.name, period.startDate.toEpochDay()) {
     val defaultExamName = stringResource(examPeriodTitleRes(period.label))
     val initialExamName = remember(period, existingSchedules) {
         period.dates.firstNotNullOfOrNull { date ->
             existingSchedules[date]?.examName?.trim()?.takeIf { it.isNotBlank() }
         }.orEmpty()
     }
-    var examName by rememberSaveable(period.startDate, initialExamName) {
-        mutableStateOf(initialExamName)
-    }
+    var editedName by rememberSaveable { mutableStateOf<String?>(null) }
+    val examName = editedName ?: initialExamName
     var showExamNameDialog by rememberSaveable { mutableStateOf(false) }
     var examNameDraft by rememberSaveable { mutableStateOf("") }
     val initialDrafts = remember(period, settings, existingSchedules, existingLessons) {
@@ -329,7 +348,7 @@ fun ExamTimetableEditorScreen(
                 }
             } else {
                 generateClassSlots(
-                    periodsPerDay = settings.examPeriodsPerDay,
+                    periodsPerDay = settings.examPeriodsPerDay.coerceAtLeast(1),
                     periodDurationMin = settings.examPeriodDurationMin,
                     breakBetweenPeriodsMin = settings.examBreakBetweenPeriodsMin,
                     lunchBreakMin = settings.examLunchBreakMin,
@@ -343,12 +362,15 @@ fun ExamTimetableEditorScreen(
             }
         }
     }
-    var draftsByDate by rememberSaveable(
-        period,
-        initialDrafts,
-        stateSaver = ExamDraftsSaver
-    ) {
-        mutableStateOf(initialDrafts)
+    // 復元するのは入力したコマだけ。日付と未編集のコマは常に現在の期間から補う。
+    var edits by rememberSaveable(stateSaver = ExamDraftsSaver) {
+        mutableStateOf(emptyMap<LocalDate, List<ExamSlotDraft>>())
+    }
+    var bases by rememberSaveable(stateSaver = ExamDraftsSaver) {
+        mutableStateOf(emptyMap<LocalDate, List<ExamSlotDraft>>())
+    }
+    val draftsByDate = remember(initialDrafts, edits, bases) {
+        mergeExamDrafts(initialDrafts, edits, bases)
     }
     var showDiscardConfirmDialog by rememberSaveable(period.startDate) { mutableStateOf(false) }
     var selectedDateEpochDay by rememberSaveable(period.startDate) {
@@ -356,17 +378,20 @@ fun ExamTimetableEditorScreen(
     }
     val selectedDate = LocalDate.ofEpochDay(selectedDateEpochDay).takeIf(period.dates::contains)
         ?: period.startDate
-    val selectedDrafts = draftsByDate[selectedDate].orEmpty()
+    val selectedDrafts = draftsByDate.getValue(selectedDate)
     val hasUnsavedChanges = examName != initialExamName || draftsByDate != initialDrafts
     fun updateDraft(slotIndex: Int, transform: (ExamSlotDraft) -> ExamSlotDraft) {
-        draftsByDate = draftsByDate.toMutableMap().also { map ->
-            map[selectedDate] = selectedDrafts.map { draft ->
-                if (draft.slotIndex == slotIndex) transform(draft) else draft
-            }
+        val updated = transform(selectedDrafts.first { it.slotIndex == slotIndex })
+        val others = edits[selectedDate].orEmpty().filterNot { it.slotIndex == slotIndex }
+        val initial = initialDrafts.getValue(selectedDate).firstOrNull { it.slotIndex == slotIndex }
+        if (initial != null) {
+            bases = bases + (selectedDate to (bases[selectedDate].orEmpty().filterNot { it.slotIndex == slotIndex } + initial))
         }
+        edits = edits + (selectedDate to if (updated == initial) others else others + updated)
     }
 
     fun saveAll() {
+        if (period.dates.any { draftsByDate[it].isNullOrEmpty() }) return
         val now = System.currentTimeMillis()
         val schedules = period.dates.map { date ->
             val existing = existingSchedules[date]
@@ -426,7 +451,7 @@ fun ExamTimetableEditorScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        examName = examNameDraft.trim()
+                        editedName = examNameDraft.trim().takeUnless { it == initialExamName }
                         showExamNameDialog = false
                     }
                 ) {
@@ -575,7 +600,7 @@ fun ExamTimetableEditorScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    items(draftRows, key = { row -> row.first().slotIndex }) { row ->
+                    items(draftRows, key = { row -> "$selectedDate/${row.first().slotIndex}" }) { row ->
                         EqualHeightEditorRow(
                             items = row,
                             columnCount = columnCount

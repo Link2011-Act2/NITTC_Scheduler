@@ -2058,8 +2058,12 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                             onBack = ::closeExamTimetableEditor,
                             onBackBlockedChange = { if (screen == currentScreenResource) editorBackBlocked = it },
                             onSave = { schedules, lessons ->
-                                viewModel.saveExamPeriodSchedules(schedules, lessons)
-                                closeExamTimetableEditor()
+                                val expected = uiState
+                                appScope.launch {
+                                    if (viewModel.saveExamPeriodSchedules(schedules, lessons, expected.examDaySchedules, expected.examLessons)) {
+                                        if (selectedExamPeriodStartEpochDay == period.startDate.toEpochDay()) closeExamTimetableEditor()
+                                    } else snackbarHostState.showSnackbar(resources.getString(R.string.task_save_error))
+                                }
                             }
                         )
                     }

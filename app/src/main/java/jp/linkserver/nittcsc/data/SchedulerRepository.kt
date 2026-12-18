@@ -619,14 +619,27 @@ class SchedulerRepository(
 
     suspend fun saveExamPeriodSchedules(
         schedules: List<ExamDayScheduleEntity>,
-        lessons: List<ExamLessonEntity>
-    ) {
-        if (schedules.isEmpty()) return
-        db.withTransaction {
+        lessons: List<ExamLessonEntity>,
+        expectedSchedules: Map<LocalDate, ExamDayScheduleEntity>? = null,
+        expectedLessons: Map<Pair<LocalDate, Int>, ExamLessonEntity>? = null
+    ): Boolean {
+        if (schedules.isEmpty()) return false
+        return db.withTransaction {
+            val dates = schedules.map { it.date }.toSet()
+            if (dates.size != schedules.size || lessons.any { it.date !in dates }) return@withTransaction false
+            if (expectedSchedules != null && dao.getExamDaySchedulesOnce().filter { it.date in dates }.associateBy { it.date } !=
+                expectedSchedules.filterKeys { it in dates }) return@withTransaction false
+            if (expectedLessons != null && dao.getExamLessonsOnce().filter { it.date in dates }.associateBy { it.date to it.slotIndex } !=
+                expectedLessons.filterKeys { it.first in dates }) return@withTransaction false
+            val slots = lessons.groupBy { it.date }
+            if (!schedules.all { schedule ->
+                val rows = slots[schedule.date].orEmpty()
+                rows.isNotEmpty() && rows.distinctBy { it.slotIndex }.size == rows.size
+            }) return@withTransaction false
             schedules.forEach { schedule ->
                 dao.upsertExamDaySchedule(schedule)
-                dao.deleteExamLessonsForDate(schedule.date)
             }
+            // 空欄への変更も行として保存し、編集中に追加された別のコマは残す。
             val targetDates = schedules.map { it.date }.toSet()
             val normalizedLessons = lessons
                 .filter { it.date in targetDates }
@@ -635,6 +648,7 @@ class SchedulerRepository(
                 dao.upsertExamLessons(normalizedLessons)
             }
             touchSyncDatasetMeta(DATASET_EXAM_TIMETABLES)
+            true
         }
     }
 
