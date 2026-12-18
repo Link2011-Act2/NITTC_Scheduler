@@ -49,6 +49,7 @@ import jp.linkserver.nittcsc.logic.forExamTimetable
 import jp.linkserver.nittcsc.logic.schoolTermForDate
 import jp.linkserver.nittcsc.sktjf.SktjfDiscoveryResult
 import jp.linkserver.nittcsc.sktjf.SktjfFetchResult
+import jp.linkserver.nittcsc.ui.components.AppLoadingIndicator
 import jp.linkserver.nittcsc.ui.components.AppSettingsCheckboxItem
 import jp.linkserver.nittcsc.ui.components.AppSettingsGroup
 import jp.linkserver.nittcsc.ui.components.AppSettingsItem
@@ -373,7 +374,9 @@ internal fun InitialSetupScreen(
     val bottomBar: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (working && phase !is AutoFillPhase.Importing) {
+                AppLoadingIndicator(Modifier.align(Alignment.CenterHorizontally))
+            }
             error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             if (failed != null && migrating) {
                 Text(stringResource(failed.message), color = MaterialTheme.colorScheme.error)

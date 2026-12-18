@@ -5,6 +5,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.test.core.app.ApplicationProvider
 import android.content.Context
 import androidx.room.Room
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -17,6 +21,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.unit.dp
 import jp.linkserver.nittcsc.R
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
@@ -26,6 +31,7 @@ import jp.linkserver.nittcsc.logic.TimetableTerm
 import jp.linkserver.nittcsc.logic.SchoolTermRef
 import jp.linkserver.nittcsc.logic.LessonWeekRange
 import jp.linkserver.nittcsc.sktjf.*
+import jp.linkserver.nittcsc.ui.theme.AppTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -113,18 +119,34 @@ class SktjfImportDialogTest {
         assertEquals(false, saved?.followDifferentSubject)
     }
 
-    @Test fun loadingShowsCurrentOperation() {
+    @Test fun loadingShowsCurrentOperation() = checkLoading(UiDesignMode.MATERIAL_3)
+
+    @Test fun expressiveLoadingShowsCurrentOperation() = checkLoading(UiDesignMode.MATERIAL_3_EXPRESSIVE)
+
+    private fun checkLoading(mode: UiDesignMode) {
+        val termsReady = CompletableDeferred<Unit>()
         val discovery = CompletableDeferred<SktjfDiscoveryResult>()
-        compose.setContent { MaterialTheme {
+        compose.setContent { AppTheme(mode, dynamicColor = false) {
             SktjfImportDialog(UsageModeEntity(mode = "NITTC"),
                 listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)), 2026,
-                { _, _ -> discovery.await() }, { _, _ -> SktjfFetchResult.ReleaseNotFound }, listTerms,
+                { _, _ -> discovery.await() }, { _, _ -> SktjfFetchResult.ReleaseNotFound },
+                { termsReady.await(); listTerms() },
                 { SktjfPreviewResult.Blocked }, { _, _, _ -> SktjfApplyResult.Blocked }, {}, {})
         } }
+        val loading = compose.onNode(SemanticsMatcher.expectValue(
+            SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo.Indeterminate
+        ))
+        compose.onNodeWithText(text(R.string.sktjf_timeline_loading)).assertExists()
+        loading.assertHeightIsAtLeast(32.dp)
+        termsReady.complete(Unit)
+        compose.waitForIdle()
+        loading.assertDoesNotExist()
         compose.onNodeWithText("配信を確認").performClick()
         compose.onNodeWithText("配信を探しています…").assertExists()
+        loading.assertHeightIsAtLeast(32.dp)
         discovery.complete(SktjfDiscoveryResult.NotPublished)
         compose.waitForIdle()
+        loading.assertDoesNotExist()
         compose.onNodeWithText("この時間割はまだ配信されていません").assertExists()
     }
 

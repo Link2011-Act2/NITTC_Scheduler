@@ -4,14 +4,11 @@ import jp.linkserver.nittcsc.BuildConfig
 import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
@@ -233,10 +230,7 @@ internal fun SktjfAutomaticUpdatePrompt(
             text = {
                 Column {
                     Text(stringResource(message, yearLabel, termLabel))
-                    if (applying) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (progress != 0) Text(stringResource(progress))
-                    }
+                    if (applying) SktjfLoadingStatus(progress)
                 }
             },
             confirmButton = {

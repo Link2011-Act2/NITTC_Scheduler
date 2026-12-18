@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -30,6 +31,7 @@ import jp.linkserver.nittcsc.logic.timetableTermFromSktjfCode
 import jp.linkserver.nittcsc.logic.schoolTermForDate
 import jp.linkserver.nittcsc.logic.sktjfCode
 import jp.linkserver.nittcsc.sktjf.*
+import jp.linkserver.nittcsc.ui.components.AppLoadingIndicator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -345,10 +347,7 @@ internal fun SktjfImportDialog(
                             Text(stringResource(R.string.sktjf_timeline_retry))
                         }
                     }
-                    published == null -> {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(stringResource(R.string.sktjf_timeline_loading), style = MaterialTheme.typography.bodyMedium)
-                    }
+                    published == null -> if (!pending) SktjfLoadingStatus(R.string.sktjf_timeline_loading)
                     published.isEmpty() -> Text(stringResource(R.string.sktjf_timeline_empty))
                     else -> {
                         SktjfTermTimeline(published, recommendedTerm, timelineInput.actualCurrent.academicYear, selectedTerm,
@@ -363,10 +362,7 @@ internal fun SktjfImportDialog(
                     onClick = { fileLauncher.launch(arrayOf("application/json", "application/octet-stream")) }) {
                     Text(stringResource(R.string.sktjf_open_file))
                 }
-                if (pending) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (progress != 0) Text(stringResource(progress), style = MaterialTheme.typography.bodyMedium)
-                }
+                if (pending) SktjfLoadingStatus(progress)
                 if (error != 0) Text(stringResource(error), color = MaterialTheme.colorScheme.error)
             }
         },
@@ -409,6 +405,18 @@ internal fun SktjfImportDialog(
         },
         dismissButton = { TextButton(enabled = !applying, onClick = onDismiss) { Text(stringResource(R.string.nittc_cancel)) } }
     )
+}
+
+@Composable
+internal fun SktjfLoadingStatus(message: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AppLoadingIndicator()
+        if (message != 0) Text(stringResource(message), style = MaterialTheme.typography.bodyMedium)
+    }
 }
 
 @Composable

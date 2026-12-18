@@ -102,7 +102,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
@@ -388,10 +387,22 @@ private val LegacyTaskBadgeRed = Color(0xFFBA1A1A)
 private val LegacyTaskBadgeContainer = Color(0xFF93000A)
 private val LegacyTaskBadgeOnContainer = Color(0xFFFFDAD6)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long = 0L, resumeRequest: Long = 0L) {
     val realState by viewModel.uiState.collectAsState()
+    StartupContent(ready = realState.initialized && realState.settings != null) {
+        SchedulerScreens(viewModel, realState, openTransferRequest, resumeRequest)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SchedulerScreens(
+    viewModel: SchedulerViewModel,
+    realState: SchedulerUiState,
+    openTransferRequest: Long,
+    resumeRequest: Long
+) {
     // 年度切り替えシミュレーション中は、所属・進路の記録だけを仮想的な値に置き換えて通常の画面へ渡す。
     val state = rememberDisplayedUiState(realState)
     val simulation = NittcYearSimulationSession.activeState
@@ -402,12 +413,6 @@ fun NittcSchedulerApp(viewModel: SchedulerViewModel, openTransferRequest: Long =
     val rootContext = LocalContext.current
     val rootScope = rememberCoroutineScope()
     LaunchedEffect(resumeRequest) { skipAutomaticUntilResume = false }
-    if (!state.initialized || state.settings == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            androidx.compose.material3.CircularProgressIndicator()
-        }
-        return
-    }
     state.settings?.pendingLegacyTimetableYear?.let { academicYear ->
         val legacyLessons = remember(state.lessons, academicYear) {
             state.lessons.values.filter { lesson ->

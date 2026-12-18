@@ -122,10 +122,7 @@ internal fun SktjfMergeContent(
                     }
                 }
                 if (error != 0) Text(stringResource(error), color = MaterialTheme.colorScheme.error)
-                if (pending) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (progress != 0) Text(stringResource(progress), style = MaterialTheme.typography.bodyMedium)
-                }
+                if (pending) SktjfLoadingStatus(progress)
                 MergeActions(!pending, onApply, onDismiss)
             }
         }

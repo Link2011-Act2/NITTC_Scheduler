@@ -22,7 +22,9 @@ import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModelFactory
 import jp.linkserver.nittcsc.widget.WidgetUpdateWorker
 import jp.linkserver.nittcsc.widget.WidgetUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val transferOpen = kotlinx.coroutines.flow.MutableStateFlow(0L)
@@ -86,7 +88,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             viewModel.refreshAcademicYear()
             jp.linkserver.nittcsc.reminder.NotificationScheduleCoordinator.refresh(this@MainActivity)
-            WidgetUpdater.updateAll(this@MainActivity)
+            withContext(Dispatchers.IO) { WidgetUpdater.updateAll(this@MainActivity) }
             if (!BuildConfig.LEGACY) viewModel.runAutoSync()
         }
     }
