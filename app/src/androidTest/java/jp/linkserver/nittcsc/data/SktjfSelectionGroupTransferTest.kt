@@ -51,7 +51,7 @@ class SktjfSelectionGroupTransferTest {
     @Test fun migration59To60PreservesExistingData() = runBlocking {
         val context=ApplicationProvider.getApplicationContext<Context>()
         val name="selection-migration-${UUID.randomUUID()}.db"
-        fun open()=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65).build()
+        fun open()=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65, AppDatabase.MIGRATION_65_66).build()
         try {
             val original=open();original.schedulerDao().upsertSettings(SettingsEntity(termStart=date,termEnd=date.plusDays(30)));original.close()
             context.openOrCreateDatabase(name,Context.MODE_PRIVATE,null).use { sql ->
@@ -59,6 +59,7 @@ class SktjfSelectionGroupTransferTest {
                 rebuildLegacySourceTable(sql)
                 rebuildLegacyItemTable(sql, "tasks")
                 rebuildLegacyItemTable(sql, "plans")
+                sql.execSQL("DROP TABLE sync_records")
                 sql.version=59
             }
             val upgraded=open()

@@ -1295,8 +1295,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                     snackbarHostState.showSnackbar(msgTaskCalendarSyncSkipped)
                     pendingTask
                 }
-                viewModel.saveTaskDirect(taskToSave)
-                TaskReminderWorker.syncTaskReminder(context, taskToSave)
+                viewModel.saveTaskCalendarIds(taskToSave)?.let { TaskReminderWorker.syncTaskReminder(context, it) }
             }
         }
 
@@ -1311,8 +1310,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                     snackbarHostState.showSnackbar(msgTaskCalendarSyncSkipped)
                     pendingPlan
                 }
-                viewModel.savePlanDirect(planToSave)
-                PlanReminderWorker.syncPlanReminder(context, planToSave)
+                viewModel.savePlanCalendarIds(planToSave)?.let { PlanReminderWorker.syncPlanReminder(context, it) }
             }
         }
     }
@@ -1359,7 +1357,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                 TaskCalendarSync(context).syncTask(savedTask)
             }
             if (syncedTask != savedTask) {
-                viewModel.saveTaskDirect(syncedTask)
+                viewModel.saveTaskCalendarIds(syncedTask) ?: return savedTask
             } else {
                 syncedTask
             }
@@ -1379,7 +1377,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                 TaskCalendarSync(context).syncPlan(savedPlan)
             }
             if (syncedPlan != savedPlan) {
-                viewModel.savePlanDirect(syncedPlan)
+                viewModel.savePlanCalendarIds(syncedPlan) ?: return savedPlan
             } else {
                 syncedPlan
             }
@@ -2234,7 +2232,6 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                     },
                     onOpenDiscovery = { showSyncDiscovery = true },
                     onOpenNearbySync = { showNearbySync = true },
-                    onToggleTlsSync = viewModel::toggleTlsSync,
                     onPrepareTrustedSync = viewModel::prepareTrustedSync,
                     onApplyPreparedSync = viewModel::applyPreparedSync,
                     onDeleteRegisteredDevice = viewModel::removeTrustedSyncDevice,

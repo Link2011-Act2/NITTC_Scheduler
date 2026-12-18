@@ -29,12 +29,12 @@ internal suspend fun updateQrShareIntegrations(context: Context, repository: Sch
         imported.importedTasks.forEach { task -> attempt {
             val synced = calendar.syncTask(task)
             if (synced.calendarEventId == null) failed = true
-            repository.upsertTask(synced)
+            repository.saveTaskCalendarIds(synced)
         } }
         imported.importedPlans.forEach { plan -> attempt {
             val synced = calendar.syncPlan(plan)
             if (synced.calendarEventId == null) failed = true
-            repository.upsertPlan(synced)
+            repository.savePlanCalendarIds(synced)
         } }
     }
     attempt { TaskReminderWorker.rescheduleAll(context) }

@@ -41,10 +41,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.BufferedReader
+import java.io.BufferedInputStream
 import java.io.BufferedWriter
 import java.io.ByteArrayInputStream
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.io.SequenceInputStream
@@ -79,6 +79,18 @@ import kotlin.math.abs
 import kotlin.coroutines.resume
 import kotlin.text.Charsets.UTF_8
 
+internal fun readSyncLine(input: java.io.InputStream, limit: Int = 32 * 1024 * 1024): String {
+    val source = BufferedInputStream(input)
+    val bytes = ByteArrayOutputStream()
+    while (true) {
+        val value = source.read()
+        if (value == -1 || value == 10) break
+        require(bytes.size() < limit)
+        bytes.write(value)
+    }
+    return bytes.toString("UTF-8")
+}
+
 data class DiscoveredSyncDevice(
     val deviceId: String,
     val userNickname: String,
@@ -99,8 +111,14 @@ data class SyncConflict(
     val localUpdatedAt: Long,
     val remoteUpdatedAt: Long,
     val localDeviceName: String,
-    val remoteDeviceName: String
-)
+    val remoteDeviceName: String,
+    val localRecord: SyncRecordSummary? = null,
+    val remoteRecord: SyncRecordSummary? = null,
+    val categoryCounts: Pair<Int, Int>? = null
+) {
+    val isRecord get() = localRecord != null || remoteRecord != null
+    val needsChoice get() = isRecord || categoryCounts != null
+}
 
 data class PreparedSyncSession(
     val target: DiscoveredSyncDevice,
@@ -147,7 +165,7 @@ class LocalSyncManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private var serverSocket: ServerSocket? = null
-    private var serverSslCtx: SSLContext? = null
+
     private var tcpPort: Int = 0
     private var nsdRegistrationListener: NsdManager.RegistrationListener? = null
     private val _diagnostics = MutableStateFlow(SyncDiagnostics())
@@ -156,10 +174,8 @@ class LocalSyncManager(
     val incomingSyncEvents: SharedFlow<String> = _incomingSyncEvents.asSharedFlow()
     private val usedAuthNonces = ConcurrentHashMap<String, Long>()
     private val authFailureStates = ConcurrentHashMap<String, AuthFailureState>()
-    private val tlsHandshakeFailureStates = ConcurrentHashMap<String, AuthFailureState>()
+
     @Volatile private var cachedServerSslContext: SSLContext? = null
-    @Volatile private var forcePlainServerForCompatibility: Boolean = false
-    @Volatile private var transportSwitchInProgress: Boolean = false
 
     private data class AuthFailureState(
         var firstFailureAt: Long,
@@ -184,8 +200,8 @@ class LocalSyncManager(
         private const val AUTH_FAILURE_WINDOW_MS = 60_000L
         private const val AUTH_FAILURE_LIMIT = 8
         private const val AUTH_BLOCK_MS = 60_000L
-        private const val TLS_HANDSHAKE_FAIL_WINDOW_MS = 20_000L
-        private const val TLS_HANDSHAKE_FAIL_LIMIT = 3
+
+
         private val TLS_PREFERRED_PROTOCOLS = arrayOf("TLSv1.2")
         private val TLS_PREFERRED_CIPHERS = arrayOf(
             "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
@@ -213,23 +229,6 @@ class LocalSyncManager(
         unregisterNsdService()
         appendLog("同期サーバーを停止しました。")
         refreshDiagnostics()
-    }
-
-    fun onTlsSettingChanged(enabled: Boolean) {
-        scope.launch {
-            appendLog("TLS通信設定を${if (enabled) "ON" else "OFF"}に変更しました。")
-            forcePlainServerForCompatibility = false
-            cachedServerSslContext = null
-            runCatching { serverSocket?.close() }
-            serverSocket = null
-            unregisterNsdService()
-            startServerIfNeeded()
-            refreshDiagnostics()
-        }
-    }
-
-    private suspend fun isTlsSyncEnabled(): Boolean {
-        return dao.getSettings()?.enableTlsSync ?: false
     }
 
     suspend fun getProfile(): SyncProfileEntity = withContext(Dispatchers.IO) {
@@ -383,6 +382,7 @@ class LocalSyncManager(
             ?: UUID.randomUUID().toString()
         val request = JSONObject().also {
             it.put("type", "register")
+            it.put(SYNC_PROTOCOL_VERSION_KEY, CURRENT_SYNC_PROTOCOL_VERSION)
             it.put("passwordHash", hashPassword(password))
             it.put("peerDeviceId", localProfile.deviceId)
             it.put("peerUserNickname", localProfile.userNickname)
@@ -393,8 +393,9 @@ class LocalSyncManager(
         }
         var targetHost = device.host
         var targetPort = device.port
+        val pin = dao.getSyncRegisteredDevice(device.deviceId)?.serverCertFingerprint?.takeIf { it.isNotBlank() }
         val (response, certFingerprint) = runCatching {
-            sendRequestWithFingerprint(targetHost, targetPort, request)
+            sendRequestWithFingerprint(targetHost, targetPort, request, pin)
         }.recoverCatching { firstError ->
             appendLog("register接続失敗(${targetHost}:${targetPort})。deviceIdで再探索します: ${firstError.message}")
             val refreshed = refreshHostByDeviceId(device.deviceId, device.port)
@@ -402,7 +403,7 @@ class LocalSyncManager(
             targetHost = refreshed.first
             targetPort = refreshed.second
             appendLog("register再試行先 ${device.host}:${device.port} -> $targetHost:$targetPort")
-            sendRequestWithFingerprint(targetHost, targetPort, request)
+            sendRequestWithFingerprint(targetHost, targetPort, request, pin)
         }.getOrElse { e ->
             return@withContext SyncResult(false, "登録に失敗しました: ${e.message ?: "接続エラー"}")
         }
@@ -660,79 +661,43 @@ class LocalSyncManager(
         session: PreparedSyncSession,
         resolutions: Map<String, SyncChoice>
     ): SyncResult = withContext(Dispatchers.IO) {
+        try {
+            applySession(session, resolutions)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: jp.linkserver.nittcsc.data.StaleSyncSnapshot) {
+            SyncResult(false, appContext.getString(jp.linkserver.nittcsc.R.string.sync_files_changed))
+        } catch (_: Exception) {
+            SyncResult(false, appContext.getString(jp.linkserver.nittcsc.R.string.sync_files_failed))
+        }
+    }
+
+    private suspend fun applySession(session: PreparedSyncSession, resolutions: Map<String, SyncChoice>): SyncResult {
         val localPayload = repository.exportSyncPayload()
         val remotePayload = JSONObject(session.remotePayload)
+        if (session.localOwnersAtPreparation.isBlank() ||
+            !localPayload.ownerDigests().matchesOwnerDigests(JSONObject(session.localOwnersAtPreparation))) {
+            return SyncResult(false, appContext.getString(jp.linkserver.nittcsc.R.string.sync_files_changed))
+        }
         val merged = runCatching {
             buildMergedPayload(localPayload, remotePayload, session.target, resolutions)
         }.getOrElse { error ->
-            return@withContext SyncResult(
-                false,
-                error.message ?: "同期データの互換性を確認できませんでした。"
-            )
+            appendLog("同期内容の照合失敗: ${error.javaClass.simpleName}")
+            return SyncResult(false, if (error is jp.linkserver.nittcsc.data.SyncProtocolMismatchException)
+                error.message.orEmpty() else appContext.getString(jp.linkserver.nittcsc.R.string.sync_files_failed))
         }
         val storedDevice = dao.getSyncRegisteredDevice(session.target.deviceId)
         val expectedFingerprint = storedDevice
             ?.serverCertFingerprint?.takeIf { it.isNotBlank() }
-        var targetHost = session.target.host
-        var targetPort = session.target.port
-        if (merged.allAttachmentRefs().isNotEmpty()) {
-            if (session.localOwnersAtPreparation.isNotBlank() &&
-                !localPayload.ownerDigests().matchesOwnerDigests(JSONObject(session.localOwnersAtPreparation))) {
-                return@withContext SyncResult(false, appContext.getString(jp.linkserver.nittcsc.R.string.sync_files_changed))
-            }
-            val pin = expectedFingerprint ?: session.snapshotFingerprint.takeIf { it.isNotBlank() }
-            if (pin == null) return@withContext SyncResult(false, appContext.getString(jp.linkserver.nittcsc.R.string.sync_files_tls))
-            try {
-                applyWithAttachments(session, targetHost, targetPort, pin, localPayload, merged)
-                updateRegisteredDeviceAfterSync(session.target, merged)
-                return@withContext SyncResult(true, "同期が完了しました。")
-            } catch (e: CancellationException) { throw e }
-              catch (_: Exception) {
-                return@withContext SyncResult(false, appContext.getString(jp.linkserver.nittcsc.R.string.sync_files_failed))
-            } finally { _diagnostics.update { it.copy(attachmentProgress = null, attachmentPercent = null) } }
+        val pin = session.snapshotFingerprint.takeIf { it.isNotBlank() }
+        if (pin == null || expectedFingerprint != null && expectedFingerprint != pin)
+            return SyncResult(false, appContext.getString(jp.linkserver.nittcsc.R.string.sync_files_tls))
+        try {
+            exchangeSession(session, session.target.host, session.target.port, pin, localPayload, merged)
+            return SyncResult(true, appContext.recordSyncResult(localPayload, merged))
+        } finally {
+            _diagnostics.update { it.copy(attachmentProgress = null, attachmentPercent = null) }
         }
-        val applyPayload = JSONObject().also {
-            it.put("type", "apply")
-            it.put(SYNC_PROTOCOL_VERSION_KEY, CURRENT_SYNC_PROTOCOL_VERSION)
-            putAuth(it, session.authMode, session.authValue)
-            it.put("payload", merged)
-        }
-        val applyResponse = runCatching {
-            sendRequest(
-                targetHost,
-                targetPort,
-                applyPayload,
-                expectedFingerprint
-            )
-        }.recoverCatching { firstError ->
-            appendLog("apply送信失敗(${targetHost}:${targetPort})。deviceIdで再探索します: ${firstError.message}")
-            _diagnostics.value = _diagnostics.value.copy(
-                isSearchingForIp = true,
-                searchingForDeviceId = session.target.deviceId
-            )
-            val refreshed = refreshHostByDeviceId(session.target.deviceId, session.target.port)
-                ?: storedDevice?.let {
-                    appendLog("apply: deviceId一致で未検出。端末名/ユーザー名ヒントで再探索します...")
-                    refreshHostByIdentityHint(it)
-                }
-                ?: throw firstError
-            targetHost = refreshed.first
-            targetPort = refreshed.second
-            appendLog("apply再試行先 ${session.target.host}:${session.target.port} -> $targetHost:$targetPort")
-            sendRequest(targetHost, targetPort, applyPayload, expectedFingerprint)
-        }.also {
-            _diagnostics.value = _diagnostics.value.copy(isSearchingForIp = false, searchingForDeviceId = "")
-        }.getOrElse { e ->
-            appendLog("apply送信エラー ${session.target.host}:${session.target.port} - ${e.message}")
-            return@withContext SyncResult(false, "相手端末への反映に失敗しました: ${e.message ?: "接続エラー"}")
-        }
-        if (!applyResponse.optBoolean("ok", false)) {
-            return@withContext SyncResult(false, applyResponse.optString("message", "リモート端末への反映に失敗しました。"))
-        }
-        repository.applySyncPayload(merged)
-        val actualTarget = session.target.copy(host = targetHost, port = targetPort)
-        updateRegisteredDeviceAfterSync(actualTarget, merged)
-        SyncResult(true, "同期が完了しました。")
     }
 
     suspend fun runAutoSync(): SyncResult = withContext(Dispatchers.IO) {
@@ -747,7 +712,8 @@ class LocalSyncManager(
             if (!result.ok || result.session == null) return@forEach
             if (result.conflicts.isNotEmpty()) return@forEach
             val applied = applyPreparedSync(result.session, emptyMap())
-            if (applied.ok) synced++
+            if (!applied.ok) return@withContext applied
+            synced++
         }
         SyncResult(true, if (synced > 0) "$synced 台と自動同期しました。" else "")
     }
@@ -814,7 +780,7 @@ class LocalSyncManager(
         }
         // TOFU: 登録済み端末で初回TLS接続時（アップグレード直後など）にフィンガープリントを保存
         if (expectedFingerprint == null && certFingerprint.isNotBlank() && storedDevice != null) {
-            dao.upsertSyncRegisteredDevice(storedDevice.copy(serverCertFingerprint = certFingerprint))
+            dao.upsertSyncRegisteredDevice(storedDevice.copy(host = targetHost, port = targetPort, serverCertFingerprint = certFingerprint))
             appendLog("TLSフィンガープリントを保存: ${device.deviceName}")
         }
         val remotePayload = remoteResponse.getJSONObject("payload")
@@ -824,13 +790,12 @@ class LocalSyncManager(
         val conflicts = runCatching {
             detectConflicts(localPayload, remotePayload, device.deviceId, forceConflictOnDifference)
         }.getOrElse { error ->
-            return SyncResult(
-                false,
-                error.message ?: "同期データの互換性を確認できませんでした。"
-            )
+            appendLog("同期内容の照合失敗: ${error.javaClass.simpleName}")
+            return SyncResult(false, if (error is jp.linkserver.nittcsc.data.SyncProtocolMismatchException)
+                error.message.orEmpty() else appContext.getString(jp.linkserver.nittcsc.R.string.sync_files_failed))
         }
         val session = PreparedSyncSession(
-            target = device,
+            target = device.copy(host = targetHost, port = targetPort),
             authMode = authMode,
             authValue = authValue,
             remotePayload = remotePayload.toString(),
@@ -872,56 +837,18 @@ class LocalSyncManager(
             resolutions = resolutions
         )
     }
-    private suspend fun updateRegisteredDeviceAfterSync(target: DiscoveredSyncDevice, mergedPayload: JSONObject) {
-        val existing = dao.getSyncRegisteredDevice(target.deviceId) ?: return
-        val meta = mergedPayload.getJSONObject("metadata")
-        val lessonPartitionTimes = runCatching {
-            JSONObject(existing.lastLessonPartitionsSyncAt)
-        }.getOrElse { JSONObject() }
-        mergedPayload.lessonPartitionKeys().forEach { key ->
-            lessonPartitionTimes.put(
-                key,
-                meta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
-            )
-        }
-        dao.upsertSyncRegisteredDevice(
-            existing.copy(
-                userNickname = target.userNickname,
-                deviceName = target.deviceName,
-                host = target.host,
-                port = target.port,
-                lastSeenAt = System.currentTimeMillis(),
-                lastTasksSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_TASKS)?.optLong("updatedAt", existing.lastTasksSyncAt) ?: existing.lastTasksSyncAt,
-                lastPlansSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_PLANS)?.optLong("updatedAt", existing.lastPlansSyncAt) ?: existing.lastPlansSyncAt,
-                lastLessonsSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_LESSONS)?.optLong("updatedAt", existing.lastLessonsSyncAt) ?: existing.lastLessonsSyncAt,
-                lastLessonPartitionsSyncAt = lessonPartitionTimes.toString(),
-                lastDayTypesSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_DAY_TYPES)?.optLong("updatedAt", existing.lastDayTypesSyncAt) ?: existing.lastDayTypesSyncAt,
-                lastLongBreaksSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_LONG_BREAKS)?.optLong("updatedAt", existing.lastLongBreaksSyncAt) ?: existing.lastLongBreaksSyncAt,
-                lastCancelledLessonsSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_CANCELLED_LESSONS)?.optLong("updatedAt", existing.lastCancelledLessonsSyncAt) ?: existing.lastCancelledLessonsSyncAt,
-                lastChangedLessonsSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_CHANGED_LESSONS)?.optLong("updatedAt", existing.lastChangedLessonsSyncAt) ?: existing.lastChangedLessonsSyncAt,
-                lastLessonNotesSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_LESSON_NOTES)?.optLong("updatedAt", existing.lastLessonNotesSyncAt) ?: existing.lastLessonNotesSyncAt,
-                lastExamTimetablesSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_EXAM_TIMETABLES)?.optLong("updatedAt", existing.lastExamTimetablesSyncAt) ?: existing.lastExamTimetablesSyncAt
-            )
-        )
-    }
 
     private suspend fun startServerIfNeeded() {
         if (BuildConfig.LEGACY) return
         if (serverSocket != null) return
-        val tlsEnabled = isTlsSyncEnabled() && !forcePlainServerForCompatibility
-        val sslCtx = if (tlsEnabled) getOrCreateServerSslContextOrNull() else null
-        serverSslCtx = sslCtx
-        val socket = if (sslCtx != null) {
-            runCatching { sslCtx.serverSocketFactory.createServerSocket(DEFAULT_TCP_PORT) }
-                .getOrElse { sslCtx.serverSocketFactory.createServerSocket(0) }
-        } else {
-            runCatching { ServerSocket(DEFAULT_TCP_PORT) }
-                .getOrElse { ServerSocket(0) }
-        }
+        // SKTTP/16では、初期化や証明書検証に失敗しても平文に切り替えない。
+        val sslCtx = getOrCreateServerSslContextOrNull() ?: return
+        val socket = runCatching { sslCtx.serverSocketFactory.createServerSocket(DEFAULT_TCP_PORT) }
+            .getOrElse { sslCtx.serverSocketFactory.createServerSocket(0) }
         configureTlsServerSocket(socket)
         serverSocket = socket
         tcpPort = socket.localPort
-        appendLog("同期サーバー待受開始 port=$tcpPort tls=${sslCtx != null}${if (forcePlainServerForCompatibility) " compat=plain" else ""}")
+        appendLog("同期サーバー待受開始 port=$tcpPort tls=true")
         refreshDiagnostics()
         unregisterNsdService()
         registerNsdService()
@@ -983,7 +910,6 @@ class LocalSyncManager(
                 if (!handshakeOk) {
                     val remoteAddress = client.inetAddress?.hostAddress ?: "unknown"
                     appendLog("TLSハンドシェイク失敗 $remoteAddress")
-                    onTlsHandshakeFailed(remoteAddress)
                     return
                 }
             }
@@ -991,7 +917,7 @@ class LocalSyncManager(
             client.soTimeout = 3_000
             val remoteAddress = client.inetAddress?.hostAddress ?: "unknown"
             val requestText = try {
-                BufferedReader(InputStreamReader(client.getInputStream(), UTF_8)).readLine().orEmpty()
+                readSyncLine(client.getInputStream())
             } catch (_: SocketTimeoutException) {
                 appendLog("受信タイムアウトのため接続を終了しました: $remoteAddress")
                 return
@@ -1000,10 +926,10 @@ class LocalSyncManager(
                 appendLog("非JSONリクエストを無視: $remoteAddress head=${requestText.take(16)}")
                 return
             }
-            val requestType = runCatching { JSONObject(requestText).optString("type", "(不明)") }.getOrDefault("(不明)")
-            appendLog("受信: $remoteAddress type=$requestType")
             val request = JSONObject(requestText)
-            if (request.optString("type") == "apply_files") {
+            val requestType = request.optString("type", "(不明)")
+            appendLog("受信: $remoteAddress type=$requestType")
+            if (request.optString("type") == "exchange") {
                 if (client is SSLSocket) handleAttachmentApply(client, request, remoteAddress)
                 return
             }
@@ -1034,7 +960,7 @@ class LocalSyncManager(
         if (_diagnostics.value.attachmentPercent != percent) _diagnostics.update { it.copy(attachmentPercent = percent) }
     }
 
-    private suspend fun applyWithAttachments(session: PreparedSyncSession, host: String, port: Int,
+    private suspend fun exchangeSession(session: PreparedSyncSession, host: String, port: Int,
         fingerprint: String, local: JSONObject, merged: JSONObject) = coroutineScope {
         Socket().use { raw ->
             val closer = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
@@ -1046,7 +972,7 @@ class LocalSyncManager(
                     socket.soTimeout = 120000
                     configureTlsClientSocket(socket, null)
                     socket.startHandshake()
-                    val header = JSONObject().put("type", "apply_files")
+                    val header = JSONObject().put("type", "exchange")
                         .put(SYNC_PROTOCOL_VERSION_KEY, CURRENT_SYNC_PROTOCOL_VERSION)
                     putAuth(header, session.authMode, session.authValue)
                     socket.outputStream.apply { write(header.toString().toByteArray()); write(10); flush() }
@@ -1054,10 +980,7 @@ class LocalSyncManager(
                     require(wire.readControl().getBoolean("ok"))
                     val base = JSONObject(session.remotePayload).ownerDigests(merged)
                     wire.sendControl(JSONObject().put("payload", merged).put("baseOwners", base))
-                    exchangeSyncAttachments(repository, local, merged, true, wire, ::fileProgress) {
-                        require(wire.readControl().getBoolean("ok"))
-                        repository.applySyncPayload(merged, local.ownerDigests(merged))
-                    }
+                    exchangeAndVerify(repository, local, merged, true, wire, session.target.deviceId, ::fileProgress)
                 }
             } finally { closer.cancel() }
         }
@@ -1075,48 +998,18 @@ class LocalSyncManager(
             val merged = requestBody.getJSONObject("payload")
             val base = requestBody.getJSONObject("baseOwners")
             requireCurrentSyncProtocol(merged)
-            require(merged.allAttachmentRefs().isNotEmpty())
             val local = repository.exportSyncPayload()
             require(local.ownerDigests(merged).matchesOwnerDigests(base))
-            exchangeSyncAttachments(repository, local, merged, false, wire, ::fileProgress) {
-                repository.applySyncPayload(merged, base)
-                _incomingSyncEvents.tryEmit(if (request.optString("authMode") == "trust")
-                    dao.getSyncTrustedPeerByToken(auth.authValue)?.peerDeviceName.orEmpty() else "")
-                wire.sendControl(JSONObject().put("ok", true))
-            }
+            val peer = if (request.optString("authMode") == "trust")
+                dao.getSyncTrustedPeerByToken(auth.authValue) else null
+            exchangeAndVerify(repository, local, merged, false, wire, peer?.peerDeviceId, ::fileProgress)
+            _incomingSyncEvents.tryEmit(peer?.peerDeviceName.orEmpty())
         } catch (e: CancellationException) { throw e }
-          catch (_: Exception) { runCatching { wire.sendControl(JSONObject().put("ok", false)) } }
+          catch (e: Exception) {
+              appendLog("同期適用失敗: ${e.javaClass.simpleName}")
+              runCatching { wire.sendControl(JSONObject().put("ok", false)) }
+          }
         finally { _diagnostics.update { it.copy(attachmentProgress = null, attachmentPercent = null) } }
-    }
-
-    private fun onTlsHandshakeFailed(remoteAddress: String) {
-        if (forcePlainServerForCompatibility) return
-        val now = System.currentTimeMillis()
-        val state = tlsHandshakeFailureStates[remoteAddress]
-        if (state == null || now - state.firstFailureAt > TLS_HANDSHAKE_FAIL_WINDOW_MS) {
-            tlsHandshakeFailureStates[remoteAddress] = AuthFailureState(
-                firstFailureAt = now,
-                failureCount = 1,
-                blockedUntil = 0L
-            )
-            return
-        }
-
-        state.failureCount += 1
-        tlsHandshakeFailureStates[remoteAddress] = state
-        if (state.failureCount < TLS_HANDSHAKE_FAIL_LIMIT || transportSwitchInProgress) return
-
-        transportSwitchInProgress = true
-        forcePlainServerForCompatibility = true
-        appendLog("TLS互換性問題を検出。平文待受へ自動切替します。")
-        scope.launch {
-            runCatching { serverSocket?.close() }
-            serverSocket = null
-            unregisterNsdService()
-            startServerIfNeeded()
-            refreshDiagnostics()
-            transportSwitchInProgress = false
-        }
     }
 
     private suspend fun processRequest(request: JSONObject, remoteAddress: String): JSONObject {
@@ -1155,30 +1048,12 @@ class LocalSyncManager(
                 }
             }
 
-            "apply" -> {
-                val protocolError = runCatching { requireCurrentSyncProtocol(request) }.exceptionOrNull()
-                if (protocolError != null) {
-                    JSONObject().put("ok", false).put("message", protocolError.message)
-                } else {
-                    val auth = validateAuth(request, remoteAddress)
-                    if (auth.authValue == null) {
-                        JSONObject().put("ok", false).put("message", auth.failureMessage ?: authFailureMessage(request))
-                    } else {
-                        val merged = request.getJSONObject("payload")
-                        require(merged.allAttachmentRefs().isEmpty()) { "添付ファイルを受信してください" }
-                        repository.applySyncPayload(merged)
-                        val peerName = if (request.optString("authMode") == "trust") {
-                            val peer = dao.getSyncTrustedPeerByToken(request.optString("authValue"))
-                            peer?.peerDeviceName?.takeIf { it.isNotBlank() }
-                                ?: peer?.peerUserNickname?.takeIf { it.isNotBlank() }
-                        } else null
-                        _incomingSyncEvents.tryEmit(peerName ?: "")
-                        JSONObject().put("ok", true)
-                    }
-                }
-            }
-
             "register" -> {
+                try {
+                    requireCurrentSyncProtocol(request)
+                } catch (e: jp.linkserver.nittcsc.data.SyncProtocolMismatchException) {
+                    return JSONObject().put("ok", false).put("message", e.message)
+                }
                 val profile = ensureProfile()
                 val passwordHash = request.optString("passwordHash")
                 if (profile.passwordHash.isBlank()) {
@@ -1189,6 +1064,14 @@ class LocalSyncManager(
                     val token = UUID.randomUUID().toString()
                     val now = System.currentTimeMillis()
                     val peerDeviceId = request.optString("peerDeviceId")
+                    val existing = dao.getSyncRegisteredDevice(peerDeviceId)
+                    val fingerprint = request.optString("peerCertFingerprint")
+                    val pinned = existing?.serverCertFingerprint?.takeIf { it.isNotBlank() }
+                    if (peerDeviceId.isBlank() || peerDeviceId == profile.deviceId ||
+                        !fingerprint.matches(Regex("[0-9a-f]{64}")) || (pinned != null && pinned != fingerprint)) {
+                        return JSONObject().put("ok", false)
+                            .put("message", appContext.getString(jp.linkserver.nittcsc.R.string.sync_files_tls))
+                    }
                     val peerUserNickname = request.optString("peerUserNickname")
                     val peerDeviceName = request.optString("peerDeviceName")
                     dao.upsertSyncTrustedPeer(
@@ -1211,7 +1094,6 @@ class LocalSyncManager(
                             peerPort in 1..65535 &&
                             peerTrustToken.isNotBlank()
                     if (canRegisterMutually) {
-                        val existing = dao.getSyncRegisteredDevice(peerDeviceId)
                         dao.upsertSyncRegisteredDevice(
                             existing?.copy(
                                 userNickname = peerUserNickname,
@@ -1449,21 +1331,6 @@ class LocalSyncManager(
         }
     }
 
-    /** Android Keystoreが利用できない端末向けのフォールバック（起動時のみ生成、再起動で変わる） */
-    private fun buildInMemorySslContext(): SSLContext {
-        val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
-        val keyPair = kpg.generateKeyPair()
-        val keyStore = KeyStore.getInstance("PKCS12").apply { load(null) }
-        // 自己署名証明書は Android Keystore の証明書を再利用できないため、
-        // フォールバック時は TOFU フィンガープリント検証なしで動作（認証は trustToken に依存）
-        val tmArray = arrayOf<javax.net.ssl.TrustManager>(ACCEPT_ALL_TRUST_MANAGER)
-        val kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm())
-        // ダミーのKeyStoreを使うため、実際にはAndroid内蔵のX509KeyManagerを活用
-        return SSLContext.getInstance("TLS").apply {
-            init(null, tmArray, null)
-        }
-    }
-
     private fun configureTlsServerSocket(socket: ServerSocket) {
         val sslServerSocket = socket as? SSLServerSocket ?: return
         val supportedProtocols = sslServerSocket.supportedProtocols.toSet()
@@ -1559,28 +1426,13 @@ class LocalSyncManager(
                 writer.write(payload.toString())
                 writer.newLine()
                 writer.flush()
-                val response = BufferedReader(InputStreamReader(sslSocket.getInputStream(), UTF_8)).readLine().orEmpty()
+                val response = readSyncLine(sslSocket.getInputStream())
                 appendLog("TLS送信成功 $host:$port ${payload.optString("type")}")
                 if (payload.optString("type") == "hello") {
                     appendLog("hello応答(TLS) $host:$port raw=${response.take(200)}")
                 }
                 if (response.isBlank()) throw IllegalStateException("同期サーバーから空の応答が返りました。")
                 Pair(JSONObject(response), fingerprint)
-            }
-        }
-
-        fun tryPlainRequest(): Pair<JSONObject, String> {
-            val rawSocket = Socket()
-            rawSocket.connect(InetSocketAddress(host, port), 10_000)
-            return rawSocket.use { sock ->
-                sock.soTimeout = 30_000
-                val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), UTF_8))
-                writer.write(payload.toString())
-                writer.newLine()
-                writer.flush()
-                val response = BufferedReader(InputStreamReader(sock.getInputStream(), UTF_8)).readLine().orEmpty()
-                if (response.isBlank()) throw IllegalStateException("同期サーバーから空の応答が返りました。")
-                Pair(JSONObject(response), "")
             }
         }
 
@@ -1604,34 +1456,7 @@ class LocalSyncManager(
             throw ex ?: IllegalStateException("TLS接続に失敗しました。")
         }
 
-        // 設定に応じて優先方式を決めつつ、失敗時は逆方式へ自動フォールバックする
-        val preferTls = isTlsSyncEnabled()
-        var lastError: Throwable? = null
-        val attempts = if (preferTls) listOf("tls", "plain") else listOf("plain", "tls")
-        for (mode in attempts) {
-            when (mode) {
-                "tls" -> {
-                    val tlsResult = runCatching { tryTlsWithRetries() }
-                    if (tlsResult.isSuccess) return tlsResult.getOrThrow()
-                    lastError = tlsResult.exceptionOrNull()
-                    appendLog("TLS通信失敗。平文を試行します。")
-                }
-
-                else -> {
-                    appendLog("平文TCP送信 $host:$port ${payload.optString("type")}")
-                    val plainResult = runCatching { tryPlainRequest() }
-                    if (plainResult.isSuccess) {
-                        if (!preferTls) appendLog("平文通信成功。TLSは未使用。")
-                        return plainResult.getOrThrow()
-                    }
-                    lastError = plainResult.exceptionOrNull()
-                    appendLog("平文通信失敗(${lastError?.javaClass?.simpleName}): ${lastError?.message}")
-                    appendLog("平文通信失敗。TLSを試行します。")
-                }
-            }
-        }
-
-        throw lastError ?: IllegalStateException("同期通信に失敗しました。")
+        return tryTlsWithRetries()
     }
 
     private suspend fun putAuth(payload: JSONObject, authMode: String, authValue: String) {

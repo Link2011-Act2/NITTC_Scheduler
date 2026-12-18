@@ -125,7 +125,6 @@ fun SyncScreen(
     onSaveProfile: (userNickname: String, deviceName: String, password: String, autoSyncEnabled: Boolean, conflictAutoNewerFirst: Boolean) -> Unit,
     onOpenDiscovery: () -> Unit,
     onOpenNearbySync: () -> Unit,
-    onToggleTlsSync: (Boolean) -> Unit,
     onPrepareTrustedSync: suspend (String) -> SyncResult,
     onApplyPreparedSync: suspend (PreparedSyncSession, Map<String, SyncChoice>) -> SyncResult,
     onDeleteRegisteredDevice: suspend (String) -> SyncResult,
@@ -142,7 +141,6 @@ fun SyncScreen(
     var password by remember { mutableStateOf("") }
     var autoSyncEnabled by remember(profile?.autoSyncEnabled) { mutableStateOf(profile?.autoSyncEnabled ?: false) }
     var conflictAutoNewerFirst by remember(profile?.conflictAutoNewerFirst) { mutableStateOf(profile?.conflictAutoNewerFirst ?: false) }
-    val tlsSyncEnabled = state.settings?.enableTlsSync ?: false
 
     // テキスト系フィールドはデバウンス付き自動保存
     LaunchedEffect(userNickname, deviceName) {
@@ -337,7 +335,8 @@ fun SyncScreen(
                             }
                         }
                     }
-                    result.ok && result.session != null && result.conflicts.isNotEmpty() && conflictAutoNewerFirst -> {
+                    result.ok && result.session != null && result.conflicts.isNotEmpty() && conflictAutoNewerFirst &&
+                        result.conflicts.none { it.needsChoice } -> {
                         pendingSession = result.session
                         pendingConflicts = result.conflicts
                         autoNewerConflictPreview = true
@@ -352,7 +351,7 @@ fun SyncScreen(
                         pendingSession = result.session
                         pendingConflicts = result.conflicts
                         autoNewerConflictPreview = false
-                        result.conflicts.forEach { conflictChoices[it.datasetKey] = SyncChoice.LOCAL }
+                        result.conflicts.filterNot { it.needsChoice }.forEach { conflictChoices[it.datasetKey] = SyncChoice.LOCAL }
                         syncStatusByDeviceId[deviceId] = WifiSyncStatus(
                             phase = WifiSyncPhase.CONFLICT,
                             message = "競合を解決してください。"
@@ -719,40 +718,6 @@ fun SyncScreen(
                             }
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(stringResource(R.string.label_enable_tls_sync), fontWeight = FontWeight.SemiBold)
-                                Surface(
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                    shape = MaterialTheme.shapes.small
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.sync_label_experimental),
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                                    )
-                                }
-                            }
-                            Text(
-                                stringResource(R.string.desc_enable_tls_sync),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        AppSwitch(
-                            checked = tlsSyncEnabled,
-                            onCheckedChange = onToggleTlsSync
-                        )
-                    }
                     TextButton(
                         onClick = {
                             onSaveProfile(userNickname, deviceName, password, autoSyncEnabled, conflictAutoNewerFirst)
@@ -1001,12 +966,13 @@ fun SyncScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
+                    SyncRecordPreview(pendingConflicts, conflictChoices)
+                    if (pendingConflicts.none { it.needsChoice }) Text(
                         stringResource(R.string.sync_dialog_conflict_message),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(
+                    if (pendingConflicts.none { it.needsChoice }) TextButton(
                         onClick = {
                             pendingConflicts.forEach { conflict ->
                                 conflictChoices[conflict.datasetKey] =
@@ -1052,23 +1018,25 @@ fun SyncScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(conflict.label, fontWeight = FontWeight.Bold)
+                                SyncRecordDetails(conflict)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val localIsNewer = conflict.localUpdatedAt >= conflict.remoteUpdatedAt
+                                    val comparable = conflict.localUpdatedAt > 0 && conflict.remoteUpdatedAt > 0
+                                    val localIsNewer = comparable && conflict.localUpdatedAt > conflict.remoteUpdatedAt
                                     SyncConflictChip(
                                         label = conflict.localDeviceName,
                                         timestamp = formatTimestamp(conflict.localUpdatedAt),
                                         isNewer = localIsNewer,
-                                        selected = conflictChoices[conflict.datasetKey] != SyncChoice.REMOTE,
+                                        selected = conflictChoices[conflict.datasetKey] == SyncChoice.LOCAL,
                                         onClick = { conflictChoices[conflict.datasetKey] = SyncChoice.LOCAL },
                                         modifier = Modifier.weight(1f)
                                     )
                                     SyncConflictChip(
                                         label = conflict.remoteDeviceName,
                                         timestamp = formatTimestamp(conflict.remoteUpdatedAt),
-                                        isNewer = !localIsNewer,
+                                        isNewer = comparable && conflict.localUpdatedAt < conflict.remoteUpdatedAt,
                                         selected = conflictChoices[conflict.datasetKey] == SyncChoice.REMOTE,
                                         onClick = { conflictChoices[conflict.datasetKey] = SyncChoice.REMOTE },
                                         modifier = Modifier.weight(1f)
@@ -1080,7 +1048,7 @@ fun SyncScreen(
                 }
             },
             confirmButton = {
-                Button(
+                Button(enabled = pendingConflicts.all { it.datasetKey in conflictChoices },
                     onClick = {
                         val session = pendingSession ?: return@Button
                         val resolutions = pendingConflicts.associate {

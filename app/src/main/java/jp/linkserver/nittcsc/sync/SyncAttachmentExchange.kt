@@ -15,13 +15,52 @@ internal interface AttachmentWire {
     suspend fun readFile(store: AttachmentStore, ref: TaskAttachment, session: String)
 }
 
+internal suspend fun exchangeAndVerify(
+    repository: SchedulerRepository, local: JSONObject, merged: JSONObject, initiator: Boolean,
+    wire: AttachmentWire, peerId: String?, progress: (Int, Int) -> Unit
+) {
+    require(merged.has(RECORD_AGREEMENTS) && local.has(RECORD_BASES) && merged.has(RECORD_BASES))
+    for (key in recordDatasets) {
+        merged.getJSONArray(key)
+        local.getJSONArray(key)
+    }
+    val base = withContext(Dispatchers.Default) { local.ownerDigests(merged) }
+    suspend fun exchange(message: JSONObject): JSONObject {
+        return if (initiator) {
+            wire.sendControl(message)
+            wire.readControl()
+        } else wire.readControl().also { wire.sendControl(message) }
+    }
+    exchangeSyncAttachments(repository, local, merged, initiator, wire, progress) {
+        withContext(Dispatchers.IO) { repository.validateSyncPayload(merged, base) }
+        require(exchange(JSONObject().put("type", "ready")).getString("type") == "ready")
+        val proof = withContext(Dispatchers.IO) {
+            repository.applySyncPayload(merged, base)
+            repository.exportSyncPayload().syncProof()
+        }
+        val peer = exchange(JSONObject().put("type", "proof").put("data", proof))
+        require(peer.getString("type") == "proof" && proof.matchesOwnerDigests(peer.getJSONObject("data")))
+        require(exchange(JSONObject().put("type", "verified")).getString("type") == "verified")
+        withContext(Dispatchers.IO) { repository.confirmSync(merged, proof, peerId) }
+    }
+}
+
 internal suspend fun exchangeSyncAttachments(
     repository: SchedulerRepository, local: JSONObject, merged: JSONObject, initiator: Boolean,
     wire: AttachmentWire, progress: (Int, Int) -> Unit = { _, _ -> },
     commit: suspend () -> Unit
 ) {
     val refs = uniqueAttachmentRefs(merged.allAttachmentRefs())
-    if (refs.isEmpty()) { commit(); return }
+    suspend fun confirmSnapshot() {
+        val valid = withContext(Dispatchers.IO) {
+            repository.exportSyncPayload().ownerDigests(merged).matchesOwnerDigests(local.ownerDigests(merged))
+        }
+        wire.sendControl(JSONObject().put("type", "snapshot").put("valid", valid))
+        val peer = wire.readControl()
+        require(peer.getString("type") == "snapshot")
+        if (!valid || !peer.getBoolean("valid")) throw jp.linkserver.nittcsc.data.StaleSyncSnapshot()
+    }
+    if (refs.isEmpty()) { confirmSnapshot(); commit(); return }
     require(refs.size <= 4096 && refs.sumOf { it.size } <= 2L * 1024 * 1024 * 1024)
     val store = requireNotNull(repository.attachmentStore)
     val session = UUID.randomUUID().toString()
@@ -72,6 +111,7 @@ internal suspend fun exchangeSyncAttachments(
         if (initiator) { sendFiles(); readFiles() } else { readFiles(); sendFiles() }
         wire.sendControl(JSONObject().put("type", "files_ready"))
         require(wire.readControl().getString("type") == "files_ready")
+        confirmSnapshot()
         commit()
     } finally {
         withContext(NonCancellable) { store.discard(session); repository.collectUnusedAttachments() }

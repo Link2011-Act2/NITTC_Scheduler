@@ -10,6 +10,27 @@ import java.time.LocalDate
 
 @Dao
 interface SchedulerDao {
+    @Query("SELECT * FROM sync_records WHERE dataset = :dataset ORDER BY uuid")
+    suspend fun syncRecords(dataset: String): List<SyncRecord>
+
+    @Upsert
+    suspend fun upsertSyncRecords(records: List<SyncRecord>)
+
+    @Query("DELETE FROM sync_records")
+    suspend fun clearSyncRecords()
+
+    @Query("SELECT id FROM tasks EXCEPT SELECT rowId FROM sync_records WHERE dataset='tasks'")
+    suspend fun untrackedTasks(): List<Long>
+
+    @Query("SELECT id FROM plans EXCEPT SELECT rowId FROM sync_records WHERE dataset='plans'")
+    suspend fun untrackedPlans(): List<Long>
+
+    @Query("SELECT * FROM sync_records WHERE dataset='tasks' AND rowId IS NOT NULL AND rowId NOT IN (SELECT id FROM tasks)")
+    suspend fun removedTasks(): List<SyncRecord>
+
+    @Query("SELECT * FROM sync_records WHERE dataset='plans' AND rowId IS NOT NULL AND rowId NOT IN (SELECT id FROM plans)")
+    suspend fun removedPlans(): List<SyncRecord>
+
     @Query("SELECT attachments FROM tasks WHERE attachments != '[]'")
     suspend fun taskAttachmentRows(): List<String>
 
@@ -395,6 +416,9 @@ interface SchedulerDao {
     @Upsert
     suspend fun upsertTasks(tasks: List<TaskEntity>)
 
+    @Query("UPDATE tasks SET calendarEventId = :deadline, reminderCalendarEventId = :reminder WHERE id = :id")
+    suspend fun updateTaskCalendarIds(id: Long, deadline: Long?, reminder: Long?): Int
+
     @Query("DELETE FROM tasks WHERE id = :id")
     suspend fun deleteTask(id: Long)
 
@@ -437,6 +461,9 @@ interface SchedulerDao {
     @Upsert
     suspend fun upsertPlans(plans: List<PlanEntity>)
 
+    @Query("UPDATE plans SET calendarEventId = :deadline, reminderCalendarEventId = :reminder WHERE id = :id")
+    suspend fun updatePlanCalendarIds(id: Long, deadline: Long?, reminder: Long?): Int
+
     @Query("DELETE FROM plans WHERE id = :id")
     suspend fun deletePlan(id: Long)
 
@@ -454,6 +481,12 @@ interface SchedulerDao {
 
     @Upsert
     suspend fun upsertSyncProfile(profile: SyncProfileEntity)
+
+    @Query("DELETE FROM sync_dataset_meta WHERE datasetKey LIKE 'record-pending/' || :key || '/%'")
+    suspend fun clearRecordPending(key: String)
+
+    @Query("DELETE FROM sync_records WHERE dataset = :key AND uuid = :uuid")
+    suspend fun deleteRecordMapping(key: String, uuid: String)
 
     @Query("SELECT * FROM sync_dataset_meta")
     suspend fun getAllSyncDatasetMeta(): List<SyncDatasetMetaEntity>

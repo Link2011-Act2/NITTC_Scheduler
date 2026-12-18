@@ -30,7 +30,7 @@ class NittcProfileMigrationTest {
         val name = "calendar-${UUID.randomUUID()}.db"
         suspend fun withDb(block: suspend (AppDatabase) -> Unit) {
             val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_64_65).build()
+                .addMigrations(AppDatabase.MIGRATION_64_65, AppDatabase.MIGRATION_65_66).build()
             try { block(db) } finally { db.close() }
         }
         try {
@@ -41,6 +41,7 @@ class NittcProfileMigrationTest {
                 sql.execSQL("""CREATE TABLE school_calendar_revisions (academicYear INTEGER NOT NULL,
                     term TEXT NOT NULL, classId TEXT NOT NULL, revision TEXT NOT NULL, PRIMARY KEY(academicYear, term))""")
                 sql.execSQL("INSERT INTO school_calendar_revisions VALUES (2026, 'S', '1-1', '2026.S.2.Beta')")
+                sql.execSQL("DROP TABLE sync_records")
                 sql.version = 64
             }
             val restored = SchoolCalendarRevision(2026, "S", "1-1", "2026.S.2.Beta", needsRefresh = true)
@@ -75,12 +76,92 @@ class NittcProfileMigrationTest {
         sql.execSQL("DROP TABLE day_types_v58_fixture")
     }
     // SQLite before 3.35 cannot DROP COLUMN. Rebuild the old table shape using APIs available on API 26.
+    private fun openForMigration(context: Context, name: String) = Room.databaseBuilder(context, AppDatabase::class.java, name)
+        .addMigrations(AppDatabase.MIGRATION_51_52, AppDatabase.MIGRATION_52_53, AppDatabase.MIGRATION_53_54, AppDatabase.MIGRATION_54_55, AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65, AppDatabase.MIGRATION_65_66).build()
+
+    private fun makeLegacyFixture(context: Context, name: String) {
+        // SQLite 3.35以降ではv1.1.1のDBバージョンから通す。
+        context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { sql ->
+            sql.execSQL("DROP TABLE sktjf_selection_groups"); sql.execSQL("DROP TABLE school_vacations")
+            sql.execSQL("DROP TABLE school_calendar_revisions")
+            sql.execSQL("DROP TABLE sync_records")
+            sql.execSQL("DROP TABLE usage_mode"); sql.execSQL("DROP TABLE nittc_profiles"); sql.execSQL("DROP TABLE sktjf_source_state"); sql.execSQL("DROP TABLE sktjf_extra_lessons"); sql.execSQL("DROP TABLE nittc_year_transitions"); rebuildLegacyItemTable(sql, "tasks", true); rebuildLegacyItemTable(sql, "plans", true); removeSchoolEventColumns(sql)
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                sql.execSQL("ALTER TABLE settings DROP COLUMN showSyncButton")
+                sql.execSQL("ALTER TABLE settings DROP COLUMN arrivalTimeAuto")
+                sql.version = 51
+            } else sql.version = 53
+        }
+    }
+
+    @Test fun unchangedLegacyPair() = migratePair(listOf("共通"), listOf("共通"))
+    @Test fun oneLegacyEdit() = migratePair(listOf("編集済み"), listOf("元の内容"))
+    @Test fun conflictingLegacyEdits() = migratePair(listOf("左の編集"), listOf("右の編集"))
+    @Test fun lastLegacyRowDeleted() = migratePair(emptyList(), listOf("片側削除"))
+    @Test fun independentlyCreatedLegacyDuplicates() = migratePair(List(2) { "同名" }, List(2) { "同名" }, false)
+
+    private fun migratePair(left: List<String>, right: List<String>, registered: Boolean = true): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val date = LocalDate.of(2026, 4, 6)
+        val names = List(2) { "migration-${UUID.randomUUID()}.db" }
+        try {
+            for ((side, titles) in listOf(left, right).withIndex()) {
+                openForMigration(context, names[side]).useDatabase { db ->
+                    val dao = db.schedulerDao()
+                    dao.upsertSettings(SettingsEntity(termStart = date, termEnd = date.plusDays(14)))
+                    if (registered) dao.upsertSyncRegisteredDevice(SyncRegisteredDeviceEntity(deviceId = "peer",
+                        lastTasksSyncAt = 100, lastPlansSyncAt = 100))
+                    for ((index, title) in titles.withIndex()) {
+                        val id = 100L * (side + 1) + index
+                        dao.upsertTask(TaskEntity(id = id, title = title, subject = "", dueDate = date, createdDate = date))
+                        dao.upsertPlan(PlanEntity(id = id, title = title, subject = "", dueDate = date, createdDate = date))
+                    }
+                }
+                makeLegacyFixture(context, names[side])
+            }
+            openForMigration(context, names.first()).useDatabase { a ->
+                openForMigration(context, names.last()).useDatabase { b ->
+                    val ra = SchedulerRepository(a, UiDesignPreferences(context))
+                    val rb = SchedulerRepository(b, UiDesignPreferences(context))
+                    val engine = jp.linkserver.nittcsc.sync.SyncPayloadCoordinator()
+                    val x = ra.exportSyncPayload()
+                    val y = rb.exportSyncPayload()
+                    val peer = a.schedulerDao().getSyncRegisteredDevice("peer")
+                    val conflicts = engine.detectConflicts(x, y, peer, false).filter { it.datasetKey in recordDatasets }
+                    assertEquals(if (left == right) 0 else 2, conflicts.size)
+                    for (key in recordDatasets) {
+                        val ids = listOf(a,b).flatMap { it.schedulerDao().syncRecords(key).map { row -> row.uuid } }
+                        assertEquals(left.size + right.size, ids.distinct().size)
+                    }
+                    assertTrue(conflicts.none { it.isRecord })
+                    if (left != right) assertTrue(runCatching { engine.buildMergedPayload(x, y, "peer", emptyMap()) }.isFailure)
+                    val choices = if (left == right) emptyMap() else mapOf("tasks" to jp.linkserver.nittcsc.sync.SyncChoice.LOCAL,
+                        "plans" to jp.linkserver.nittcsc.sync.SyncChoice.REMOTE)
+                    val merged = engine.buildMergedPayload(x, y, "peer", choices)
+                    ra.applySyncPayload(merged, x.ownerDigests())
+                    rb.applySyncPayload(merged, y.ownerDigests())
+                    val proof = ra.exportSyncPayload().syncProof()
+                    assertTrue(proof.matchesOwnerDigests(rb.exportSyncPayload().syncProof()))
+                    ra.confirmSync(merged, proof)
+                    rb.confirmSync(merged, proof)
+                    for (dao in listOf(a.schedulerDao(), b.schedulerDao())) {
+                        assertEquals(left.sorted(), dao.getTasksOnce().map { it.title }.sorted())
+                        assertEquals(right.sorted(), dao.getPlansOnce().map { it.title }.sorted())
+                    }
+                    val after = ra.exportSyncPayload()
+                    val other = rb.exportSyncPayload()
+                    assertTrue(engine.detectConflicts(after, other, peer, true).none { it.datasetKey in recordDatasets })
+                    for (key in recordDatasets) assertEquals(after.getJSONArray(key).toString(), other.getJSONArray(key).toString())
+                }
+            }
+        } finally { names.forEach { context.deleteDatabase(it) } }
+    }
+
     @Test fun migrationPreservesExistingLessonsTasksAndRequiresModeChoice() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "sktjf-migration-${UUID.randomUUID()}.db"
         val date = LocalDate.of(2026, 4, 6)
-        fun open() = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_53_54, AppDatabase.MIGRATION_54_55, AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65).build()
+        fun open() = openForMigration(context, name)
         try {
             val fresh = open()
             assertNull(fresh.schedulerDao().getUsageMode())
@@ -90,12 +171,7 @@ class NittcProfileMigrationTest {
                 aSubject = "", aTeacher = "", bSubject = "", bTeacher = ""))
             fresh.schedulerDao().upsertTask(TaskEntity(id = 93, lessonId = 71, subject = "数学", title = "課題", dueDate = date, createdDate = date))
             fresh.close()
-            // Reconstruct the v53 shape before the source and profile tables were introduced.
-            context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { sql ->
-                sql.execSQL("DROP TABLE sktjf_selection_groups"); sql.execSQL("DROP TABLE school_vacations")
-                sql.execSQL("DROP TABLE school_calendar_revisions")
-                sql.execSQL("DROP TABLE usage_mode"); sql.execSQL("DROP TABLE nittc_profiles"); sql.execSQL("DROP TABLE sktjf_source_state"); sql.execSQL("DROP TABLE sktjf_extra_lessons"); sql.execSQL("DROP TABLE nittc_year_transitions"); rebuildLegacyItemTable(sql, "tasks", true); rebuildLegacyItemTable(sql, "plans", true); removeSchoolEventColumns(sql); sql.version = 53
-            }
+            makeLegacyFixture(context, name)
             val migrated = open()
             try {
                 val mode = migrated.schedulerDao().getUsageMode()
@@ -103,6 +179,13 @@ class NittcProfileMigrationTest {
                 assertTrue(migrated.schedulerDao().getNittcProfilesOnce().isEmpty())
                 assertEquals("数学", migrated.schedulerDao().getLesson(2026, TimetableTerm.FIRST, 1, 0)!!.weeklySubject)
                 assertEquals(71L, migrated.schedulerDao().getTaskById(93)!!.lessonId)
+                val initial = migrated.schedulerDao().syncRecords("tasks").single()
+                assertEquals(93L, initial.rowId)
+                assertTrue(initial.legacy)
+                val repo = SchedulerRepository(migrated, UiDesignPreferences(context))
+                val row = repo.exportSyncPayload().getJSONArray("tasks").getJSONObject(0)
+                assertEquals(initial.uuid, row.getString("syncId"))
+                assertEquals(1, row.getJSONArray("revisions").length())
             } finally { migrated.close() }
         } finally { context.deleteDatabase(name) }
     }
@@ -126,7 +209,7 @@ class NittcProfileMigrationTest {
             val transition = NittcYearTransitionEntity(2028, NittcYearOutcome.GRADUATED.name)
             dao.upsertNittcYearTransitions(listOf(transition))
             val backup = JSONObject(repository.exportAllData())
-            assertEquals(32, backup.getInt("version"))
+            assertEquals(33, backup.getInt("version"))
             assertEquals(0, backup.getJSONArray("schoolVacations").length())
             assertFalse(repository.exportSyncPayload().toString().contains("nittcProfile"))
             assertFalse(repository.exportSyncPayload().toString().contains("nittcYearTransitions"))
@@ -170,10 +253,11 @@ class NittcProfileMigrationTest {
             context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { sql ->
                 sql.execSQL("DROP TABLE sktjf_selection_groups"); sql.execSQL("DROP TABLE school_vacations")
                 rebuildLegacySourceTable(sql)
+                sql.execSQL("DROP TABLE sync_records")
                 sql.execSQL("DROP TABLE nittc_year_transitions"); rebuildLegacyItemTable(sql, "tasks", true); rebuildLegacyItemTable(sql, "plans", true); removeSchoolEventColumns(sql); sql.version = 55
             }
             val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65).build()
+                .addMigrations(AppDatabase.MIGRATION_55_56, AppDatabase.MIGRATION_56_57, AppDatabase.MIGRATION_57_58, AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65, AppDatabase.MIGRATION_65_66).build()
             try {
                 assertEquals(listOf(profile), migrated.schedulerDao().getNittcProfilesOnce())
                 assertEquals("課題", migrated.schedulerDao().getTaskById(93)?.title)
@@ -201,10 +285,11 @@ class NittcProfileMigrationTest {
                 rebuildLegacySourceTable(sql)
                 rebuildLegacyItemTable(sql, "tasks")
                 rebuildLegacyItemTable(sql, "plans")
+                sql.execSQL("DROP TABLE sync_records")
                 sql.version = 58
             }
             val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65).build()
+                .addMigrations(AppDatabase.MIGRATION_58_59, AppDatabase.MIGRATION_59_60, AppDatabase.MIGRATION_60_61, AppDatabase.MIGRATION_61_62, AppDatabase.MIGRATION_62_63, AppDatabase.MIGRATION_63_64, AppDatabase.MIGRATION_64_65, AppDatabase.MIGRATION_65_66).build()
             try {
                 val dao = db.schedulerDao()
                 assertEquals(listOf(manual), dao.getLongBreaksOnce())

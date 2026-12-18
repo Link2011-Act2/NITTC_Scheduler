@@ -20,9 +20,7 @@ import jp.linkserver.nittcsc.data.CURRENT_SYNC_PROTOCOL_VERSION
 import jp.linkserver.nittcsc.data.ownerDigests
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SYNC_PROTOCOL_VERSION_KEY
-import jp.linkserver.nittcsc.data.requireCompatibleSyncProtocols
 import jp.linkserver.nittcsc.data.requireCurrentSyncProtocol
-import jp.linkserver.nittcsc.data.lessonSyncPartition
 import jp.linkserver.nittcsc.data.syncDatasetKeys
 import jp.linkserver.nittcsc.sync.SyncChoice
 import jp.linkserver.nittcsc.sync.SyncConflict
@@ -75,7 +73,6 @@ class NearbySyncManager(
         private val STRATEGY = Strategy.P2P_CLUSTER
         private const val MESSAGE_TYPE_HANDSHAKE = "sync_handshake"
         private const val MESSAGE_TYPE_SYNC = "sync"
-        private const val MESSAGE_TYPE_VERIFY = "sync_verify"
         private const val MESSAGE_TYPE_MERGED = "sync_merged"
         private const val MERGED_WAIT_TIMEOUT_MS = 180_000L
     }
@@ -336,22 +333,29 @@ class NearbySyncManager(
             }
 
             val remotePayload = incoming.getJSONObject("payload")
-            val conflicts = detectNearbyConflicts(localPayload, remotePayload)
+            val peer = repository.registeredPeer(remotePayload.getJSONObject("device").optString("deviceId"))
+            val conflicts = withContext(Dispatchers.Default) {
+                payloadCoordinator.detectConflicts(localPayload, remotePayload, peer, !conflictAutoNewerFirst)
+            }
+            val preview = conflictAutoNewerFirst && conflicts.none { it.needsChoice }
 
             if (conflicts.isNotEmpty()) {
                 if (isInitiator) {
                     // 送信元のみユーザーに競合解決または自動優先内容の確認を委ねる
+                    val (localJson, remoteJson) = withContext(Dispatchers.Default) {
+                        localPayload.toString() to remotePayload.toString()
+                    }
                     _state.value = _state.value.copy(
                         phase = NearbyPhase.CONFLICT,
-                        message = if (conflictAutoNewerFirst) {
+                        message = if (preview) {
                             "新しいデータを優先する内容を確認してください。"
                         } else {
                             "競合があります。"
                         },
                         pendingConflicts = conflicts,
-                        autoNewerConflictPreview = conflictAutoNewerFirst,
-                        pendingLocalPayload = localPayload.toString(),
-                        pendingRemotePayload = remotePayload.toString()
+                        autoNewerConflictPreview = preview,
+                        pendingLocalPayload = localJson,
+                        pendingRemotePayload = remoteJson
                     )
                 } else {
                     // 受信側は送信元の選択結果（確定マージ）を待つ
@@ -359,11 +363,11 @@ class NearbySyncManager(
                         phase = NearbyPhase.SYNCING,
                         message = "相手端末の競合解決を待っています..."
                     )
-                    applyMergedFromPeerAndVerify(endpointId, localPayload)
+                    applyMergedFromPeerAndVerify(endpointId, localPayload, peer?.deviceId)
                 }
             } else {
                 if (isInitiator) applySyncAndVerify(endpointId, localPayload, remotePayload, emptyMap())
-                else applyMergedFromPeerAndVerify(endpointId, localPayload)
+                else applyMergedFromPeerAndVerify(endpointId, localPayload, peer?.deviceId)
             }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) { syncFailed(endpointId, e) }
           catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -372,10 +376,12 @@ class NearbySyncManager(
 
     private fun syncFailed(endpointId: String, error: Exception) {
         if (connection?.endpoint != endpointId) return
+        android.util.Log.w("NearbySync", "同期失敗: ${error.javaClass.simpleName}")
         closeConnection()
         connectionsClient.disconnectFromEndpoint(endpointId)
         _state.value = _state.value.copy(phase = NearbyPhase.ERROR, isError = true,
             message = if (error is jp.linkserver.nittcsc.data.SyncProtocolMismatchException) error.message.orEmpty()
+                      else if (error is jp.linkserver.nittcsc.data.StaleSyncSnapshot) appContext.getString(R.string.sync_files_changed)
                       else appContext.getString(R.string.sync_files_failed))
     }
 
@@ -387,8 +393,9 @@ class NearbySyncManager(
         _state.value = _state.value.copy(phase = NearbyPhase.SYNCING)
         scope.launch {
             try {
-                val local = JSONObject(localStr)
-                val remote = JSONObject(remoteStr)
+                val (local, remote) = withContext(Dispatchers.Default) {
+                    JSONObject(localStr) to JSONObject(remoteStr)
+                }
                 applySyncAndVerify(endpointId, local, remote, resolutions)
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) { syncFailed(endpointId, e) }
           catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -402,21 +409,27 @@ class NearbySyncManager(
         remotePayload: JSONObject,
         resolutions: Map<String, SyncChoice>
     ) {
-        val merged = withContext(Dispatchers.IO) { buildMergeWithResolutions(localPayload, remotePayload, resolutions) }
+        val merged = withContext(Dispatchers.IO) {
+            payloadCoordinator.buildMergedPayload(localPayload, remotePayload,
+                remotePayload.getJSONObject("device").optString("deviceId"), resolutions)
+        }
         wire(endpointId).sendControl(JSONObject().put("type", MESSAGE_TYPE_MERGED).put("payload", merged))
-        transferAndApply(endpointId, localPayload, merged, true)
-        verifyConsistency(endpointId)
+        transferAndApply(endpointId, localPayload, merged, true, remotePayload.getJSONObject("device").optString("deviceId"))
     }
 
-    private suspend fun transferAndApply(endpointId: String, local: JSONObject, merged: JSONObject, initiator: Boolean) {
+    private suspend fun transferAndApply(endpointId: String, local: JSONObject, merged: JSONObject, initiator: Boolean, peerId: String?) {
         requireCurrentSyncProtocol(merged)
         _state.value = _state.value.copy(phase = NearbyPhase.SYNCING)
-        exchangeSyncAttachments(repository, local, merged, initiator, wire(endpointId), { done, total ->
+        exchangeAndVerify(repository, local, merged, initiator, wire(endpointId), peerId) { done, total ->
             _state.value = _state.value.copy(message = appContext.getString(R.string.sync_file_count, done, total))
-        }) { withContext(Dispatchers.IO) { repository.applySyncPayload(merged, local.ownerDigests(merged)) } }
+        }
+        val result = withContext(Dispatchers.Default) { appContext.recordSyncResult(local, merged) }
+        _state.value = _state.value.copy(phase = NearbyPhase.DONE, message = result,
+            pendingConflicts = emptyList(), autoNewerConflictPreview = false,
+            pendingLocalPayload = null, pendingRemotePayload = null)
     }
 
-    private suspend fun applyMergedFromPeerAndVerify(endpointId: String, local: JSONObject) {
+    private suspend fun applyMergedFromPeerAndVerify(endpointId: String, local: JSONObject, peerId: String?) {
         val mergedIncoming = withTimeoutOrNull(MERGED_WAIT_TIMEOUT_MS) {
             wire(endpointId).readControl()
         } ?: throw Exception("タイムアウト: 相手の競合解決結果を受信できませんでした。")
@@ -426,132 +439,9 @@ class NearbySyncManager(
         }
         val mergedPayload = mergedIncoming.getJSONObject("payload")
 
-        transferAndApply(endpointId, local, mergedPayload, false)
+        transferAndApply(endpointId, local, mergedPayload, false, peerId)
 
-        verifyConsistency(endpointId)
     }
 
-    private suspend fun verifyConsistency(endpointId: String) {
-
-        val verifyLocalPayload = withContext(Dispatchers.IO) { repository.exportSyncPayload() }
-        val verifyOutgoing = JSONObject()
-            .put("type", MESSAGE_TYPE_VERIFY)
-            .put("payload", verifyLocalPayload)
-        wire(endpointId).sendControl(verifyOutgoing)
-
-        val verifyIncoming = withTimeoutOrNull(15 * 60_000L) {
-            wire(endpointId).readControl()
-        } ?: throw Exception("タイムアウト: 整合性確認データを受信できませんでした。")
-
-        if (verifyIncoming.optString("type") != MESSAGE_TYPE_VERIFY) {
-            throw Exception("不正な整合性確認データを受信しました。")
-        }
-        val verifyRemotePayload = verifyIncoming.getJSONObject("payload")
-        if (!isConsistentPayload(verifyLocalPayload, verifyRemotePayload)) {
-            throw Exception("整合性確認に失敗しました。再同期してください。")
-        }
-
-        _state.value = _state.value.copy(
-            phase = NearbyPhase.DONE,
-            message = "同期が完了しました。",
-            pendingConflicts = emptyList(),
-            autoNewerConflictPreview = false,
-            pendingLocalPayload = null,
-            pendingRemotePayload = null
-        )
-    }
-
-    private fun isConsistentPayload(local: JSONObject, remote: JSONObject): Boolean {
-        return syncDatasetKeys(local, remote).all { key ->
-            local.has(key) && remote.has(key) &&
-                local.opt(key)?.toString() == remote.opt(key)?.toString()
-        }
-    }
-
-    private fun detectNearbyConflicts(local: JSONObject, remote: JSONObject): List<SyncConflict> {
-        requireCompatibleSyncProtocols(local, remote)
-        val localDeviceName = local.getJSONObject("device").optString("deviceName", "この端末")
-        val remoteDeviceName = remote.getJSONObject("device").optString("deviceName", "相手端末")
-        val localMeta = local.getJSONObject("metadata")
-        val remoteMeta = remote.getJSONObject("metadata")
-        val conflicts = mutableListOf<SyncConflict>()
-        commonDatasets(local, remote).forEach { key ->
-            val localContent = local.opt(key)?.toString() ?: ""
-            val remoteContent = remote.opt(key)?.toString() ?: ""
-            if (localContent == remoteContent) return@forEach
-            val localTs = localMeta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
-            val remoteTs = remoteMeta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
-            // 手動解決モードでは、時刻判定より安全側で「内容差分があれば競合」にする。
-            val shouldFlagConflict = if (!conflictAutoNewerFirst) true else (localTs > 0 && remoteTs > 0)
-            if (shouldFlagConflict) {
-                conflicts += SyncConflict(
-                    datasetKey = key,
-                    label = lessonSyncPartition(key)?.let { partition ->
-                        "${partition.academicYear}年度${if (partition.term.name == "FIRST") "前期" else "後期"}の時間割"
-                    } ?: when (key) {
-                        SchedulerRepository.DATASET_TASKS -> "課題"
-                        SchedulerRepository.DATASET_PLANS -> "予定"
-                        SchedulerRepository.DATASET_LESSONS -> "時間割"
-                        SchedulerRepository.DATASET_DAY_TYPES -> "A/B表"
-                        SchedulerRepository.DATASET_LONG_BREAKS -> "長期休み"
-                        SchedulerRepository.DATASET_CANCELLED_LESSONS -> "休講情報"
-                        SchedulerRepository.DATASET_CHANGED_LESSONS -> "授業変更"
-                        SchedulerRepository.DATASET_LESSON_NOTES -> "授業メモ"
-                        SchedulerRepository.DATASET_EXAM_TIMETABLES -> "テスト時間割"
-                        else -> key
-                    },
-                    localUpdatedAt = localTs,
-                    remoteUpdatedAt = remoteTs,
-                    localDeviceName = localDeviceName,
-                    remoteDeviceName = remoteDeviceName
-                )
-            }
-        }
-        return conflicts
-    }
-
-    private fun buildMergeWithResolutions(
-        local: JSONObject,
-        remote: JSONObject,
-        resolutions: Map<String, SyncChoice> = emptyMap()
-    ): JSONObject {
-        requireCompatibleSyncProtocols(local, remote)
-        val merged = JSONObject(local.toString())
-        val localMeta = local.getJSONObject("metadata")
-        val remoteMeta = remote.getJSONObject("metadata")
-        val newMeta = JSONObject()
-        val commonDatasetKeys = commonDatasets(local, remote).toSet()
-        commonDatasetKeys.forEach { key ->
-            val localTs = localMeta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
-            val remoteTs = remoteMeta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
-            val useRemote = when (
-                resolutions[key]
-                    ?: if (key == SchedulerRepository.DATASET_CANCELLED_LESSONS) resolutions[SchedulerRepository.DATASET_LESSONS] else null
-            ) {
-                SyncChoice.REMOTE -> true
-                SyncChoice.LOCAL -> false
-                null -> remoteTs > localTs
-            }
-            if (useRemote && remote.has(key)) {
-                merged.put(key, remote.get(key))
-                newMeta.put(key, remoteMeta.optJSONObject(key) ?: JSONObject())
-            } else {
-                newMeta.put(key, localMeta.optJSONObject(key) ?: JSONObject())
-            }
-        }
-        syncDatasetKeys(local, remote)
-            .filter { it !in commonDatasetKeys }
-            .forEach { key ->
-                val source = if (local.has(key)) local else remote
-                val sourceMeta = if (source === local) localMeta else remoteMeta
-                if (source.has(key)) merged.put(key, source.get(key))
-                newMeta.put(key, sourceMeta.optJSONObject(key) ?: JSONObject())
-            }
-        merged.put("metadata", newMeta)
-        return merged
-    }
-
-    private fun commonDatasets(local: JSONObject, remote: JSONObject): List<String> {
-        return syncDatasetKeys(local, remote).filter { key -> local.has(key) && remote.has(key) }
-    }
+    private val payloadCoordinator = SyncPayloadCoordinator()
 }

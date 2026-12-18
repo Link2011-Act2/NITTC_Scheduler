@@ -416,7 +416,7 @@ fun NearbySyncScreen(
         !conflictSubmitting
     ) {
         val conflictChoices = remember(nearbyState.pendingConflicts) { mutableStateMapOf<String, SyncChoice>().also { map ->
-            nearbyState.pendingConflicts.forEach { map[it.datasetKey] = SyncChoice.LOCAL }
+            nearbyState.pendingConflicts.filterNot { it.needsChoice }.forEach { map[it.datasetKey] = SyncChoice.LOCAL }
         }}
         AlertDialog(
             onDismissRequest = { /* 競合は必ず解決してもらう */ },
@@ -429,12 +429,13 @@ fun NearbySyncScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
+                    SyncRecordPreview(nearbyState.pendingConflicts, conflictChoices)
+                    if (nearbyState.pendingConflicts.none { it.needsChoice }) Text(
                         stringResource(R.string.sync_dialog_conflict_message),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(
+                    if (nearbyState.pendingConflicts.none { it.needsChoice }) TextButton(
                         onClick = {
                             nearbyState.pendingConflicts.forEach { conflict ->
                                 conflictChoices[conflict.datasetKey] =
@@ -480,23 +481,25 @@ fun NearbySyncScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(conflict.label, fontWeight = FontWeight.Bold)
+                                SyncRecordDetails(conflict)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val localIsNewer = conflict.localUpdatedAt >= conflict.remoteUpdatedAt
+                                    val comparable = conflict.localUpdatedAt > 0 && conflict.remoteUpdatedAt > 0
+                                    val localIsNewer = comparable && conflict.localUpdatedAt > conflict.remoteUpdatedAt
                                     SyncConflictChip(
                                         label = conflict.localDeviceName,
                                         timestamp = formatTimestamp(conflict.localUpdatedAt),
                                         isNewer = localIsNewer,
-                                        selected = conflictChoices[conflict.datasetKey] != SyncChoice.REMOTE,
+                                        selected = conflictChoices[conflict.datasetKey] == SyncChoice.LOCAL,
                                         onClick = { conflictChoices[conflict.datasetKey] = SyncChoice.LOCAL },
                                         modifier = Modifier.weight(1f)
                                     )
                                     SyncConflictChip(
                                         label = conflict.remoteDeviceName,
                                         timestamp = formatTimestamp(conflict.remoteUpdatedAt),
-                                        isNewer = !localIsNewer,
+                                        isNewer = comparable && conflict.localUpdatedAt < conflict.remoteUpdatedAt,
                                         selected = conflictChoices[conflict.datasetKey] == SyncChoice.REMOTE,
                                         onClick = { conflictChoices[conflict.datasetKey] = SyncChoice.REMOTE },
                                         modifier = Modifier.weight(1f)
@@ -508,7 +511,7 @@ fun NearbySyncScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
+                Button(enabled = nearbyState.pendingConflicts.all { it.datasetKey in conflictChoices }, onClick = {
                     val resolutions = nearbyState.pendingConflicts.associate {
                         it.datasetKey to (conflictChoices[it.datasetKey] ?: SyncChoice.LOCAL)
                     }

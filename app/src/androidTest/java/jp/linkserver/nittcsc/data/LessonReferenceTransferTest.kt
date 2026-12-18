@@ -143,13 +143,39 @@ class LessonReferenceTransferTest {
                 .put(SECOND_TERM_START_SYNC_KEY, payload.getString(SECOND_TERM_START_SYNC_KEY))
                 .put(SchedulerRepository.DATASET_TASKS, payload.getJSONArray(SchedulerRepository.DATASET_TASKS))
             targetRepo.applySyncPayload(onlyTasks)
-            assertEquals(171L, to.getTasksOnce().single().lessonId)
+            assertEquals(3, to.getTasksOnce().size)
+            assertEquals(171L, to.getTasksOnce().single { it.title == "受信課題" }.lessonId)
             targetRepo.applySyncPayload(payload)
-            assertEquals(url, to.getTasksOnce().single().submissionUrl)
+            assertEquals(url, to.getTasksOnce().single { it.title == "受信課題" }.submissionUrl)
             assertEquals(url, to.getPlansOnce().single().submissionUrl)
-            assertEquals(171L, to.getTasksOnce().single().lessonId)
+            assertEquals(171L, to.getTasksOnce().single { it.title == "受信課題" }.lessonId)
             assertEquals(171L, to.getPlansOnce().single().lessonId)
             assertEquals("英語II", to.getLesson(2026, TimetableTerm.FIRST, 1, 0)!!.weeklySubject)
         } finally { source.close(); target.close() }
+    }
+
+    @Test fun mergedTasksRetainReferenceEvenWhenPeerTimetableOmitsSlot(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().useDatabase { a ->
+            Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build().useDatabase { b ->
+                val left = SchedulerRepository(a, UiDesignPreferences(context))
+                val right = SchedulerRepository(b, UiDesignPreferences(context))
+                a.schedulerDao().upsertLesson(lesson(71, 1, "数学"))
+                b.schedulerDao().upsertLesson(lesson(81, 2, "英語"))
+                left.upsertTask(TaskEntity(lessonId = 71, subject = "数学", title = "X", dueDate = date, createdDate = date))
+                val x = left.exportSyncPayload()
+                val y = right.exportSyncPayload()
+                val key = LessonSyncPartition(2026, TimetableTerm.FIRST).datasetKey
+                val merged = jp.linkserver.nittcsc.sync.SyncPayloadCoordinator().buildMergedPayload(
+                    x, y, "peer", mapOf(key to jp.linkserver.nittcsc.sync.SyncChoice.REMOTE))
+                left.applySyncPayload(merged, x.ownerDigests())
+                right.applySyncPayload(merged, y.ownerDigests())
+                val peerSlot = b.schedulerDao().getLesson(2026, TimetableTerm.FIRST, 1, 0)!!
+                assertEquals(peerSlot.id, b.schedulerDao().getTasksOnce().single().lessonId)
+                val after = right.exportSyncPayload()
+                assertEquals(merged.getJSONArray("tasks").toString(), after.getJSONArray("tasks").toString())
+                assertEquals(left.exportSyncPayload().getJSONArray(key).toString(), after.getJSONArray(key).toString())
+            }
+        }
     }
 }

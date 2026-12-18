@@ -47,17 +47,18 @@ internal fun JSONArray.readAttachments(): List<TaskAttachment> {
 internal fun JSONObject.attachmentRefs(): List<TaskAttachment> =
     if (has("attachments")) getJSONArray("attachments").readAttachments() else emptyList()
 
-/** A preparation token for each selected whole dataset, independent of local row IDs. */
+/** 課題・予定以外も含め、準備時点からの変更と時間割の増減を検出する。 */
 internal fun JSONObject.ownerDigests(selection: JSONObject = this): JSONObject = JSONObject().also { result ->
-    for (key in listOf("tasks", "plans")) if (selection.has(key)) {
-        val data = getJSONArray(key).toString().toByteArray()
-        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(data)
-        result.put(key, hash.joinToString("") { "%02x".format(it) })
+    for (key in syncDatasetKeys(this, selection) + SECOND_TERM_START_SYNC_KEY + "timedSources" + RECORD_BASES) {
+        if (has(key)) {
+            val meta = optJSONObject("metadata")?.optJSONObject(key)
+            result.put(key, sha256String(get(key).toString() + "\n" + (meta?.toString() ?: "")))
+        }
     }
 }
 
 internal fun JSONObject.matchesOwnerDigests(expected: JSONObject): Boolean =
-    listOf("tasks", "plans").all { opt(it) == expected.opt(it) }
+    length() == expected.length() && keys().asSequence().all { opt(it) == expected.opt(it) }
 
 internal fun JSONObject.allAttachmentRefs(): List<TaskAttachment> = buildList {
     for (key in listOf("tasks", "plans")) {

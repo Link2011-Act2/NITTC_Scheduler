@@ -909,8 +909,6 @@
     <string name="desc_unify_task_plan_view">「課題」「予定」タブを一つのタブに統合します</string>
     <string name="btn_reset_update_dismiss">更新通知の抑止を解除</string>
     <string name="msg_update_dismiss_reset">更新通知の抑止を解除しました。</string>
-    <string name="label_enable_tls_sync">TLS通信を有効化</string>
-    <string name="desc_enable_tls_sync">Wi-Fi同期でTLS暗号化通信を利用します。機種によって動作しない場合があり、まだ検証中です。</string>
     <string name="label_local_ai_import">AI画像インポート</string>
     <string name="desc_local_ai_import">スマホ内でローカルAIを動かし、時間割の画像から自動でインポートすることができます。\n⚠️非常に大きな負荷がかかるため、機種によってはアプリがクラッシュする可能性があります</string>
     <string name="label_natural_language_task_add">自然文で課題を追加</string>
@@ -1502,9 +1500,22 @@
     <string name="backup_save_file">ファイルに保存</string>
     <string name="backup_saved">バックアップを保存しました</string>
     <string name="backup_restored">バックアップを復元しました</string>
-    <string name="sync_files_tls">添付ファイルの同期には両方の端末でTLSを有効にしてください</string>
+    <string name="sync_files_tls">接続先を確認できません。端末を登録し直してください</string>
     <string name="sync_files_failed">同期に失敗しました。接続と空き容量を確認してください</string>
     <string name="sync_file_count">添付ファイルを転送中（%1$d / %2$d）</string>
-    <string name="sync_files_changed">課題または予定が変更されました。もう一度同期してください</string>
+    <string name="sync_files_changed">データが変更されました。もう一度同期してください</string>
+    <string name="sync_record_result">同期しました。課題・予定の追加 %1$d件、更新 %2$d件、削除 %3$d件、維持 %4$d件</string>
+    <string name="sync_record_review">両端末に残す内容を選んでください。選ばなかった変更は失われます。</string>
+    <string name="sync_category_counts">%1$s %2$d件・%3$s %4$d件\n選ばなかった端末の内容は置き換わります。</string>
+    <string name="sync_record_delete">削除</string>
+    <string name="sync_record_done">完了</string>
+    <string name="sync_record_open">未完了</string>
+    <string name="sync_record_reminder">通知 %1$s</string>
+    <string name="sync_record_choices">選択した課題・予定の変更（この端末）\n追加 %1$d件、更新 %2$d件、削除 %3$d件、維持 %4$d件</string>
+    <string name="sync_record_teacher">教員も一致</string>
+    <string name="sync_record_slot">%1$s %2$d限</string>
+    <string name="sync_different_files">添付ファイルが異なります</string>
+    <string name="sync_different_extra">関連する追加授業が異なります</string>
+    <string name="sync_record_side">%1$s　%2$s</string>
     <string name="sync_file_percent">添付ファイルを転送中（%1$d%%）</string>
 </resources>

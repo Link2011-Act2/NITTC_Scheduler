@@ -22,7 +22,7 @@ internal class SchedulerDataTransfer(
 
     private companion object {
         val EXTRA_LESSON_ID = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-        const val CURRENT_EXPORT_VERSION = 32
+        const val CURRENT_EXPORT_VERSION = 33
         const val MIN_SUPPORTED_IMPORT_VERSION = 1
         const val DATASET_TASKS = SchedulerRepository.DATASET_TASKS
         const val DATASET_PLANS = SchedulerRepository.DATASET_PLANS
@@ -300,6 +300,8 @@ internal class SchedulerDataTransfer(
             }
         })
 
+        dao.exportRecords(root, DATASET_TASKS, tasks.map { it.id }, tasks.map { it.updatedAt }, backup = true)
+        dao.exportRecords(root, DATASET_PLANS, plans.map { it.id }, plans.map { it.updatedAt }, backup = true)
         return root
     }
 
@@ -317,7 +319,8 @@ internal class SchedulerDataTransfer(
             val term = when (it.term) { "S" -> TimetableTerm.FIRST; "F" -> TimetableTerm.SECOND; else -> error("Invalid term") }
             LessonSyncPartition(it.academicYear, term).datasetKey
         }
-        val timedReplacements = dao.getSktjfSourceStates().filter { decodeReplacedTimedSlots(it.replacedTimedSlotsJson).isNotEmpty() }.groupBy {
+        val sourceStates = dao.getSktjfSourceStates()
+        val timedReplacements = sourceStates.filter { decodeReplacedTimedSlots(it.replacedTimedSlotsJson).isNotEmpty() }.groupBy {
             val term = if (it.term == "S") TimetableTerm.FIRST else TimetableTerm.SECOND
             LessonSyncPartition(it.academicYear, term).datasetKey
         }
@@ -331,7 +334,6 @@ internal class SchedulerDataTransfer(
         val examDaySchedules = dao.getExamDaySchedulesOnce()
         val examLessons = dao.getExamLessonsOnce()
         val profile = dao.getSyncProfile()
-        val now = System.currentTimeMillis()
         val datasetMetaByKey = dao.getAllSyncDatasetMeta().associateBy { it.datasetKey }
         val lessonPartitionKeys = (
             lessonGroups.keys + extraGroups.keys + selectionGroups.keys + timedReplacements.keys + datasetMetaByKey.keys.filter { lessonSyncPartition(it) != null }
@@ -347,11 +349,16 @@ internal class SchedulerDataTransfer(
             d.put("deviceName", profile?.deviceName ?: "")
         })
 
+        // 時限置換の受け入れ可否だけを共有し、公式データの出所は移送しない。
+        root.put("timedSources", org.json.JSONArray(sourceStates.map {
+            val term = if (it.term == "S") TimetableTerm.FIRST else TimetableTerm.SECOND
+            LessonSyncPartition(it.academicYear, term).datasetKey + "/" + it.classId
+        }.sorted()))
         val meta = org.json.JSONObject()
         (SYNC_DATASET_KEYS.filter { it != DATASET_LESSONS } + lessonPartitionKeys).forEach { key ->
             val datasetMeta = datasetMetaByKey[key]
             meta.put(key, org.json.JSONObject().also { m ->
-                m.put("updatedAt", datasetMeta?.lastUpdatedAt?.takeIf { it > 0L } ?: now)
+                m.put("updatedAt", datasetMeta?.lastUpdatedAt ?: 0L)
                 m.put("updatedByDeviceId", datasetMeta?.lastUpdatedByDeviceId ?: (profile?.deviceId ?: ""))
             })
         }
@@ -519,18 +526,32 @@ internal class SchedulerDataTransfer(
             })
         })
 
+        dao.exportRecords(root, DATASET_TASKS, tasks.map { it.id }, tasks.map { it.updatedAt }, backup = false)
+        dao.exportRecords(root, DATASET_PLANS, plans.map { it.id }, plans.map { it.updatedAt }, backup = false)
+        dao.exportRecordBases(root, datasetMetaByKey)
         root
     }
 
-    suspend fun applySyncPayload(payload: org.json.JSONObject) {
+    suspend fun applySyncPayload(incoming: org.json.JSONObject, current: org.json.JSONObject?, calendar: SyncCalendarChanges) {
+        val touchedDatasets = mutableSetOf<String>()
+        val payload = if (current == null) incoming else {
+            val delta = org.json.JSONObject()
+            val datasets = syncDatasetKeys(incoming).toSet()
+            for (key in incoming.keys()) {
+                if (key in datasets && current.opt(key)?.toString() == incoming.get(key).toString()) {
+                    // 同じ授業・予定は再登録しない。最終同期の記録だけを揃える。
+                    touchedDatasets += key
+                } else delta.put(key, incoming.get(key))
+            }
+            delta
+        }
         requireCurrentSyncProtocol(payload)
         val settings = dao.getSettings()
         require(
             payload.optString(SECOND_TERM_START_SYNC_KEY) ==
                 "${settings?.secondTermStartMonth ?: 10}-${settings?.secondTermStartDay ?: 1}"
         ) { "後期開始日の設定が端末間で異なります。両方の端末で同じ日付を設定してください。" }
-        repository.verifyAttachmentFiles(uniqueAttachmentRefs(payload.allAttachmentRefs()))
-        val touchedDatasets = mutableSetOf<String>()
+        repository.verifyAttachmentFiles(uniqueAttachmentRefs(incoming.allAttachmentRefs()))
 
         // 授業の再リンクは置き換えた学期だけ。日程の置換は授業IDに影響しない。
         val partitions = payload.lessonPartitionKeys().sorted()
@@ -590,6 +611,9 @@ internal class SchedulerDataTransfer(
             val selections = SktjfSelectionGroupBackup.decode(selectionRecords)
             val termCode = if (partition.term == TimetableTerm.FIRST) "S" else "F"
             val localStates = dao.getSktjfSourceStatesForPartition(partition.academicYear, termCode)
+            require(timedReplacements.keys.all { id -> localStates.any { it.classId == id } }) {
+                "先に両端末で同じ公式時間割を取り込んでください。"
+            }
             if (localStates.isNotEmpty()) dao.upsertSktjfSourceStates(localStates.map {
                 it.copy(requiresRelinking = true, replacedTimedSlotsJson = timedReplacements[it.classId] ?: "[]")
             })
@@ -661,30 +685,55 @@ internal class SchedulerDataTransfer(
             dao.replaceCalendarDays(dao.getDayTypesOnce(), incoming)
         }
 
-        val syncedLessonsByKey = dao.getLessonsOnce().associateBy { it.lessonKey() }
+        // 差分から外れた学期でも、統合後の課題・予定が参照する空きコマを両端末で確保する。
+        val syncedLessonsByKey = dao.getLessonsOnce().associateBy { it.lessonKey() }.toMutableMap()
+        val extraIds = dao.getSktjfExtraLessons().mapTo(hashSetOf()) { it.id }
+        for (key in recordDatasets) {
+            val rows = incoming.optJSONArray(key) ?: continue
+            for (index in 0 until rows.length()) {
+                val row = rows.getJSONObject(index)
+                if (row.has("extraLessonId")) require(row.getString("extraLessonId") in extraIds) {
+                    "課題・予定に関連する追加授業がありません。時間割の選択を確認してください。"
+                }
+                if (!row.has("lessonReference")) continue
+                val ref = requireNotNull(lessonReferenceFromJson(row.getJSONObject("lessonReference")))
+                if (ref in syncedLessonsByKey) continue
+                require(ref.dayOfWeek in 1..5)
+                val empty = LessonEntity(academicYear = ref.academicYear, timetableTerm = ref.timetableTerm,
+                    dayOfWeek = ref.dayOfWeek, slotIndex = ref.slotIndex, mode = LessonMode.WEEKLY,
+                    weeklySubject = "", weeklyTeacher = "", aSubject = "", aTeacher = "", bSubject = "", bTeacher = "")
+                dao.upsertLesson(empty)
+                syncedLessonsByKey[ref] = checkNotNull(dao.getLesson(ref.academicYear, ref.timetableTerm, ref.dayOfWeek, ref.slotIndex))
+            }
+        }
         payload.optJSONArray(DATASET_TASKS)?.let { arr ->
             touchedDatasets += DATASET_TASKS
-            dao.deleteAllTasks()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
+            val existing = dao.getTasksOnce().associateBy { it.id }
+            dao.applyRecords("tasks", arr, incoming.agreement("tasks") != null, { id ->
+                existing[id]?.let { calendar.deleted(it.calendarEventId, it.reminderCalendarEventId) }
+                dao.deleteTask(id)
+            }) { obj, id ->
+                val previous = existing[id]
                 val dueDate = LocalDate.parse(obj.getString("dueDate"))
-                val createdDate = runCatching { java.time.LocalDate.parse(obj.optString("createdDate")) }.getOrElse { LocalDate.now() }
+                val createdDate = LocalDate.parse(obj.getString("createdDate"))
                 val completedDate = if (obj.has("completedDate")) runCatching { java.time.LocalDate.parse(obj.optString("completedDate")) }.getOrNull() else null
                 val reminderDate = if (obj.has("reminderDate")) runCatching { java.time.LocalDate.parse(obj.optString("reminderDate")) }.getOrNull() else null
-                dao.upsertTask(TaskEntity(
+                val next = TaskEntity(
+                    id = id ?: 0L,
+                    calendarEventId = previous?.calendarEventId,
                     lessonId = lessonReferenceFromJson(obj.optJSONObject("lessonReference"))?.let { syncedLessonsByKey[it]?.id },
                     extraLessonId = obj.optString("extraLessonId", "").takeIf { EXTRA_LESSON_ID.matches(it) },
                     subject = obj.optString("subject", ""),
-                    teacher = obj.optString("teacher", "").takeIf { it.isNotBlank() },
+                    teacher = if (obj.has("teacher")) obj.getString("teacher") else null,
                     title = obj.optString("title", ""),
-                    description = obj.optString("description", "").takeIf { it.isNotBlank() },
+                    description = if (obj.has("description")) obj.getString("description") else null,
                     dueDate = dueDate,
                     dueHour = obj.optInt("dueHour", 23),
                     dueMinute = obj.optInt("dueMinute", 59),
                     isCompleted = obj.optBoolean("isCompleted", false),
                     completedDate = completedDate,
                     createdDate = createdDate,
-                    updatedAt = System.currentTimeMillis(),
+                    updatedAt = obj.getLong("updatedAt"),
                     priority = obj.optInt("priority", 0),
                     useTeacherMatching = obj.optBoolean("useTeacherMatching", false),
                     reminderEnabled = obj.optBoolean("reminderEnabled", false),
@@ -693,34 +742,44 @@ internal class SchedulerDataTransfer(
                     submissionUrl = obj.submissionUrl(),
                     attachments = obj.attachmentRefs(),
                     reminderMinute = obj.optInt("reminderMinute", 0),
-                    reminderCalendarEventId = null
-                ))
+                    reminderCalendarEventId = previous?.reminderCalendarEventId
+                )
+                if (previous != next) {
+                    if (next.calendarEventId != null || next.reminderCalendarEventId != null) calendar.tasks += next
+                    val inserted = dao.upsertTask(next)
+                    id ?: inserted
+                } else previous.id
             }
         }
 
         payload.optJSONArray(DATASET_PLANS)?.let { arr ->
             touchedDatasets += DATASET_PLANS
-            dao.deleteAllPlans()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
+            val existing = dao.getPlansOnce().associateBy { it.id }
+            dao.applyRecords("plans", arr, incoming.agreement("plans") != null, { id ->
+                existing[id]?.let { calendar.deleted(it.calendarEventId, it.reminderCalendarEventId) }
+                dao.deletePlan(id)
+            }) { obj, id ->
+                val previous = existing[id]
                 val dueDate = LocalDate.parse(obj.getString("dueDate"))
-                val createdDate = runCatching { java.time.LocalDate.parse(obj.optString("createdDate")) }.getOrElse { LocalDate.now() }
+                val createdDate = LocalDate.parse(obj.getString("createdDate"))
                 val completedDate = if (obj.has("completedDate")) runCatching { java.time.LocalDate.parse(obj.optString("completedDate")) }.getOrNull() else null
                 val reminderDate = if (obj.has("reminderDate")) runCatching { java.time.LocalDate.parse(obj.optString("reminderDate")) }.getOrNull() else null
-                dao.upsertPlan(PlanEntity(
+                val next = PlanEntity(
+                    id = id ?: 0L,
+                    calendarEventId = previous?.calendarEventId,
                     lessonId = lessonReferenceFromJson(obj.optJSONObject("lessonReference"))?.let { syncedLessonsByKey[it]?.id },
                     extraLessonId = obj.optString("extraLessonId", "").takeIf { EXTRA_LESSON_ID.matches(it) },
                     subject = obj.optString("subject", ""),
-                    teacher = obj.optString("teacher", "").takeIf { it.isNotBlank() },
+                    teacher = if (obj.has("teacher")) obj.getString("teacher") else null,
                     title = obj.optString("title", ""),
-                    description = obj.optString("description", "").takeIf { it.isNotBlank() },
+                    description = if (obj.has("description")) obj.getString("description") else null,
                     dueDate = dueDate,
                     dueHour = obj.optInt("dueHour", 23),
                     dueMinute = obj.optInt("dueMinute", 59),
                     isCompleted = obj.optBoolean("isCompleted", false),
                     completedDate = completedDate,
                     createdDate = createdDate,
-                    updatedAt = System.currentTimeMillis(),
+                    updatedAt = obj.getLong("updatedAt"),
                     priority = obj.optInt("priority", 0),
                     useTeacherMatching = obj.optBoolean("useTeacherMatching", false),
                     reminderEnabled = obj.optBoolean("reminderEnabled", false),
@@ -729,8 +788,13 @@ internal class SchedulerDataTransfer(
                     submissionUrl = obj.submissionUrl(),
                     attachments = obj.attachmentRefs(),
                     reminderMinute = obj.optInt("reminderMinute", 0),
-                    reminderCalendarEventId = null
-                ))
+                    reminderCalendarEventId = previous?.reminderCalendarEventId
+                )
+                if (previous != next) {
+                    if (next.calendarEventId != null || next.reminderCalendarEventId != null) calendar.plans += next
+                    val inserted = dao.upsertPlan(next)
+                    id ?: inserted
+                } else previous.id
             }
         }
 
@@ -859,6 +923,26 @@ internal class SchedulerDataTransfer(
         }
 
         val normalizedRoot = normalizeImportRoot(root, importVersion)
+        if (importVersion >= 33) {
+            // 空配列は明示的な置換。必須の配列がない場合や型が違う場合は全削除前に拒否。
+            for (key in listOf("lessons", "longBreaks", "dayTypes", "cancelledLessons", "changedLessons",
+                "lessonNotes", "examDaySchedules", "examLessons", "lessonNotificationExclusions",
+                "sktjfSourceState", "sktjfExtraLessons", "sktjfSelectionGroups", "nittcYearTransitions", "schoolVacations")) {
+                normalizedRoot.getJSONArray(key)
+            }
+            for (key in recordDatasets) {
+                val seen = hashSetOf<String>()
+                for (deleted in listOf(false, true)) {
+                    val rows = normalizedRoot.getJSONArray(if (deleted) "${key}Deleted" else key)
+                    for (i in 0 until rows.length()) {
+                        val row = rows.getJSONObject(i)
+                        row.validateRecord()
+                        row.recordHistory()
+                        require(row.optBoolean("deleted") == deleted && seen.add(row.getString("syncId")))
+                    }
+                }
+            }
+        }
         require(!requireSettings || normalizedRoot.optJSONObject("settings") != null)
         require(importVersion < 21 || normalizedRoot.has("nittcYearTransitions"))
         // Older backups lack this section; preserve any local mode and profile history.
@@ -1076,7 +1160,7 @@ internal class SchedulerDataTransfer(
                         reminderCalendarEventId = null
                     )
                     taskLessonReferences += lessonReferenceFromJson(obj.optJSONObject("lessonReference"))
-                } catch (e: Exception) { if (verifiedAttachments != null) throw e }
+                } catch (e: Exception) { if (verifiedAttachments != null || importVersion >= 33) throw e }
             }
         }
 
@@ -1115,7 +1199,7 @@ internal class SchedulerDataTransfer(
                         reminderCalendarEventId = null
                     )
                     planLessonReferences += lessonReferenceFromJson(obj.optJSONObject("lessonReference"))
-                } catch (e: Exception) { if (verifiedAttachments != null) throw e }
+                } catch (e: Exception) { if (verifiedAttachments != null || importVersion >= 33) throw e }
             }
         }
 
@@ -1213,6 +1297,15 @@ internal class SchedulerDataTransfer(
             }
         }
 
+        if (importVersion >= 33) {
+            for ((key, rows) in listOf(
+                "dayTypes" to dayTypeEntities, "cancelledLessons" to cancelledLessonEntities,
+                "changedLessons" to changedLessonEntities, "lessonNotes" to lessonNoteEntities,
+                "examDaySchedules" to examDayScheduleEntities, "examLessons" to examLessonEntities,
+                "lessonNotificationExclusions" to lessonNotificationExclusionEntities
+            )) require(normalizedRoot.getJSONArray(key).length() == rows.size)
+            require(lessonEntities.distinctBy { it.lessonKey() }.size == lessonEntities.size)
+        }
         db.withTransaction {
             if (verifiedAttachments != null) {
                 repository.verifyAttachmentFiles(taskEntities.flatMap { it.attachments } + planEntities.flatMap { it.attachments })
@@ -1265,15 +1358,36 @@ internal class SchedulerDataTransfer(
             dao.invalidateAllSchoolCalendars()
             if (dayTypeEntities.isNotEmpty()) dao.upsertDayTypes(dayTypeEntities)
 
+            val records = mutableListOf<SyncRecord>()
+            val previousRecords = recordDatasets.flatMap { dao.syncRecords(it) }
+            dao.clearSyncRecords()
             dao.deleteAllTasks()
-            if (taskEntities.isNotEmpty()) dao.upsertTasks(taskEntities.mapIndexed { index, task ->
-                task.copy(lessonId = taskLessonReferences[index]?.let { restoredLessonsByKey[it]?.id })
-            })
-
+            taskEntities.forEachIndexed { index, task ->
+                val row = normalizedRoot.getJSONArray("tasks").getJSONObject(index)
+                val id = dao.upsertTask(task.copy(lessonId = taskLessonReferences[index]?.let { restoredLessonsByKey[it]?.id },
+                    updatedAt = row.optLong("updatedAt")))
+                if (importVersion >= 33) records += row.asRecord("tasks", id)
+            }
             dao.deleteAllPlans()
-            if (planEntities.isNotEmpty()) dao.upsertPlans(planEntities.mapIndexed { index, plan ->
-                plan.copy(lessonId = planLessonReferences[index]?.let { restoredLessonsByKey[it]?.id })
-            })
+            planEntities.forEachIndexed { index, plan ->
+                val row = normalizedRoot.getJSONArray("plans").getJSONObject(index)
+                val id = dao.upsertPlan(plan.copy(lessonId = planLessonReferences[index]?.let { restoredLessonsByKey[it]?.id },
+                    updatedAt = row.optLong("updatedAt")))
+                if (importVersion >= 33) records += row.asRecord("plans", id)
+            }
+            if (importVersion >= 33) {
+                for (key in recordDatasets) {
+                    val deleted = normalizedRoot.getJSONArray("${key}Deleted")
+                    for (i in 0 until deleted.length()) records += deleted.getJSONObject(i).asRecord(key, null)
+                }
+                require(records.distinctBy { it.dataset to it.uuid }.size == records.size)
+                dao.upsertSyncRecords(restoredRecords(previousRecords, records))
+            } else {
+                recordDatasets.forEach { seedLegacyRecords(db.openHelper.writableDatabase, it, previousRecords) }
+                dao.upsertSyncRecords(previousRecords.filter { it.rowId == null })
+            }
+
+            for (key in recordDatasets) dao.resetRecordBasis(key, if (importVersion >= 33) RESTORED else UNBASED)
 
             dao.deleteAllCancelledLessons()
             if (cancelledLessonEntities.isNotEmpty()) {

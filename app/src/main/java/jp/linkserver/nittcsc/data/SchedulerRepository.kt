@@ -56,7 +56,7 @@ import java.time.temporal.TemporalAdjusters
 class SchedulerRepository(
     private val db: AppDatabase,
     private val uiDesignPreferences: UiDesignPreferences,
-    attachmentContext: android.content.Context? = null
+    private val attachmentContext: android.content.Context? = null
 ) {
 
     private val dao: SchedulerDao = db.schedulerDao()
@@ -741,11 +741,6 @@ class SchedulerRepository(
         dao.upsertSettings(current.copy(showWeekdayOnDates = enabled))
     }
 
-    suspend fun toggleTlsSync(enabled: Boolean) {
-        val current = dao.getSettings() ?: return
-        dao.upsertSettings(current.copy(enableTlsSync = enabled))
-    }
-
     suspend fun toggleAdvancedTimeSettingsUi(enabled: Boolean) {
         val current = dao.getSettings() ?: return
         dao.upsertSettings(current.copy(useAdvancedTimeSettingsUi = enabled))
@@ -1351,6 +1346,7 @@ class SchedulerRepository(
     internal suspend fun touchSyncDatasetMeta(vararg datasetKeys: String) {
         if (datasetKeys.isEmpty()) return
         val now = System.currentTimeMillis()
+        for (key in recordDatasets) if (key in datasetKeys) dao.trackRecordChanges(key, now)
         val existingByKey = dao.getAllSyncDatasetMeta().associateBy { it.datasetKey }
         val expandedKeys = datasetKeys.flatMap { key ->
             if (key == DATASET_LESSONS) {
@@ -1406,6 +1402,11 @@ class SchedulerRepository(
             dao.upsertTasks(tasks.map { it.copy(updatedAt = now) })
             touchSyncDatasetMeta(DATASET_TASKS)
         }
+    }
+
+    internal suspend fun saveTaskCalendarIds(row: TaskEntity): TaskEntity? = db.withTransaction {
+        if (dao.updateTaskCalendarIds(row.id, row.calendarEventId, row.reminderCalendarEventId) == 0) null
+        else dao.getTaskById(row.id)
     }
 
     suspend fun getTaskById(id: Long): TaskEntity? {
@@ -1482,6 +1483,11 @@ class SchedulerRepository(
             dao.upsertPlans(plans.map { it.copy(updatedAt = now) })
             touchSyncDatasetMeta(DATASET_PLANS)
         }
+    }
+
+    internal suspend fun savePlanCalendarIds(row: PlanEntity): PlanEntity? = db.withTransaction {
+        if (dao.updatePlanCalendarIds(row.id, row.calendarEventId, row.reminderCalendarEventId) == 0) null
+        else dao.getPlanById(row.id)
     }
 
     suspend fun getPlanById(id: Long): PlanEntity? {
@@ -1681,16 +1687,107 @@ class SchedulerRepository(
     suspend fun importQrShare(payload: QrSharePayload, approvedNoteReplacements: Set<LessonNoteEntity> = emptySet()): QrShareImportedData =
         QrShareTransfer(this, db).import(payload, approvedNoteReplacements)
 
+    internal suspend fun registeredPeer(deviceId: String) = dao.getSyncRegisteredDevice(deviceId)
+
     suspend fun exportSyncPayload(): org.json.JSONObject = dataTransfer.exportSyncPayload()
 
-    suspend fun applySyncPayload(payload: org.json.JSONObject, expectedOwners: org.json.JSONObject? = null) {
-        db.withTransaction {
-            if (expectedOwners != null) {
-                val current = dataTransfer.exportSyncPayload().ownerDigests(payload)
-                require(current.matchesOwnerDigests(expectedOwners)) { "課題または予定が変更されました。もう一度同期してください" }
+    private class ValidationComplete : RuntimeException()
+
+    // ファイル受信後、両端末で実際の適用処理をロールバックして参照や制約を先に確認する。
+    internal suspend fun validateSyncPayload(payload: org.json.JSONObject, expected: org.json.JSONObject) {
+        try {
+            db.withTransaction {
+                applyInTransaction(payload, expected, SyncCalendarChanges())
+                throw ValidationComplete()
             }
-            dataTransfer.applySyncPayload(payload)
+        } catch (_: ValidationComplete) {
+            // Roomのトランザクション外で捕捉して、外部カレンダーにも反映しない。
         }
+    }
+
+    private suspend fun applyInTransaction(payload: org.json.JSONObject, expected: org.json.JSONObject?, calendar: SyncCalendarChanges) {
+        val current = expected?.let {
+            val snapshot = dataTransfer.exportSyncPayload()
+            if (!snapshot.ownerDigests(payload).matchesOwnerDigests(it)) throw StaleSyncSnapshot()
+            snapshot
+        }
+        if (payload.has(RECORD_AGREEMENTS)) {
+            dao.stageRecordBases(current ?: dataTransfer.exportSyncPayload(), payload)
+        }
+        dataTransfer.applySyncPayload(payload, current, calendar)
+        if (payload.has(RECORD_AGREEMENTS)) {
+            val result = dataTransfer.exportSyncPayload()
+            // 欠損行や不正値を読み飛ばしたまま両端末が同じ内容を失うことを防ぐ。
+            // 時間割は参照維持のため空きコマを補う場合があり、双方の実データを別途照合する。
+            val proof = result.syncProof()
+            val expectedProof = payload.syncProof()
+            for (key in syncDatasetKeys(payload)) if (lessonSyncPartition(key) == null && payload.has(key)) {
+                check(expectedProof.getString(key) == proof.getString(key))
+            }
+        }
+    }
+
+    private suspend fun markPeerSynced(deviceId: String, mergedPayload: org.json.JSONObject) {
+        val existing = dao.getSyncRegisteredDevice(deviceId) ?: return
+        val meta = mergedPayload.getJSONObject("metadata")
+        val lessonPartitionTimes = runCatching {
+            org.json.JSONObject(existing.lastLessonPartitionsSyncAt)
+        }.getOrElse { org.json.JSONObject() }
+        mergedPayload.lessonPartitionKeys().forEach { key ->
+            lessonPartitionTimes.put(
+                key,
+                meta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
+            )
+        }
+        dao.upsertSyncRegisteredDevice(
+            existing.copy(
+                lastSeenAt = System.currentTimeMillis(),
+                lastTasksSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_TASKS)?.optLong("updatedAt", existing.lastTasksSyncAt) ?: existing.lastTasksSyncAt,
+                lastPlansSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_PLANS)?.optLong("updatedAt", existing.lastPlansSyncAt) ?: existing.lastPlansSyncAt,
+                lastLessonsSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_LESSONS)?.optLong("updatedAt", existing.lastLessonsSyncAt) ?: existing.lastLessonsSyncAt,
+                lastLessonPartitionsSyncAt = lessonPartitionTimes.toString(),
+                lastDayTypesSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_DAY_TYPES)?.optLong("updatedAt", existing.lastDayTypesSyncAt) ?: existing.lastDayTypesSyncAt,
+                lastLongBreaksSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_LONG_BREAKS)?.optLong("updatedAt", existing.lastLongBreaksSyncAt) ?: existing.lastLongBreaksSyncAt,
+                lastCancelledLessonsSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_CANCELLED_LESSONS)?.optLong("updatedAt", existing.lastCancelledLessonsSyncAt) ?: existing.lastCancelledLessonsSyncAt,
+                lastChangedLessonsSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_CHANGED_LESSONS)?.optLong("updatedAt", existing.lastChangedLessonsSyncAt) ?: existing.lastChangedLessonsSyncAt,
+                lastLessonNotesSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_LESSON_NOTES)?.optLong("updatedAt", existing.lastLessonNotesSyncAt) ?: existing.lastLessonNotesSyncAt,
+                lastExamTimetablesSyncAt = meta.optJSONObject(SchedulerRepository.DATASET_EXAM_TIMETABLES)?.optLong("updatedAt", existing.lastExamTimetablesSyncAt) ?: existing.lastExamTimetablesSyncAt
+            )
+        )
+    }
+
+    internal suspend fun confirmSync(payload: org.json.JSONObject, proof: org.json.JSONObject, peerId: String? = null) {
+        db.withTransaction {
+            val actual = dataTransfer.exportSyncPayload()
+            if (!actual.syncProof().matchesOwnerDigests(proof)) throw StaleSyncSnapshot()
+            if (!peerId.isNullOrBlank()) markPeerSynced(peerId, payload)
+            for (key in recordDatasets) {
+                if (!payload.has(key)) continue
+                val agreement = payload.agreement(key)
+                val state = actual.recordState(key)
+                val pending = state.optJSONObject("pending")
+                val group = if (agreement != null) {
+                    require(pending != null && pending.getString("goal") == proof.getString(key))
+                    require(agreement.getString("group") == pending.getString("group"))
+                    dao.clearRecordPending(key)
+                    agreement.getString("group")
+                } else {
+                    require(pending == null)
+                    val mode = payload.recordState(key).getString("mode")
+                    if (mode == NATIVE || state.getString("mode") == mode) continue
+                    require(state.getString("mode") == NATIVE)
+                    java.util.UUID.fromString(mode).toString()
+                }
+                dao.upsertSyncDatasetMeta(SyncDatasetMetaEntity("record-base/$key", System.currentTimeMillis(), group))
+                dao.upsertSyncDatasetMeta(SyncDatasetMetaEntity("record-origin/$key", state.getLong("generation") + 1, state.getString("origin")))
+            }
+        }
+    }
+
+    suspend fun applySyncPayload(payload: org.json.JSONObject, expectedOwners: org.json.JSONObject? = null) {
+        val calendar = SyncCalendarChanges()
+        db.withTransaction { applyInTransaction(payload, expectedOwners, calendar) }
+        attachmentContext?.let { calendar.applyAfterCommit(it, this) }
     }
 
     suspend fun importAllData(json: String, requireSettings: Boolean = false) {

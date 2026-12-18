@@ -765,6 +765,7 @@ class SktjfApplyCoordinatorTest {
                 senderDao.upsertNittcProfiles(listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)))
                 senderDao.upsertSktjfSourceStates(listOf(dao.getSktjfSourceStates().single().copy(replacedTimedSlotsJson = "[]")))
                 val otherRepository = SchedulerRepository(sender, UiDesignPreferences(context))
+                val ordinarySchedule = otherRepository.exportSyncPayload()
                 otherRepository.applySyncPayload(repository.exportSyncPayload())
                 assertEquals(setOf(1 to 1), decodeReplacedTimedSlots(senderDao.getSktjfSourceStates().single().replacedTimedSlotsJson))
                 assertEquals("共有授業", requireNotNull(EffectiveSchoolSchedule.load(senderDao)).lessonsOn(date.plusWeeks(10)).single().content.subject)
@@ -776,7 +777,11 @@ class SktjfApplyCoordinatorTest {
                     freshDao.upsertUsageMode(UsageModeEntity(mode = "NITTC"))
                     freshDao.upsertNittcProfiles(listOf(NittcProfileEntity(2026, "UNDERGRADUATE", 1, "1-1", false, false)))
                     val freshRepo = SchedulerRepository(fresh, UiDesignPreferences(context))
-                    freshRepo.applySyncPayload(repository.exportSyncPayload())
+                    // 公式授業が未登録の端末で時限置換情報だけを捨てて反映してはいけない。
+                    assertTrue(runCatching { freshRepo.applySyncPayload(repository.exportSyncPayload()) }.isFailure)
+                    assertTrue(freshDao.getLessonsOnce().isEmpty())
+                    // 通常の授業だけを同期し、その後に公式時間割を取り込むケースも維持する。
+                    freshRepo.applySyncPayload(ordinarySchedule)
                     assertTrue(freshDao.getSktjfSourceStates().isEmpty())
                     val syncedRow = freshDao.getLessonsOnce().single { it.dayOfWeek == 1 && it.slotIndex == 0 }
                     freshDao.upsertLesson(syncedRow.copy(weeklySubject = localSubject))
@@ -869,7 +874,7 @@ class SktjfApplyCoordinatorTest {
             assertEquals(row.id, dao.getTaskById(93)!!.lessonId)
             assertEquals("製図", dao.getTaskById(93)!!.subject)
             val backup = JSONObject(repository.exportAllData())
-            assertEquals(32, backup.getInt("version"))
+            assertEquals(33, backup.getInt("version"))
             repository.importAllData(backup.toString(), requireSettings = true)
             val restored = SktjfBaselineCodec.decode(dao.getSktjfSourceStates().single().baselineJson)
             assertEquals(9, restored.lessons.lessons.getValue("after").weekRange?.range?.start)

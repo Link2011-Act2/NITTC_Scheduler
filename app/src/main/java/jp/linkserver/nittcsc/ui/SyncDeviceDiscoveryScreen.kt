@@ -134,8 +134,8 @@ fun SyncDeviceDiscoveryScreen(
             syncingFullScreenVisible = false
             pendingSession = result.session
             pendingConflicts = result.conflicts
-            autoNewerConflictPreview = conflictAutoNewerFirst
-            result.conflicts.forEach { conflictChoices[it.datasetKey] = SyncChoice.LOCAL }
+            autoNewerConflictPreview = conflictAutoNewerFirst && result.conflicts.none { it.needsChoice }
+            result.conflicts.filterNot { it.needsChoice }.forEach { conflictChoices[it.datasetKey] = SyncChoice.LOCAL }
             setMessage(result.message)
             return
         }
@@ -414,12 +414,13 @@ fun SyncDeviceDiscoveryScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
+                    SyncRecordPreview(pendingConflicts, conflictChoices)
+                    if (pendingConflicts.none { it.needsChoice }) Text(
                         stringResource(R.string.sync_dialog_conflict_message),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(
+                    if (pendingConflicts.none { it.needsChoice }) TextButton(
                         onClick = {
                             pendingConflicts.forEach { conflict ->
                                 conflictChoices[conflict.datasetKey] =
@@ -465,23 +466,25 @@ fun SyncDeviceDiscoveryScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(conflict.label, fontWeight = FontWeight.Bold)
+                                SyncRecordDetails(conflict)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val localIsNewer = conflict.localUpdatedAt >= conflict.remoteUpdatedAt
+                                    val comparable = conflict.localUpdatedAt > 0 && conflict.remoteUpdatedAt > 0
+                                    val localIsNewer = comparable && conflict.localUpdatedAt > conflict.remoteUpdatedAt
                                     SyncConflictChip(
                                         label = conflict.localDeviceName,
                                         timestamp = formatTimestamp(conflict.localUpdatedAt),
                                         isNewer = localIsNewer,
-                                        selected = conflictChoices[conflict.datasetKey] != SyncChoice.REMOTE,
+                                        selected = conflictChoices[conflict.datasetKey] == SyncChoice.LOCAL,
                                         onClick = { conflictChoices[conflict.datasetKey] = SyncChoice.LOCAL },
                                         modifier = Modifier.weight(1f)
                                     )
                                     SyncConflictChip(
                                         label = conflict.remoteDeviceName,
                                         timestamp = formatTimestamp(conflict.remoteUpdatedAt),
-                                        isNewer = !localIsNewer,
+                                        isNewer = comparable && conflict.localUpdatedAt < conflict.remoteUpdatedAt,
                                         selected = conflictChoices[conflict.datasetKey] == SyncChoice.REMOTE,
                                         onClick = { conflictChoices[conflict.datasetKey] = SyncChoice.REMOTE },
                                         modifier = Modifier.weight(1f)
@@ -493,7 +496,7 @@ fun SyncDeviceDiscoveryScreen(
                 }
             },
             confirmButton = {
-                Button(
+                Button(enabled = pendingConflicts.all { it.datasetKey in conflictChoices },
                     onClick = {
                         val session = pendingSession ?: return@Button
                         val resolutions = pendingConflicts.associate {

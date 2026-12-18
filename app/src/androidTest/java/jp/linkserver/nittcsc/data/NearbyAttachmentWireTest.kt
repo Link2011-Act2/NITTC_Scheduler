@@ -104,16 +104,23 @@ class NearbyAttachmentWireTest {
             val url = "https://example.org/a?b=%2B#c"
             left.upsertTask(TaskEntity(title = "課題", subject = "", dueDate = date, createdDate = date,
                 submissionUrl = url, attachments = listOf(ref)))
+            leftDb.schedulerDao().resetRecordBasis("tasks", UNBASED)
             suspend fun exchange() = coroutineScope {
                 val from = left.exportSyncPayload()
                 val to = right.exportSyncPayload()
-                val server = async { exchangeSyncAttachments(right, to, from, false, b) { right.applySyncPayload(from) } }
+                val merged = SyncPayloadCoordinator().buildMergedPayload(from, to, "right", emptyMap())
+                val server = async { exchangeAndVerify(right, to, merged, false, b, null) { _, _ -> } }
                 try {
-                    exchangeSyncAttachments(left, from, from, true, a) { left.applySyncPayload(from) }
+                    exchangeAndVerify(left, from, merged, true, a, null) { _, _ -> }
                     server.await()
                 } finally { server.cancel() }
             }
-            exchange(); exchange()
+            exchange()
+            val leftBase = left.exportSyncPayload().recordState("tasks")
+            val rightBase = right.exportSyncPayload().recordState("tasks")
+            assertFalse(leftBase.has("pending") || rightBase.has("pending"))
+            assertEquals(UUID.fromString(leftBase.getString("mode")).toString(), rightBase.getString("mode"))
+            exchange()
             assertEquals(1, leftLink.files)
             assertEquals(0, rightLink.files)
             assertEquals(url, rightDb.schedulerDao().getTasksOnce().single().submissionUrl)

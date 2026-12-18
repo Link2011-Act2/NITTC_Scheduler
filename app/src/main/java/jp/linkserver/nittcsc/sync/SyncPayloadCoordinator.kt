@@ -4,7 +4,9 @@ import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SyncRegisteredDeviceEntity
 import jp.linkserver.nittcsc.data.requireCompatibleSyncProtocols
 import jp.linkserver.nittcsc.data.lessonSyncPartition
+import jp.linkserver.nittcsc.data.lessonPartitionKeys
 import jp.linkserver.nittcsc.data.syncDatasetKeys
+import jp.linkserver.nittcsc.data.recordDatasets
 import org.json.JSONObject
 
 internal class SyncPayloadCoordinator(
@@ -17,11 +19,17 @@ internal class SyncPayloadCoordinator(
         forceConflictOnDifference: Boolean
     ): List<SyncConflict> {
         requireCompatibleSyncProtocols(localPayload, remotePayload)
-        val localDeviceName = localPayload.getJSONObject("device").optString("deviceName", "この端末")
-        val remoteDeviceName = remotePayload.getJSONObject("device").optString("deviceName", "相手端末")
+        val localDeviceName = localPayload.getJSONObject("device").optString("deviceName").ifBlank { "この端末" }
+        val remoteDeviceName = remotePayload.getJSONObject("device").optString("deviceName").ifBlank { "相手端末" }
         val conflicts = mutableListOf<SyncConflict>()
 
         commonDatasets(localPayload, remotePayload).forEach { key ->
+            if (key in recordDatasets) {
+                if (categorySnapshot(key, datasetLabel(key), localPayload, remotePayload, emptyMap(), conflicts)) return@forEach
+                mergeRecords(key, datasetLabel(key), localPayload, remotePayload, emptyMap(), conflicts,
+                    localDeviceName, remoteDeviceName)
+                return@forEach
+            }
             val localContent = localPayload.opt(key)?.toString() ?: ""
             val remoteContent = remotePayload.opt(key)?.toString() ?: ""
             if (localContent == remoteContent) return@forEach
@@ -56,6 +64,8 @@ internal class SyncPayloadCoordinator(
     ): JSONObject {
         requireCompatibleSyncProtocols(localPayload, remotePayload)
         val merged = JSONObject(localPayload.toString())
+        val agreements = JSONObject()
+        merged.put(jp.linkserver.nittcsc.data.RECORD_AGREEMENTS, agreements)
         val metadata = JSONObject()
         val now = nowProvider()
         val localMeta = localPayload.getJSONObject("metadata")
@@ -65,6 +75,21 @@ internal class SyncPayloadCoordinator(
         commonDatasetKeys.forEach { key ->
             val localUpdatedAt = metadataTimestamp(localPayload, key)
             val remoteUpdatedAt = metadataTimestamp(remotePayload, key)
+            if (key in recordDatasets) {
+                val category = categorySnapshot(key, datasetLabel(key), localPayload, remotePayload, resolutions, null, agreements)
+                val rows = if (category) agreements.getJSONObject(key).remove("rows")
+                    else mergeRecords(key, datasetLabel(key), localPayload, remotePayload, resolutions)
+                merged.put(key, rows)
+                if (!category && localPayload.has("recordBases")) {
+                    val groups = listOf(localPayload, remotePayload).map {
+                        it.getJSONObject("recordBases").getJSONObject(key).getString("mode")
+                    }.filter { it != jp.linkserver.nittcsc.data.NATIVE }.distinct()
+                    if (groups.isNotEmpty()) merged.getJSONObject("recordBases").getJSONObject(key).put("mode", groups.single())
+                }
+                metadata.put(key, JSONObject().put("updatedAt", maxOf(localUpdatedAt, remoteUpdatedAt))
+                    .put("updatedByDeviceId", localPayload.getJSONObject("device").optString("deviceId")))
+                return@forEach
+            }
             val choice = resolveSyncChoice(
                 datasetKey = key,
                 resolutions = resolutions,
@@ -82,7 +107,9 @@ internal class SyncPayloadCoordinator(
                 key,
                 JSONObject().also { item ->
                     val sourceUpdatedAt = sourceMeta.optJSONObject(key)?.optLong("updatedAt", 0L) ?: 0L
-                    item.put("updatedAt", maxOf(now, sourceUpdatedAt))
+                    // 単なる転送で更新時刻を進めない。明示的な競合解決だけを新しい変更とする。
+                    item.put("updatedAt", if (key in resolutions && localPayload.opt(key).toString() != remotePayload.opt(key).toString())
+                        maxOf(now, localUpdatedAt, remoteUpdatedAt) else sourceUpdatedAt)
                     item.put(
                         "updatedByDeviceId",
                         sourceMeta.optJSONObject(key)?.optString(
@@ -103,6 +130,20 @@ internal class SyncPayloadCoordinator(
                 metadata.put(key, sourceMeta.optJSONObject(key) ?: JSONObject())
             }
 
+        for (key in merged.lessonPartitionKeys()) {
+            val rows = merged.getJSONArray(key)
+            for (index in 0 until rows.length()) {
+                val row = rows.getJSONObject(index)
+                if (row.optString("recordType") != "sktjf-timed-replacement") continue
+                val source = key + "/" + row.getString("classId")
+                for (peer in listOf(localPayload, remotePayload)) {
+                    val available = peer.optJSONArray("timedSources")
+                    require(available != null && (0 until available.length()).any { available.getString(it) == source }) {
+                        "先に両端末で同じ公式時間割を取り込んでください。"
+                    }
+                }
+            }
+        }
         merged.put("metadata", metadata)
         return merged
     }
@@ -160,7 +201,7 @@ internal fun hasSyncConflict(
     lastSyncedAt: Long
 ): Boolean {
     return forceConflictOnDifference ||
-        (localUpdatedAt > lastSyncedAt && remoteUpdatedAt > lastSyncedAt)
+        lastSyncedAt <= 0L || (localUpdatedAt > lastSyncedAt) == (remoteUpdatedAt > lastSyncedAt)
 }
 
 internal fun resolveSyncChoice(

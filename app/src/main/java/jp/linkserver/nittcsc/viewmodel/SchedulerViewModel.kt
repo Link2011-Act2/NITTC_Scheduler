@@ -777,13 +777,6 @@ class SchedulerViewModel(
         launchRepositoryUpdate { repository.toggleShowWeekdayOnDates(enabled) }
     }
 
-    fun toggleTlsSync(enabled: Boolean) {
-        viewModelScope.launch {
-            repository.toggleTlsSync(enabled)
-            syncManager?.onTlsSettingChanged(enabled)
-        }
-    }
-
     fun toggleAdvancedTimeSettingsUi(enabled: Boolean) {
         launchRepositoryUpdate { repository.toggleAdvancedTimeSettingsUi(enabled) }
     }
@@ -1004,8 +997,10 @@ class SchedulerViewModel(
         return repository.upsertTask(task)
     }
 
+    suspend fun saveTaskCalendarIds(row: TaskEntity) = repository.saveTaskCalendarIds(row)
+
     fun saveTasksSilently(tasks: List<TaskEntity>) {
-        launchRepositoryUpdate { repository.upsertTasks(tasks) }
+        launchRepositoryUpdate { tasks.forEach { repository.saveTaskCalendarIds(it) } }
     }
 
     fun deleteTask(task: TaskEntity) {
@@ -1036,8 +1031,10 @@ class SchedulerViewModel(
         return repository.upsertPlan(plan)
     }
 
+    suspend fun savePlanCalendarIds(row: PlanEntity) = repository.savePlanCalendarIds(row)
+
     fun savePlansSilently(plans: List<PlanEntity>) {
-        launchRepositoryUpdate { repository.upsertPlans(plans) }
+        launchRepositoryUpdate { plans.forEach { repository.savePlanCalendarIds(it) } }
     }
 
     fun deletePlan(plan: PlanEntity) {
