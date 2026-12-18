@@ -34,9 +34,6 @@ internal fun SyncRecordPreview(conflicts: List<SyncConflict>, choices: Map<Strin
 
 @Composable
 internal fun SyncRecordDetails(conflict: SyncConflict) {
-    conflict.categoryCounts?.let { (here, there) ->
-        Text(stringResource(R.string.sync_category_counts, conflict.localDeviceName, here, conflict.remoteDeviceName, there))
-    }
     if (!conflict.isRecord) return
     val a = conflict.localRecord
     val b = conflict.remoteRecord

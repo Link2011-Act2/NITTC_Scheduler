@@ -368,7 +368,8 @@ fun AppBottomNavigationScope.AppBottomNavigationItem(
             icon = icon,
             label = label,
             iconPosition = NavigationItemIconPosition.Top,
-            modifier = modifier,
+            // システムバーの余白を除いた高さを標準の NavigationBar と揃える。
+            modifier = modifier.heightIn(min = 80.dp),
             enabled = enabled
         )
     } else if (this is ExpressiveBottomNavigationScope) {

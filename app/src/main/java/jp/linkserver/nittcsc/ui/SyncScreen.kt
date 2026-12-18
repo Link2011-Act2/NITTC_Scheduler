@@ -1027,6 +1027,7 @@ fun SyncScreen(
                                     val localIsNewer = comparable && conflict.localUpdatedAt > conflict.remoteUpdatedAt
                                     SyncConflictChip(
                                         label = conflict.localDeviceName,
+                                        count = conflict.categoryCounts?.first,
                                         timestamp = formatTimestamp(conflict.localUpdatedAt),
                                         isNewer = localIsNewer,
                                         selected = conflictChoices[conflict.datasetKey] == SyncChoice.LOCAL,
@@ -1035,6 +1036,7 @@ fun SyncScreen(
                                     )
                                     SyncConflictChip(
                                         label = conflict.remoteDeviceName,
+                                        count = conflict.categoryCounts?.second,
                                         timestamp = formatTimestamp(conflict.remoteUpdatedAt),
                                         isNewer = comparable && conflict.localUpdatedAt < conflict.remoteUpdatedAt,
                                         selected = conflictChoices[conflict.datasetKey] == SyncChoice.REMOTE,

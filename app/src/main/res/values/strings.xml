@@ -1506,7 +1506,7 @@
     <string name="sync_files_changed">データが変更されました。もう一度同期してください</string>
     <string name="sync_record_result">同期しました。課題・予定の追加 %1$d件、更新 %2$d件、削除 %3$d件、維持 %4$d件</string>
     <string name="sync_record_review">両端末に残す内容を選んでください。選ばなかった変更は失われます。</string>
-    <string name="sync_category_counts">%1$s %2$d件・%3$s %4$d件\n選ばなかった端末の内容は置き換わります。</string>
+    <string name="sync_category_count">%1$d件</string>
     <string name="sync_record_delete">削除</string>
     <string name="sync_record_done">完了</string>
     <string name="sync_record_open">未完了</string>

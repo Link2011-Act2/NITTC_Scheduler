@@ -2947,17 +2947,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                                                     },
                                                     selectedIndicatorColor = selectedTabHighlight,
                                                     contentDescription = tabLabel,
-                                                    icon = {
-                                                        Icon(
-                                                            imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                                            contentDescription = tabLabel,
-                                                            modifier = if (!isSelected && tab == AppTab.Plans) {
-                                                                Modifier.offset(x = (-0.5).dp)
-                                                            } else {
-                                                                Modifier
-                                                            }
-                                                        )
-                                                    },
+                                                    icon = { AppTabIcon(tab, isSelected, tabLabel) },
                                                     label = { Text(tabLabel, maxLines = 1) }
                                                 )
                                             }
@@ -3046,12 +3036,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                                                 colors = NavigationDrawerItemDefaults.colors(
                                                     selectedContainerColor = selectedTabHighlight
                                                 ),
-                                                icon = {
-                                                    Icon(
-                                                        imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                                        contentDescription = null
-                                                    )
-                                                },
+                                                icon = { AppTabIcon(tab, isSelected, contentDescription = null) },
                                                 onClick = {
                                                     clearTransientTabNavigation()
                                                     selectedTab = tab

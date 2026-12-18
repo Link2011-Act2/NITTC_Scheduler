@@ -18,6 +18,7 @@ import jp.linkserver.nittcsc.ui.theme.appDialogSectionColor
 @Composable
 internal fun SyncConflictChip(
     label: String,
+    count: Int?,
     timestamp: String,
     isNewer: Boolean,
     selected: Boolean,
@@ -34,6 +35,9 @@ internal fun SyncConflictChip(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            if (count != null) {
+                Text(stringResource(R.string.sync_category_count, count), style = MaterialTheme.typography.bodySmall)
+            }
             if (isNewer) {
                 Surface(
                     shape = MaterialTheme.shapes.extraSmall,

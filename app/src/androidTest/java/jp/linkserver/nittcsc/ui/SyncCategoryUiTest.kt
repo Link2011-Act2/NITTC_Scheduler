@@ -63,8 +63,9 @@ class SyncCategoryUiTest {
             val date = LocalDate.of(2026, 5, 1)
             runBlocking {
                 for (repo in listOf(a,b,c)) {
-                    repo.upsertTask(TaskEntity(title = if (equal || repo !== second) "課題A" else "課題B",
-                        subject = "", dueDate = date, createdDate = date))
+                    if (equal || repo !== second) {
+                        repo.upsertTask(TaskEntity(title = "課題A", subject = "", dueDate = date, createdDate = date))
+                    }
                     repo.importAllData(JSONObject(repo.exportAllData()).put("version",32).toString())
                 }
             }
@@ -110,6 +111,13 @@ class SyncCategoryUiTest {
                         compose.onAllNodesWithText(context.getString(R.string.sync_dialog_conflict_title)).fetchSemanticsNodes().isNotEmpty()
                     }
                     noExtraUi()
+                    for ((name, count) in listOf("この端末" to 1, "相手端末" to 0)) {
+                        val number = context.getString(R.string.sync_category_count, count)
+                        compose.onNode(isToggleable() and hasText(name) and hasText(number)).assertExists()
+                        val label = compose.onNode(hasText(name) and hasAnyAncestor(isToggleable()), useUnmergedTree = true)
+                        val amount = compose.onNodeWithText(number, useUnmergedTree = true)
+                        assertTrue(amount.fetchSemanticsNode().boundsInRoot.top >= label.fetchSemanticsNode().boundsInRoot.bottom)
+                    }
                     text(R.string.sync_btn_apply_with_choices).assertIsNotEnabled()
                     text(R.string.sync_btn_conflict_use_local_all).performClick()
                     text(R.string.sync_btn_apply_with_choices).performClick()

@@ -20,8 +20,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -91,25 +94,53 @@ class ExpressiveComponentsTest {
     @Test fun bothNavigationModesKeepEveryLabelAndSelection() {
         var mode by mutableStateOf(UiDesignMode.MATERIAL_3)
         var selected by mutableIntStateOf(0)
-        val labels = listOf("時間割", "課題", "編集", "授業日", "予定")
+        val labels = listOf("時間割", "課題", "予定", "編集", "授業日")
         compose.setContent {
             AppTheme(mode, dynamicColor = false) {
                 Box(Modifier.width(360.dp)) {
-                    AppBottomNavigation {
+                    AppBottomNavigation(Modifier.testTag("bottomBar")) {
                         labels.forEachIndexed { index, label ->
                             AppBottomNavigationItem(selected == index, { selected = index },
-                                icon = { Text("●") }, label = { Text(label) })
+                                icon = { AppTabIcon(AppTab.entries[index], selected == index, label) },
+                                label = { Text(label) })
                         }
                     }
                 }
             }
         }
+        val bar = compose.onNodeWithTag("bottomBar")
+        val standardHeight = bar.fetchSemanticsNode().boundsInRoot.height
         for (design in UiDesignMode.entries) {
             compose.runOnIdle { mode = design }
+            bar.assertHeightIsAtLeast(80.dp)
             labels.forEach { label ->
                 compose.onNodeWithText(label).performClick().assertIsSelected()
+                assertEquals(standardHeight, bar.fetchSemanticsNode().boundsInRoot.height, 1f)
             }
         }
+    }
+
+    @Test fun plansIconKeepsItsDrawnBoundsWhenSelected() {
+        var selected by mutableStateOf(false)
+        compose.setContent {
+            Surface(color = Color.White, contentColor = Color.Black) {
+                Box(Modifier.testTag("plansIcon")) {
+                    AppTabIcon(AppTab.Plans, selected, contentDescription = null)
+                }
+            }
+        }
+        fun edges(): List<Int> {
+            val pixels = compose.onNodeWithTag("plansIcon").captureToImage().toPixelMap()
+            val rows = (0 until pixels.height).filter { y ->
+                (0 until pixels.width).any { x -> pixels[x, y].red < 0.5f }
+            }
+            return listOf(rows.first(), rows.last())
+        }
+        val outlined = edges()
+        compose.runOnIdle { selected = true }
+        val filled = edges()
+        // dp からピクセルへの丸め誤差だけ許容する。
+        for (i in outlined.indices) assertEquals(outlined[i].toFloat(), filled[i].toFloat(), 1f)
     }
 
     @Test fun qrSpeedKeepsAllChoicesAndDisabledState() {

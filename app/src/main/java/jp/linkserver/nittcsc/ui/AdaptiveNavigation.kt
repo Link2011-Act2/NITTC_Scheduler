@@ -13,6 +13,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 
 @Composable
+internal fun AppTabIcon(tab: AppTab, selected: Boolean, contentDescription: String?) {
+    // Event の外枠は Filled が y=1..21、Outlined が y=2..22（24dp）。
+    Icon(
+        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+        contentDescription = contentDescription,
+        modifier = if (tab == AppTab.Plans && selected) Modifier.offset(y = 1.dp) else Modifier
+    )
+}
+
+@Composable
 internal fun AdaptiveAppNavigationRail(
     selectedTab: AppTab,
     unifyTaskPlanView: Boolean,
@@ -36,17 +46,7 @@ internal fun AdaptiveAppNavigationRail(
                 colors = NavigationRailItemDefaults.colors(
                     indicatorColor = selectedIndicatorColor
                 ),
-                icon = {
-                    Icon(
-                        imageVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tabLabel,
-                        modifier = if (!isSelected && tab == AppTab.Plans) {
-                            Modifier.offset(x = (-0.5).dp)
-                        } else {
-                            Modifier
-                        }
-                    )
-                },
+                icon = { AppTabIcon(tab, isSelected, tabLabel) },
                 label = { androidx.compose.material3.Text(tabLabel) },
                 alwaysShowLabel = true
             )
