@@ -13,10 +13,84 @@ import jp.linkserver.nittcsc.R
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.dp
 import java.io.File
+import kotlinx.coroutines.launch
 
 class PdfFlingTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun jumpDuringDoubleTapStopsPendingScrollAndZoom() {
+        lateinit var viewport: PdfViewport
+        lateinit var list: LazyListState
+        lateinit var scope: kotlinx.coroutines.CoroutineScope
+        compose.setContent {
+            scope = androidx.compose.runtime.rememberCoroutineScope()
+            list = rememberLazyListState()
+            viewport = androidx.compose.runtime.remember {
+                PdfViewport(FloatArray(109) { 1f }, 400, 0, list,
+                    androidx.compose.runtime.mutableFloatStateOf(1f), androidx.compose.runtime.mutableFloatStateOf(0f))
+            }
+            androidx.compose.foundation.lazy.LazyColumn(state = list) {
+                items(109) { androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(400.dp)) }
+            }
+        }
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { viewport.motion = scope.launch { viewport.toggleZoom(Offset(200f,200f), 500) } }
+        compose.mainClock.advanceTimeBy(96)
+        val width = compose.runOnIdle {
+            viewport.stopMotion()
+            list.requestScrollToItem(90)
+            viewport.geometry.width
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.mainClock.autoAdvance = true
+        compose.runOnIdle {
+            viewport.onGeometryApplied(viewport.geometry)
+            assertFalse(viewport.transforming)
+            assertEquals(width, viewport.geometry.width)
+            assertEquals(90, list.firstVisibleItemIndex)
+        }
+    }
+
+    @Test fun singlePageZoomAndSearchNavigateTheSameDocument() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val file = File.createTempFile("search-zoom", ".pdf", context.cacheDir)
+        val search = androidx.compose.runtime.mutableStateOf(false)
+        lateinit var list: LazyListState
+        try {
+            instrumentation.context.assets.open("pdf-search-text.pdf").use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            compose.setContent {
+                list = rememberLazyListState()
+                PdfContent(file, search.value, list)
+            }
+            compose.waitUntil(15000) { list.layoutInfo.totalItemsCount == 1 }
+            val normal = compose.runOnIdle { list.layoutInfo.visibleItemsInfo.first().size }
+            compose.onRoot().performTouchInput { doubleClick(Offset(width * .8f, height * .25f)) }
+            compose.mainClock.advanceTimeBy(500)
+            compose.runOnIdle { search.value = true }
+            compose.onNode(hasSetTextAction()).performTextInput("Report")
+            val next = compose.onNodeWithContentDescription(context.getString(R.string.attach_next))
+            compose.waitUntil(15000) {
+                compose.onAllNodesWithText(context.getString(R.string.attach_matches, 1, 2)).fetchSemanticsNodes().isNotEmpty()
+            }
+            next.performClick()
+            compose.onNodeWithText(context.getString(R.string.attach_matches, 2, 2)).assertExists()
+            compose.runOnIdle { search.value = false }
+            compose.waitForIdle()
+            compose.runOnIdle {
+                assertEquals(0, list.firstVisibleItemIndex)
+                assertEquals(2f * normal, list.layoutInfo.visibleItemsInfo.first().size.toFloat(), 2f)
+            }
+            compose.onRoot().performTouchInput { doubleClick(center) }
+            compose.mainClock.advanceTimeBy(500)
+            compose.runOnIdle { assertEquals(normal, list.layoutInfo.visibleItemsInfo.first().size) }
+        } finally { file.delete() }
+    }
 
     private fun withMixedPages(test: (File) -> Unit) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -34,6 +108,30 @@ class PdfFlingTest {
             } finally { pdf.close() }
             test(file)
         } finally { file.delete() }
+    }
+
+    @Test fun doubleTapAnchorsAndRestoresMixedPages() = withMixedPages { file ->
+        lateinit var list: LazyListState
+        compose.setContent {
+            list = rememberLazyListState(57)
+            PdfContent(file, false, list)
+        }
+        compose.waitUntil(15000) { list.layoutInfo.totalItemsCount == 109 }
+        val root = compose.onRoot()
+        val height = compose.runOnIdle { list.layoutInfo.visibleItemsInfo.first().size }
+        root.performTouchInput { doubleClick(Offset(width * .7f, height * .4f)) }
+        compose.mainClock.advanceTimeBy(500)
+        compose.runOnIdle {
+            assertEquals(57, list.firstVisibleItemIndex)
+            assertEquals(height * .4f, list.firstVisibleItemScrollOffset.toFloat(), 4f)
+        }
+        root.performTouchInput { doubleClick(Offset(width * .7f, height * .4f)) }
+        compose.mainClock.advanceTimeBy(500)
+        compose.runOnIdle {
+            assertEquals(57, list.firstVisibleItemIndex)
+            assertEquals(height, list.layoutInfo.visibleItemsInfo.first().size)
+            assertTrue(list.firstVisibleItemScrollOffset < 4)
+        }
     }
 
     @Test fun movingPinchAcrossPagesContinuesAsDiagonalDrag() = withMixedPages { file ->

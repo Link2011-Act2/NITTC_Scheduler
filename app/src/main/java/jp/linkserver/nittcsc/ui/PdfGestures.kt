@@ -4,6 +4,8 @@ import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.DecayAnimationSpec
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -42,6 +44,13 @@ internal class PdfViewport(
         private set
     private var y = 0.0
     private var pendingZoom = false
+    var motion: Job? = null
+
+    fun stopMotion() {
+        motion?.cancel()
+        motion = null
+        pendingZoom = false
+    }
 
     fun scrollX(value: Float) {
         horizontal.floatValue = value.coerceIn(0f, maxX)
@@ -53,6 +62,17 @@ internal class PdfViewport(
     }
 
     fun end() { transforming = false }
+
+    suspend fun toggleZoom(anchor: Offset, height: Int) {
+        begin()
+        try {
+            animate(zoom.floatValue, if (zoomed) 1f else 2f, animationSpec = tween(240)) { value, _ ->
+                transform(anchor, anchor, value / zoom.floatValue, height)
+            }
+        } finally {
+            end()
+        }
+    }
 
     fun transform(previous: Offset, current: Offset, factor: Float, height: Int) {
         val old = geometry
@@ -101,10 +121,13 @@ internal fun Modifier.pdfGestures(viewport: PdfViewport): Modifier {
     val decay = rememberSplineBasedDecay<Offset>()
     return pointerInput(viewport, decay) {
         coroutineScope {
-            var fling: Job? = null
+            var lastTap: Pair<Long, Offset>? = null
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                fling?.cancel()
+                viewport.motion?.cancel()
+                val prior = lastTap
+                lastTap = null
+                var tap = true
                 val tracker = VelocityTracker()
                 tracker.addPointerInputChange(down)
                 var fingers = 1
@@ -113,6 +136,10 @@ internal fun Modifier.pdfGestures(viewport: PdfViewport): Modifier {
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val pressed = event.changes.count { it.pressed }
+                        if (event.changes.size != 1 ||
+                            (event.changes.first().position - down.position).getDistance() > viewConfiguration.touchSlop ||
+                            event.changes.first().uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
+                        ) tap = false
                         // 等倍の縦ドラッグは LazyColumn に任せ、ピンチ後は全指が離れるまで引き継ぐ。
                         if (!controlled && (pressed >= 2 || viewport.zoomed)) {
                             controlled = true
@@ -133,18 +160,30 @@ internal fun Modifier.pdfGestures(viewport: PdfViewport): Modifier {
                             }
                             event.changes.forEach { it.consume() }
                         }
-                        if (pressed == 0) break
+                        if (pressed == 0) {
+                            if (tap) {
+                                val up = event.changes.first()
+                                lastTap = up.uptimeMillis to up.position
+                            }
+                            break
+                        }
                         fingers = pressed
                     } while (true)
                 } finally {
                     if (controlled) viewport.end()
                 }
-                if (controlled && fingers == 1) {
+                if (tap && prior != null &&
+                    down.uptimeMillis - prior.first in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
+                    (down.position - prior.second).getDistance() <= 4 * viewConfiguration.touchSlop) {
+                    lastTap = null
+                    val height = size.height
+                    viewport.motion = launch { viewport.toggleZoom(down.position, height) }
+                } else if (!tap && controlled && fingers == 1) {
                     val limit = viewConfiguration.maximumFlingVelocity
                     val speed = tracker.calculateVelocity(Velocity(limit, limit))
                     val velocity = Offset(speed.x, speed.y)
                     if (velocity.getDistance() >= viewConfiguration.minimumFlingVelocity) {
-                        fling = launch { viewport.fling(velocity, decay) }
+                        viewport.motion = launch { viewport.fling(velocity, decay) }
                     }
                 }
             }

@@ -196,8 +196,9 @@ internal fun PdfContent(file: File, searchOpen: Boolean, list: LazyListState = r
             val geometry = viewport.geometry
             SideEffect { viewport.onGeometryApplied(geometry) }
             val hit = hits.getOrNull(selected)
-            LaunchedEffect(hit) {
+            LaunchedEffect(viewport, hit) {
                 if (hit != null) {
+                    viewport.stopMotion()
                     val area = hit.areas.firstOrNull()
                     val height = list.layoutInfo.viewportSize.height
                     val offset = ((area?.centerY() ?: 0f) * geometry.height(hit.page) - height / 2f).roundToInt()
@@ -205,7 +206,13 @@ internal fun PdfContent(file: File, searchOpen: Boolean, list: LazyListState = r
                     if (area != null) viewport.scrollX(area.centerX() * geometry.width - constraints.maxWidth / 2f)
                 }
             }
-            val renderWidth = constraints.maxWidth * (if (zoom.floatValue < 1.6f) 1 else 2)
+            val highResolution = zoom.floatValue >= 1.6f
+            var renderWidth by remember(viewport) { mutableIntStateOf(constraints.maxWidth.coerceAtMost(2048)) }
+            LaunchedEffect(viewport, highResolution, viewport.transforming) {
+                if (viewport.transforming) return@LaunchedEffect
+                delay(100)
+                renderWidth = (constraints.maxWidth * (if (highResolution) 2 else 1)).coerceAtMost(2048)
+            }
             Box(Modifier.fillMaxSize().clipToBounds().pdfGestures(viewport)) {
                 LazyColumn(state = list, modifier = Modifier.fillMaxHeight().layout { measurable, bounds ->
                     val page = measurable.measure(bounds.copy(minWidth = geometry.width, maxWidth = geometry.width))
@@ -217,7 +224,7 @@ internal fun PdfContent(file: File, searchOpen: Boolean, list: LazyListState = r
                     }
                 }
             }
-            PdfPageScroller(list, geometry, viewport.transforming)
+            PdfPageScroller(list, geometry, viewport.transforming, viewport::stopMotion)
         }
     }
 }
@@ -252,7 +259,7 @@ private fun PdfPageView(pdf: AttachmentPdfDocument, index: Int, width: Int, heig
 }
 
 @Composable
-private fun BoxWithConstraintsScope.PdfPageScroller(list: LazyListState, geometry: PdfScrollGeometry, transforming: Boolean) {
+private fun BoxWithConstraintsScope.PdfPageScroller(list: LazyListState, geometry: PdfScrollGeometry, transforming: Boolean, stopMotion: () -> Unit) {
     val count = geometry.count
     val viewport = constraints.maxHeight
     fun fraction() = geometry.fraction(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, viewport)
@@ -279,6 +286,7 @@ private fun BoxWithConstraintsScope.PdfPageScroller(list: LazyListState, geometr
                 contentDescription = label
                 progressBarRangeInfo = ProgressBarRangeInfo(if (count == 1) fraction().toFloat() else page.toFloat(), 0f..maxOf(1, count - 1).toFloat())
                 setProgress { value ->
+                    stopMotion()
                     if (count == 1) list.requestScrollToItem(0, geometry.position(value.toDouble(), viewport).second)
                     else list.requestScrollToItem(value.roundToInt().coerceIn(0, count - 1))
                     true
@@ -286,6 +294,7 @@ private fun BoxWithConstraintsScope.PdfPageScroller(list: LazyListState, geometr
             }.pointerInput(list, geometry, viewport, travel) {
                 var position = 0.0
                 detectVerticalDragGestures(onDragStart = {
+                    stopMotion()
                     dragging = true
                     position = fraction()
                 }, onDragEnd = { dragging = false }, onDragCancel = { dragging = false }) { change, dy ->
