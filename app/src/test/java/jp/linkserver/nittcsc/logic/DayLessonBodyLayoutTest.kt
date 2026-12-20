@@ -83,6 +83,27 @@ class DayLessonBodyLayoutTest {
     }
 
     @Test
+    fun nonOngoingLessonKeepsBothColumnsWithinNarrowWidths() {
+        for (width in 0..420) {
+            val spec = computeDayLessonBodyLayout(
+                maxWidthPx = width,
+                contentGapPx = 24,
+                subjectMinWidthPx = 180,
+                subjectPreferredWidthPx = 400,
+                detailsMinWidthPx = 264,
+                detailsNarrowFloorPx = 216,
+                detailsPreferredWidthPx = 400,
+                isOngoing = false
+            )
+
+            assertFalse(spec.stackDetails)
+            assertEquals("width=$width", (width - 24).coerceAtLeast(0), spec.subjectWidthPx + spec.detailsWidthPx)
+            if (width >= 26) assertTrue(spec.subjectWidthPx > 0 && spec.detailsWidthPx > 0)
+            if (width >= 324) assertTrue(spec.subjectWidthPx >= 180)
+        }
+    }
+
+    @Test
     fun ongoingLessonStacksVerticallyWhenAvailableCannotFitSubjectMinAndDetailsMin() {
         val spec = computeDayLessonBodyLayout(
             maxWidthPx = 450,

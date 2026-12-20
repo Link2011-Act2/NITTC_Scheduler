@@ -27,9 +27,6 @@ internal fun computeDayLessonBodyLayout(
     val availableWidth = (safeMaxWidth - contentGapPx.coerceAtLeast(0)).coerceAtLeast(0)
     val clampedSubjectPreferred = subjectPreferredWidthPx.coerceAtLeast(subjectMinWidthPx)
     val clampedDetailsPreferred = detailsPreferredWidthPx.coerceAtLeast(detailsMinWidthPx)
-    val resolvedDetailsMin = detailsMinWidthPx.coerceAtMost(
-        (availableWidth * 0.4f).roundToInt().coerceAtLeast(detailsNarrowFloorPx)
-    )
     val stackDetails = isOngoing && availableWidth < subjectMinWidthPx + detailsMinWidthPx
     if (stackDetails) {
         return DayLessonBodyLayoutSpec(
@@ -38,18 +35,20 @@ internal fun computeDayLessonBodyLayout(
             detailsWidthPx = safeMaxWidth
         )
     }
+    // 両方の最小幅を確保できないときは、詳細欄の下限を緩めて科目名の幅を残す。
+    val detailsFloor = detailsNarrowFloorPx.coerceAtMost(availableWidth - subjectMinWidthPx)
+    val resolvedDetailsMin = detailsMinWidthPx.coerceAtMost(
+        (availableWidth * 0.4f).roundToInt().coerceAtLeast(detailsFloor)
+    )
     val detailsWidth = when {
         clampedSubjectPreferred + clampedDetailsPreferred <= availableWidth -> clampedDetailsPreferred
         clampedSubjectPreferred + resolvedDetailsMin <= availableWidth ->
             (availableWidth - clampedSubjectPreferred).coerceAtLeast(resolvedDetailsMin)
         else -> resolvedDetailsMin
-    }.coerceIn(0, safeMaxWidth)
-    val subjectWidth = (availableWidth - detailsWidth)
-        .coerceAtLeast(subjectMinWidthPx)
-        .coerceIn(0, safeMaxWidth)
+    }.coerceIn(0, availableWidth)
     return DayLessonBodyLayoutSpec(
         stackDetails = false,
-        subjectWidthPx = subjectWidth,
+        subjectWidthPx = availableWidth - detailsWidth,
         detailsWidthPx = detailsWidth
     )
 }

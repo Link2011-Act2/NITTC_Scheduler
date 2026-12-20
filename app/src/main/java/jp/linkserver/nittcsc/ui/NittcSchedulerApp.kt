@@ -1552,35 +1552,48 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
         }
     }
 
-    fun resolveOriginalLesson(date: LocalDate, slot: Int): ResolvedLesson? {
-        return viewModel.resolveBaseLessonForDate(
-            date = date,
-            slotIndex = slot,
-            lessons = uiState.lessons,
-            dayTypeMap = uiState.dayTypeMap,
-            dayTypeEntities = uiState.dayTypeEntities,
-            semesterTimetablesEnabled = uiState.settings?.enableSemesterTimetables == true,
-            secondTermStartMonth = uiState.settings?.secondTermStartMonth ?: 10,
-            secondTermStartDay = uiState.settings?.secondTermStartDay ?: 1,
-            timedSchedule = uiState.sktjfTimedSchedule,
-            electiveSchedule = uiState.sktjfElectiveSchedule
-        )
+    // ローカル関数参照の等価判定には、授業の解決に使うデータの変更が反映されない。
+    val resolveOriginalLesson = remember(
+        viewModel, uiState.lessons, uiState.dayTypeMap, uiState.dayTypeEntities,
+        uiState.settings?.enableSemesterTimetables, uiState.settings?.secondTermStartMonth,
+        uiState.settings?.secondTermStartDay, uiState.sktjfTimedSchedule, uiState.sktjfElectiveSchedule
+    ) {
+        { date: LocalDate, slot: Int ->
+            viewModel.resolveBaseLessonForDate(
+                date = date,
+                slotIndex = slot,
+                lessons = uiState.lessons,
+                dayTypeMap = uiState.dayTypeMap,
+                dayTypeEntities = uiState.dayTypeEntities,
+                semesterTimetablesEnabled = uiState.settings?.enableSemesterTimetables == true,
+                secondTermStartMonth = uiState.settings?.secondTermStartMonth ?: 10,
+                secondTermStartDay = uiState.settings?.secondTermStartDay ?: 1,
+                timedSchedule = uiState.sktjfTimedSchedule,
+                electiveSchedule = uiState.sktjfElectiveSchedule
+            )
+        }
     }
 
-    fun resolveDisplayedLesson(date: LocalDate, slot: Int): ResolvedLesson? {
-        return viewModel.resolveLessonForDate(
-            date = date,
-            slotIndex = slot,
-            lessons = uiState.lessons,
-            dayTypeMap = uiState.dayTypeMap,
-            dayTypeEntities = uiState.dayTypeEntities,
-            changedLessons = uiState.changedLessons,
-            semesterTimetablesEnabled = uiState.settings?.enableSemesterTimetables == true,
-            secondTermStartMonth = uiState.settings?.secondTermStartMonth ?: 10,
-            secondTermStartDay = uiState.settings?.secondTermStartDay ?: 1,
-            timedSchedule = uiState.sktjfTimedSchedule,
-            electiveSchedule = uiState.sktjfElectiveSchedule
-        )
+    val resolveDisplayedLesson = remember(
+        viewModel, uiState.lessons, uiState.dayTypeMap, uiState.dayTypeEntities, uiState.changedLessons,
+        uiState.settings?.enableSemesterTimetables, uiState.settings?.secondTermStartMonth,
+        uiState.settings?.secondTermStartDay, uiState.sktjfTimedSchedule, uiState.sktjfElectiveSchedule
+    ) {
+        { date: LocalDate, slot: Int ->
+            viewModel.resolveLessonForDate(
+                date = date,
+                slotIndex = slot,
+                lessons = uiState.lessons,
+                dayTypeMap = uiState.dayTypeMap,
+                dayTypeEntities = uiState.dayTypeEntities,
+                changedLessons = uiState.changedLessons,
+                semesterTimetablesEnabled = uiState.settings?.enableSemesterTimetables == true,
+                secondTermStartMonth = uiState.settings?.secondTermStartMonth ?: 10,
+                secondTermStartDay = uiState.settings?.secondTermStartDay ?: 1,
+                timedSchedule = uiState.sktjfTimedSchedule,
+                electiveSchedule = uiState.sktjfElectiveSchedule
+            )
+        }
     }
 
     fun openLessonChangeEditor(date: LocalDate, slotIndex: Int) {
@@ -2015,7 +2028,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                     LessonSearchScreen(
                         state = uiState,
                         classSlots = currentClassSlots,
-                        resolveLesson = ::resolveDisplayedLesson,
+                        resolveLesson = resolveDisplayedLesson,
                         dayTypeEntityForDate = { date -> uiState.dayTypeEntities[date] },
                         changedLessonForDate = { date, slotIndex ->
                             uiState.changedLessons[date to slotIndex]
@@ -2572,8 +2585,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                                         state = uiState,
                                         dayTypeForDate = { date -> viewModel.dayTypeForDate(date, uiState.dayTypeMap) },
                                         dayTypeEntityForDate = { date -> uiState.dayTypeEntities[date] },
-                                        resolveLesson = ::resolveDisplayedLesson,
-                                        resolveOriginalLesson = ::resolveOriginalLesson,
+                                        resolveLesson = resolveDisplayedLesson,
+                                        resolveOriginalLesson = resolveOriginalLesson,
                                         onSaveSktjfExtra = viewModel::editSktjfExtraLesson,
                                         onConfigureAffiliation = onConfigureAffiliation,
                                         changedLessonForDate = { date, slot -> uiState.changedLessons[date to slot] },
@@ -4053,7 +4066,8 @@ internal fun OutputScreen(
                                 candidates = candidates,
                                 showUpcoming = showUpcoming,
                                 arrivalTime = arrivalTime,
-                                clock = minuteClock
+                                clock = minuteClock,
+                                modifier = Modifier.timetablePageHeight(pagerState, page)
                             ) { ongoing ->
                                 SktjfAdditionalLessons(
                                     extraLessons, state.sktjfExtraDataError,
@@ -5892,18 +5906,6 @@ internal fun DayScheduleTable(
             }
         }
     } else 0.dp
-    val completionMarkWidthPx = remember(textMeasurer, density, detailTitleStyle) {
-        textMeasurer.measure(text = "\u2713 ", style = detailTitleStyle, maxLines = 1).size.width
-    }
-    val completionMarkWidth = with(density) { completionMarkWidthPx.toDp() }
-    val subjectMinWidthNormalPx = remember(textMeasurer, density, subjectStyleNormal) {
-        textMeasurer.measure(text = "あああ", style = subjectStyleNormal, maxLines = 1).size.width +
-            with(density) { 4.dp.roundToPx() }
-    }
-    val subjectMinWidthBoldPx = remember(textMeasurer, density, subjectStyleBold) {
-        textMeasurer.measure(text = "あああ", style = subjectStyleBold, maxLines = 1).size.width +
-            with(density) { 4.dp.roundToPx() }
-    }
 
     data class TimeSegment(
         val startMin: Int,
@@ -6607,7 +6609,14 @@ internal fun DayScheduleTable(
                                     SubjectColumn(bodyModifier.fillMaxWidth())
                                 } else {
                                     val subjectStyle = if (usesNoLessonAppearance) subjectStyleNormal else subjectStyleBold
-                                    val subjectMinWidthPx = if (usesNoLessonAppearance) subjectMinWidthNormalPx else subjectMinWidthBoldPx
+                                    val completionMarkWidthPx = remember(textMeasurer, detailTitleStyle) {
+                                        textMeasurer.measure("\u2713 ", detailTitleStyle, maxLines = 1).size.width
+                                    }
+                                    val completionMarkWidth = with(density) { completionMarkWidthPx.toDp() }
+                                    val subjectMinWidthPx = remember(textMeasurer, density, subjectStyle) {
+                                        textMeasurer.measure("あああ", subjectStyle, maxLines = 1).size.width +
+                                            with(density) { 4.dp.roundToPx() }
+                                    }
                                     val visibleDetails = remember(lessonDetailItems) { lessonDetailItems.take(2) }
                                     val subjectPreferredWidthPx = remember(
                                         textMeasurer, density, subjectText, subjectStyle, subjectMinWidthPx

@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -356,6 +357,14 @@ internal fun TimetablePagerDateSync(
         }
     }
 }
+
+// 先読みページも通常どおり測定・描画し、縦スクロール範囲には着地した日の高さだけを使う。
+internal fun Modifier.timetablePageHeight(pagerState: PagerState, page: Int) =
+    layout { measurable, constraints ->
+        val child = measurable.measure(constraints)
+        val height = if (page == pagerState.settledPage) child.height else constraints.minHeight
+        layout(child.width, height) { child.placeRelative(0, 0) }
+    }
 
 /** 選択中レンジに授業が存在するかどうかだけを監視し、チュートリアル判定へ通知する。 */
 @Composable
