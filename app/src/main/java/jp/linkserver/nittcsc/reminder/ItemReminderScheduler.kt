@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 internal const val KEY_KIND = "reminder_kind"
@@ -60,15 +61,32 @@ internal open class ItemReminderScheduler(
         NotificationManagerCompat.from(context).cancel(requestCode(itemId))
     }
 
-    private fun cancelReminders(context: Context, itemId: Long) {
-        TaskReminderKind.entries.forEach { cancelKind(context, itemId, it) }
+    private fun cancelReminders(context: Context, itemId: Long, checkWork: Boolean = false) {
+        TaskReminderKind.entries.forEach { cancelKind(context, itemId, it, checkWork = checkWork) }
     }
 
-    private fun cancelKind(context: Context, itemId: Long, kind: TaskReminderKind, clearNotification: Boolean = true) {
-        WorkManager.getInstance(context).cancelUniqueWork(workName(itemId, kind))
-        WorkManager.getInstance(context).cancelUniqueWork(workName(itemId, kind) + "_delivery")
+    // 空振りの cancel / KEEP でも WorkManager は他の予約を再走査する。
+    // IO 上で実際の予約を確認し、照会できなければ従来の登録・取消処理に任せる。
+    private fun WorkManager.hasActiveWork(name: String): Boolean? = try {
+        getWorkInfosForUniqueWork(name).get().any { !it.state.isFinished }
+    } catch (_: ExecutionException) {
+        null
+    }
+
+    private fun cancelKind(
+        context: Context,
+        itemId: Long,
+        kind: TaskReminderKind,
+        clearNotification: Boolean = true,
+        checkWork: Boolean = false
+    ) {
+        val manager = WorkManager.getInstance(context)
+        val name = workName(itemId, kind)
+        if (!checkWork || manager.hasActiveWork(name) != false) manager.cancelUniqueWork(name)
+        val delivery = name + "_delivery"
+        if (!checkWork || manager.hasActiveWork(delivery) != false) manager.cancelUniqueWork(delivery)
         ExactReminderAlarmScheduler.cancel(context, alarmPendingIntent(context, itemId, kind, null))
-        if (clearNotification) NotificationManagerCompat.from(context).cancel(workName(itemId, kind), 0)
+        if (clearNotification) NotificationManagerCompat.from(context).cancel(name, 0)
     }
 
     protected suspend fun syncItem(context: Context, itemId: Long) = withContext(Dispatchers.IO) {
@@ -94,37 +112,41 @@ internal open class ItemReminderScheduler(
         TaskReminderKind.entries.forEach { kind ->
             val at = times[kind]
             if (at == null) {
-                cancelKind(context, item.id, kind)
+                cancelKind(context, item.id, kind, checkWork = true)
                 return@forEach
             }
             val key = "scheduled:${workName(item.id, kind)}"
             if (!at.isAfter(now)) {
                 // Alarm受信でプロセスが起動した際、配信中Workerと1分後のフォールバックを消さない。
                 if (!now.isBefore(at.plusMinutes(15))) {
-                    cancelKind(context, item.id, kind, clearNotification = false)
+                    cancelKind(context, item.id, kind, clearNotification = false, checkWork = true)
                 }
                 return@forEach
             }
             val exact = ExactReminderAlarmScheduler.schedule(context, at,
                 alarmPendingIntent(context, item.id, kind, at))
+            val signature = "$at|${ZoneId.systemDefault()}|$exact"
+            val unchanged = !forceWorkUpdate && preferences.getString(key, null) == signature
+            val manager = WorkManager.getInstance(context)
+            val name = workName(item.id, kind)
+            if (unchanged && manager.hasActiveWork(name) == true) return@forEach
             val fallback = if (exact) at.plusMinutes(1) else at
             val data = reminderData(item.id, kind, at)
             val request = OneTimeWorkRequest.Builder(workerClass).setInputData(data)
                 .setInitialDelay(Duration.between(now, fallback).toMillis().coerceAtLeast(0), TimeUnit.MILLISECONDS)
                 .build()
-            val signature = "$at|${ZoneId.systemDefault()}|$exact"
-            val policy = if (!forceWorkUpdate && preferences.getString(key, null) == signature) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE
-            WorkManager.getInstance(context).enqueueUniqueWork(workName(item.id, kind), policy, request)
+            val policy = if (unchanged) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE
+            manager.enqueueUniqueWork(name, policy, request)
             preferences.edit().putString(key, signature).apply()
         }
     }
 
-    suspend fun rescheduleAll(context: Context, forceWorkUpdate: Boolean = false) {
-        if (BuildConfig.LEGACY) return
+    suspend fun rescheduleAll(context: Context, forceWorkUpdate: Boolean = false) = withContext(Dispatchers.IO) {
+        if (BuildConfig.LEGACY) return@withContext
         mutex.withLock {
             val appContext = context.applicationContext
             val dao = AppDatabase.getInstance(appContext).schedulerDao()
-            val settings = dao.getSettings() ?: return
+            val settings = dao.getSettings() ?: return@withLock
             val items = if (isPlan) dao.getPlansOnce() else dao.getTasksOnce()
             val preferences = appContext.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
             val ids = items.map { it.id.toString() }.toSet()
@@ -133,7 +155,7 @@ internal open class ItemReminderScheduler(
             }
             val schedule = if (items.any { !it.isCompleted }) EffectiveSchoolSchedule.load(dao, settings) else null
             for (item in items) {
-                if (item.isCompleted) cancelReminders(appContext, item.id)
+                if (item.isCompleted) cancelReminders(appContext, item.id, checkWork = true)
                 else sync(appContext, item, requireNotNull(schedule), forceWorkUpdate)
             }
             preferences.edit().putStringSet("scheduled_ids", ids).apply()
