@@ -3,22 +3,29 @@ package jp.linkserver.nittcsc.ui
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
@@ -28,6 +35,7 @@ import jp.linkserver.nittcsc.data.ChangedLessonEntity
 import jp.linkserver.nittcsc.data.DayType
 import jp.linkserver.nittcsc.data.DayTypeEntity
 import jp.linkserver.nittcsc.data.LessonMode
+import jp.linkserver.nittcsc.data.PlanEntity
 import jp.linkserver.nittcsc.data.ResolvedLesson
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
@@ -42,6 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.time.LocalDate
@@ -62,6 +71,56 @@ class TimetablePagerRegressionTest {
         pager.assertHeightIsEqualTo(120.dp)
     }
 
+    @Composable
+    private fun TestDay(
+        date: LocalDate,
+        plans: List<PlanEntity> = emptyList(),
+        requestedSlot: Int? = null,
+        onHandled: () -> Unit = {}
+    ) {
+        DayScheduleTable(
+            date = date, today = date, dayType = DayType.A,
+            resolveLesson = { _, slot -> ResolvedLesson("授業$slot", "教員") },
+            resolveOriginalLesson = { _, _ -> null }, changedLessonForDate = { _, _ -> null },
+            dateTasks = emptyList(), datePlans = plans, lessonNotes = emptyList(),
+            arrivalMin = 8 * 60 + 30,
+            onOpenTask = {}, onOpenPlan = {}, onSetLessonCancelled = { _, _, _ -> },
+            onEditChangedLesson = { _, _ -> }, onSaveLessonNote = { _, _, _ -> },
+            onDeleteLessonNote = { _, _ -> }, onSaveExamMemo = { _, _, _ -> },
+            isLessonCancelled = { _, _ -> false },
+            requestedSlotIndex = requestedSlot, onRequestedSlotHandled = onHandled
+        )
+    }
+
+    @Test fun plansNearSlotBoundariesLeaveRoomForTheNextTimeLabel() {
+        val date = LocalDate.of(2026, 12, 23)
+        val scale = mutableStateOf(1f)
+        val plans = listOf(8 to 0, 8 to 30, 10 to 4, 10 to 5).mapIndexed { i, (hour, minute) ->
+            PlanEntity(
+                id = i + 1L, subject = "その他", title = "予定$i", dueDate = date,
+                createdDate = date, dueHour = hour, dueMinute = minute
+            )
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale.value)) {
+                AppTheme(UiDesignMode.MATERIAL_3_EXPRESSIVE, dynamicColor = false) {
+                    Box(Modifier.width(320.dp).verticalScroll(rememberScrollState())) {
+                        TestDay(date, plans)
+                    }
+                }
+            }
+        }
+        for (fontScale in listOf(1f, 1.8f)) {
+            compose.runOnIdle { scale.value = fontScale }
+            val labels = listOf("10:04", "10:05", "10:10", "10:20")
+            for ((a, b) in labels.zipWithNext() + ("8:30" to "8:40")) {
+                val first = compose.onNodeWithText(a).getUnclippedBoundsInRoot()
+                val next = compose.onNodeWithText(b).getUnclippedBoundsInRoot()
+                assertTrue("$fontScale / $a $first / $b $next", first.bottom <= next.top)
+            }
+        }
+    }
+
     @Test fun requestingASlotAfterLayoutBringsTheLastLessonIntoView() {
         val date = LocalDate.of(2026, 12, 23)
         val requested = mutableStateOf<Int?>(null)
@@ -69,18 +128,7 @@ class TimetablePagerRegressionTest {
         compose.setContent {
             AppTheme(UiDesignMode.MATERIAL_3_EXPRESSIVE, dynamicColor = false) {
                 Box(Modifier.height(200.dp).verticalScroll(rememberScrollState())) {
-                    DayScheduleTable(
-                        date = date, today = date, dayType = DayType.A,
-                        resolveLesson = { _, slot -> ResolvedLesson("授業$slot", "教員") },
-                        resolveOriginalLesson = { _, _ -> null }, changedLessonForDate = { _, _ -> null },
-                        dateTasks = emptyList(), datePlans = emptyList(), lessonNotes = emptyList(),
-                        onOpenTask = {}, onOpenPlan = {}, onSetLessonCancelled = { _, _, _ -> },
-                        onEditChangedLesson = { _, _ -> }, onSaveLessonNote = { _, _, _ -> },
-                        onDeleteLessonNote = { _, _ -> }, onSaveExamMemo = { _, _, _ -> },
-                        isLessonCancelled = { _, _ -> false },
-                        requestedSlotIndex = requested.value,
-                        onRequestedSlotHandled = { requested.value = null }
-                    )
+                    TestDay(date, requestedSlot = requested.value) { requested.value = null }
                 }
             }
         }

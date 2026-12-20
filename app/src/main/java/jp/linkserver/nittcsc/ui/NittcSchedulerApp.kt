@@ -5836,7 +5836,6 @@ internal fun DayScheduleTable(
     val density = LocalDensity.current
     val dpPerMinute = 1.3f
     val timelineMarkerCenterOffsetDp = 8f
-    val timeColWidth = 52.dp
     val strLunchBreak = stringResource(R.string.label_lunch_break)
     val secondTermUnset = !isExamSchedule && dayType != DayType.HOLIDAY &&
         LocalTimetableUnset.current.applies(date)
@@ -5858,6 +5857,10 @@ internal fun DayScheduleTable(
     val subjectStyleBold = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
     val detailTitleStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
     val detailNoteStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
+    // 非線形の文字拡大では lineHeight の単純換算と実際のラベルの高さが異なる。
+    val timeLabelSize = textMeasurer.measure("00:00", detailTitleStyle, maxLines = 1).size
+    val timeColWidth = maxOf(52.dp, with(density) { timeLabelSize.width.toDp() } + 14.dp)
+    val labelHeightDp = with(density) { timeLabelSize.height.toDp().value }
     val unsetExamCardMinHeight = if (examTimetableUnset) {
         val labelStyle = MaterialTheme.typography.labelSmall
         val periodLabel = classSlots.firstOrNull()?.label.orEmpty()
@@ -6028,9 +6031,9 @@ internal fun DayScheduleTable(
             val originalLesson = if (!isHoliday && !isExamSchedule && seg.slotIndex != null && changedLesson != null) resolveOriginalLesson(date, seg.slotIndex) else null
             val isChangedLesson = changedLesson != null && originalLesson != null
             val segmentEndMin = seg.startMin + seg.durationMin
-            val segmentTicks = outOfSlotDueTicks.filter { it.minuteOfDay in seg.startMin until segmentEndMin }
+            // outOfSlotDueTicks は時刻順。範囲で絞った後も順序は変わらない。
+            val sortedSegTicks = outOfSlotDueTicks.filter { it.minuteOfDay in seg.startMin until segmentEndMin }
             // 非授業セグメントに刻み目がある場合、スパンごとに圧縮座標を計算
-            val sortedSegTicks = segmentTicks.sortedBy { it.minuteOfDay }
             val showSegmentStartTick = sortedSegTicks.none { it.minuteOfDay == seg.startMin }
             val useCompressedCoords = seg.slotIndex == null && sortedSegTicks.isNotEmpty()
             val keyMinutes: List<Int> = if (useCompressedCoords)
@@ -6043,9 +6046,12 @@ internal fun DayScheduleTable(
                 keyMinutes.zipWithNext { a, b -> b - a }.any { it > compressedCapMin }
             else
                 seg.slotIndex == null && seg.durationMin > compressedCapMin
+            var elapsedDp = 0f
             val rawDueOffsets = sortedSegTicks.mapIndexed { i, tick ->
-                if (useCompressedCoords) spanDps.take(i + 1).sum()
-                else ((tick.minuteOfDay - seg.startMin).coerceAtLeast(0) * dpPerMinute)
+                if (useCompressedCoords) {
+                    elapsedDp += spanDps[i]
+                    elapsedDp
+                } else ((tick.minuteOfDay - seg.startMin).coerceAtLeast(0) * dpPerMinute)
             }
             fun timeOffset(minute: Int): Float {
                 if (!useCompressedCoords) return (minute - seg.startMin).toFloat() * dpPerMinute
@@ -6064,24 +6070,21 @@ internal fun DayScheduleTable(
                 return 0f
             }
 
-            val rawArrivalMarkOffsetDp = dayStartMin.takeIf {
-                seg.slotIndex == null && seg.breakLabel == null && it > seg.startMin && it < segmentEndMin
+            // 登下校と同じ時刻に課題・予定があれば、そちらのラベルを使う。
+            fun schoolTimeOffset(minute: Int): Float? = minute.takeIf { time ->
+                seg.slotIndex == null && seg.breakLabel == null && time > seg.startMin && time < segmentEndMin &&
+                    sortedSegTicks.none { it.minuteOfDay == time }
             }?.let(::timeOffset)
-            val rawDepartureMarkOffsetDp = defaultTermMin.takeIf {
-                seg.slotIndex == null && seg.breakLabel == null && it > seg.startMin && it < segmentEndMin
-            }?.let(::timeOffset)
+            val rawArrivalMarkOffsetDp = schoolTimeOffset(dayStartMin)
+            val rawDepartureMarkOffsetDp = schoolTimeOffset(defaultTermMin)
 
-            // すべての刻み目（開始ラベル/課題/下校時刻）に10dpの最小間隔を適用
+            // 区間の最後の予定から次の時刻ラベルまでにも、文字の高さを確保する。
             data class TimelineMark(
-                val type: Int, // 0=start, 1=due, 2=arrival, 3=departure
+                val type: Int, // 1=due, 2=arrival, 3=departure
                 val dueIndex: Int?,
                 val rawOffset: Float
             )
-            val minMarkGapDp = 10f
             val marks = mutableListOf<TimelineMark>()
-            if (showSegmentStartTick) {
-                marks += TimelineMark(type = 0, dueIndex = null, rawOffset = 0f)
-            }
             rawDueOffsets.forEachIndexed { index, offset ->
                 marks += TimelineMark(type = 1, dueIndex = index, rawOffset = offset)
             }
@@ -6095,36 +6098,25 @@ internal fun DayScheduleTable(
             val adjustedDueOffsets = rawDueOffsets.toMutableList()
             var arrivalMarkOffsetDp: Float? = rawArrivalMarkOffsetDp
             var departureMarkOffsetDp: Float? = rawDepartureMarkOffsetDp
-            val sortedMarks = marks.withIndex().sortedWith(
-                compareBy<IndexedValue<TimelineMark>> { it.value.rawOffset }.thenBy { it.index }
-            )
-            var prevAdjustedOffset = Float.NEGATIVE_INFINITY
-            var prevMarkMinHeight = minMarkGapDp
-            sortedMarks.forEach { marked ->
-                val mark = marked.value
-                val adjusted = maxOf(mark.rawOffset, prevAdjustedOffset + prevMarkMinHeight)
+            if (rawArrivalMarkOffsetDp != null || rawDepartureMarkOffsetDp != null) marks.sortBy { it.rawOffset }
+            var nextLabelTop = if (showSegmentStartTick) labelHeightDp else 0f
+            marks.forEach { mark ->
+                val adjusted = maxOf(mark.rawOffset, nextLabelTop)
+                nextLabelTop = adjusted + labelHeightDp
                 when (mark.type) {
                     1 -> {
                         val idx = mark.dueIndex ?: return@forEach
                         adjustedDueOffsets[idx] = adjusted
-                        // タイトル行(~14dp) + 備考がある場合は2行分(~22dp)を加算
-                        val hasDes = sortedSegTicks.getOrNull(idx)?.description != null
-                        prevMarkMinHeight = if (hasDes) 36f else 14f
+                        if (sortedSegTicks[idx].description != null) nextLabelTop += labelHeightDp * 2
                     }
-                    2 -> { arrivalMarkOffsetDp = adjusted; prevMarkMinHeight = minMarkGapDp }
-                    3 -> { departureMarkOffsetDp = adjusted; prevMarkMinHeight = minMarkGapDp }
-                    else -> prevMarkMinHeight = minMarkGapDp
+                    2 -> arrivalMarkOffsetDp = adjusted
+                    3 -> departureMarkOffsetDp = adjusted
                 }
-                prevAdjustedOffset = adjusted
             }
 
             val compressedTotalDpAdjusted: Float? = if (useCompressedCoords) {
-                // 最後の刻み目の調整後位置から下にタイトル+説明文が収まるよう余白を確保
-                val lastTickOffset = adjustedDueOffsets.lastOrNull() ?: spanDps.take(sortedSegTicks.size).sum()
-                val lastTickBottomPadding = if (sortedSegTicks.lastOrNull()?.description != null) 36f else 12f
                 spanDps.sum()
                     .coerceAtLeast(sortedSegTicks.size * 32f)
-                    .coerceAtLeast(lastTickOffset + lastTickBottomPadding)
             } else null
             // 授業コマは最低60分相当、刻み目がある非授業セグメントは圧縮座標で高さ確定
             // 5時間超の空白セグメント（刻み目なし）は高さを圧縮
@@ -6137,7 +6129,7 @@ internal fun DayScheduleTable(
                 )
                 compressedTotalDpAdjusted != null -> compressedTotalDpAdjusted.dp
                 else -> rawHeightDp
-            }
+            }.coerceAtLeast(nextLabelTop.dp)
             val lessonTasksForBadges = if (lesson != null && slot != null) {
                 dateTasks.filter { task ->
                     taskLessonSlotIndexes[task] == slot.index
@@ -6675,7 +6667,7 @@ internal fun DayScheduleTable(
                             val top = adjustedDueOffsets.getOrElse(index) {
                                 ((tick.minuteOfDay - seg.startMin).coerceAtLeast(0) * dpPerMinute)
                             }
-                            val height = if (tick.description != null) 36f else 18f
+                            val height = if (tick.description != null) labelHeightDp * 3 else labelHeightDp
                             top to (top + height)
                         }
                         val breakContentHeightDp = (heightDp.value - 8f).coerceAtLeast(breakLabelHeightDp)
