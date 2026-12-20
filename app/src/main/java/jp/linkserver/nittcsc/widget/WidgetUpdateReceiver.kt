@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.edit
 import jp.linkserver.nittcsc.reminder.LessonStartNotificationWorker
 import jp.linkserver.nittcsc.reminder.PlanReminderWorker
 import jp.linkserver.nittcsc.reminder.TaskReminderWorker
@@ -50,7 +51,7 @@ class WidgetUpdateReceiver : BroadcastReceiver() {
                         TaskReminderWorker.rescheduleAll(appContext, forceWorkUpdate = replace)
                         PlanReminderWorker.rescheduleAll(appContext, forceWorkUpdate = replace)
                         LessonStartNotificationWorker.rescheduleAll(appContext, forceWorkUpdate = replace)
-                        if (bootCount >= 0 && replace) state.edit().putInt("last_boot", bootCount).apply()
+                        if (bootCount >= 0 && replace) state.edit { putInt("last_boot", bootCount) }
                         WidgetUpdater.updateAll(appContext)
                     } finally {
                         pendingResult.finish()
