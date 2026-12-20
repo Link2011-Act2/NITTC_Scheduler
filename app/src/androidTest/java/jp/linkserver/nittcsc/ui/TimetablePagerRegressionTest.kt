@@ -46,8 +46,12 @@ import jp.linkserver.nittcsc.ui.theme.AppTheme
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -201,6 +205,61 @@ class TimetablePagerRegressionTest {
             pager.performTouchInput { swipeLeft() }.assertHeightIsEqualTo(120.dp)
             compose.runOnIdle {
                 assertEquals(start.plusDays(3), selected.value)
+                assertEquals(selected.value, position.visibleDate.value)
+            }
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test fun interruptingAButtonScrollWithAnotherDragKeepsDateSyncAlive() {
+        val start = LocalDate.of(2026, 12, 20)
+        val selected = mutableStateOf(start)
+        lateinit var position: TimetablePagerPosition
+        lateinit var scope: CoroutineScope
+        compose.setContent {
+            scope = rememberCoroutineScope()
+            position = rememberTimetablePagerPosition(
+                OutputDisplayMode.DAY, start, start.plusDays(1), selected
+            ) { selected.value = it }
+            TimetablePager(position.pager, Modifier.testTag("pager")) {
+                Box(Modifier.height(120.dp))
+            }
+        }
+        val finishing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            compose.runOnIdle {
+                val pager = position.pager
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    pager.scroll(MutatePriority.UserInput) {
+                        scrollBy((pager.layoutInfo.pageSize + pager.layoutInfo.pageSpacing) * 0.55f)
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            // 最初のドラッグがロックを解放する前に次の入力を届ける。
+                            finishing.complete(Unit)
+                            withContext(NonCancellable) { release.await() }
+                        }
+                    }
+                }
+                position.requestedDate = start.plusDays(2)
+            }
+            compose.waitUntil(3_000) { finishing.isCompleted }
+            compose.runOnIdle {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    position.pager.scroll(MutatePriority.UserInput) { scrollBy(4f) }
+                }
+                release.complete(Unit)
+            }
+            compose.runOnIdle { position.requestedDate = start.plusDays(8) }
+            compose.runOnIdle {
+                assertEquals(start.plusDays(8), position.visibleDate.value)
+                assertEquals(position.visibleDate.value, selected.value)
+            }
+            compose.onNodeWithTag("pager").performTouchInput { swipeLeft() }
+            compose.runOnIdle {
+                assertEquals(start.plusDays(9), selected.value)
                 assertEquals(selected.value, position.visibleDate.value)
             }
         } finally {

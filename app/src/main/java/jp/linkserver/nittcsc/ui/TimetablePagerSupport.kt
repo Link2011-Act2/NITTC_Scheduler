@@ -63,6 +63,9 @@ import jp.linkserver.nittcsc.logic.TimetableDateSelection
 import jp.linkserver.nittcsc.logic.computeDayLessonBodyLayout
 import jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra
 import jp.linkserver.nittcsc.ui.components.AppFloatingToolbar
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
@@ -272,7 +275,16 @@ internal class TimetablePagerPosition(
 
     fun dateAt(page: Int): LocalDate = anchor.plusDays((page - CENTER_PAGE) * daysPerPage)
 
-    fun centerOn(date: LocalDate) {
+    suspend fun centerOn(date: LocalDate) {
+        if (pager.isScrollInProgress) {
+            try {
+                pager.stopScroll(MutatePriority.UserInput)
+            } catch (_: CancellationException) {
+                // 次のドラッグが停止処理に割り込んでも、日付の監視は続ける。
+                // 画面を離れた場合など、LaunchedEffect 自体のキャンセルは伝播する。
+                currentCoroutineContext().ensureActive()
+            }
+        }
         anchor = date
         pager.requestScrollToPage(CENTER_PAGE)
     }
@@ -301,7 +313,6 @@ internal fun rememberTimetablePagerPosition(
     LaunchedEffect(position, selectedDateState) {
         val selection = position.selection
         if (pager.isScrollInProgress || pager.currentPageOffsetFraction != 0f) {
-            pager.stopScroll(MutatePriority.UserInput)
             position.centerOn(selection.pageDate)
         }
         // 入力と着地を同じスナップショットで判定する。移動要求があれば古い着地は破棄する。
@@ -313,7 +324,6 @@ internal fun rememberTimetablePagerPosition(
             )
         }.collect { input ->
             if (selection.moveTo(input.selected, input.requested)) {
-                if (pager.isScrollInProgress) pager.stopScroll(MutatePriority.UserInput)
                 position.centerOn(selection.pageDate)
                 if (input.requested != null) {
                     if (position.requestedDate == input.requested) position.requestedDate = null
