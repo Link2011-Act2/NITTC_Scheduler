@@ -5735,6 +5735,51 @@ private fun BoxScope.DayCurrentTimeMarker(clock: State<LocalDateTime>, minutes: 
     )
 }
 
+@Composable
+private fun DayTimeLabel(
+    text: String,
+    modifier: Modifier = Modifier,
+    dueColor: Color? = null
+) {
+    val lineColor = dueColor ?: MaterialTheme.colorScheme.outlineVariant
+    val style = MaterialTheme.typography.labelSmall
+    BasicText(
+        text = text,
+        style = style.copy(
+            color = dueColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (dueColor == null) style.fontWeight else FontWeight.Bold
+        ),
+        modifier = modifier.fillMaxWidth()
+            .drawBehind {
+                val width = 12.dp.roundToPx().toFloat()
+                val height = (if (dueColor == null) 1.5.dp else 2.dp).roundToPx().toFloat()
+                val inset = 2.dp.roundToPx().toFloat()
+                val x = if (layoutDirection == LayoutDirection.Ltr) size.width - inset - width else inset
+                val y = ((size.height - height) / 2).roundToInt().toFloat()
+                drawRect(lineColor, Offset(x, y), Size(width, height))
+            }
+            .padding(end = 14.dp)
+    )
+}
+
+@Composable
+private fun LessonBadge(
+    text: String,
+    background: Color,
+    color: Color,
+    horizontalPadding: Dp,
+    verticalPadding: Dp = 2.dp,
+    bold: Boolean = true
+) {
+    val style = MaterialTheme.typography.labelSmall
+    BasicText(
+        text = text,
+        style = style.copy(color = color, fontWeight = if (bold) FontWeight.Bold else style.fontWeight),
+        modifier = Modifier.background(background, CircleShape)
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding)
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun DayScheduleTable(
@@ -6264,89 +6309,19 @@ internal fun DayScheduleTable(
                             modifier = Modifier.align(Alignment.Center).offset(x = 17.25.dp)
                         )
                     }
-                    if (showSegmentStartTick) {
-                        Text(
-                            text = formatMin(seg.startMin),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                                .drawBehind {
-                                    val width = 12.dp.roundToPx().toFloat()
-                                    val height = 1.5.dp.roundToPx().toFloat()
-                                    val inset = 2.dp.roundToPx().toFloat()
-                                    val x = if (layoutDirection == LayoutDirection.Ltr) size.width - inset - width else inset
-                                    val y = ((size.height - height) / 2).roundToInt().toFloat()
-                                    drawRect(lineColor, Offset(x, y), Size(width, height))
-                                }
-                                .padding(end = 14.dp)
+                    if (showSegmentStartTick) DayTimeLabel(formatMin(seg.startMin))
+                    if (arrivalMarkOffsetDp != null) {
+                        DayTimeLabel(formatMin(dayStartMin), Modifier.offset(y = arrivalMarkOffsetDp.dp))
+                    }
+                    sortedSegTicks.forEachIndexed { index, tick ->
+                        DayTimeLabel(
+                            formatMin(tick.minuteOfDay),
+                            Modifier.offset(y = adjustedDueOffsets[index].dp),
+                            dueColor = tick.color
                         )
                     }
-                    // 登校時刻マーク（セグメント途中の場合）
-                    if (arrivalMarkOffsetDp != null) {
-                        Row(
-                            modifier = Modifier.align(Alignment.TopStart).fillMaxWidth().offset(y = arrivalMarkOffsetDp.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = formatMin(dayStartMin),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 2.dp)
-                                    .width(12.dp)
-                                    .height(1.5.dp)
-                                    .background(lineColor)
-                            )
-                        }
-                    }
-                    // 提出期限の刻み目（課題: 赤 / 予定: 青）
-                    sortedSegTicks.forEachIndexed { index, tick ->
-                        val yOffset = adjustedDueOffsets.getOrElse(index) {
-                            ((tick.minuteOfDay - seg.startMin).coerceAtLeast(0) * dpPerMinute)
-                        }.dp
-                        Row(
-                            modifier = Modifier.align(Alignment.TopStart).fillMaxWidth().offset(y = yOffset),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = formatMin(tick.minuteOfDay),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tick.color,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 2.dp)
-                                    .width(12.dp)
-                                    .height(2.dp)
-                                    .background(tick.color)
-                            )
-                        }
-                    }
-                    // 下校時刻マーク（セグメント途中の場合）
                     if (departureMarkOffsetDp != null) {
-                        Row(
-                            modifier = Modifier.align(Alignment.TopStart).fillMaxWidth().offset(y = departureMarkOffsetDp.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = formatMin(defaultTermMin),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 2.dp)
-                                    .width(12.dp)
-                                    .height(1.5.dp)
-                                    .background(lineColor)
-                            )
-                        }
+                        DayTimeLabel(formatMin(defaultTermMin), Modifier.offset(y = departureMarkOffsetDp.dp))
                     }
                     if (minuteClock != null) {
                         DayCurrentTimeMarker(minuteClock, maxOf(seg.startMin, timelineStartMin)..minOf(segmentEndMin - 1, timelineEndMin)) {
@@ -6411,59 +6386,20 @@ internal fun DayScheduleTable(
                                 minimumHeight = heightDp - 2.dp,
                                 showExamEntry = examTimetableUnset && slot.index == 0,
                                 badges = {
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = MaterialTheme.colorScheme.primaryContainer
-                                        ) {
-                                            Text(
-                                                slot.label,
-                                                modifier = Modifier.padding(horizontal = badgePadding, vertical = 2.dp),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                        if (hasLessonTask) {
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = LegacyTaskBadgeContainer
-                                            ) {
-                                                Text(
-                                                    text = strHasTask,
-                                                    modifier = Modifier.padding(horizontal = badgePadding, vertical = 2.dp),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = LegacyTaskBadgeOnContainer,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-                                        if (isCancelled) {
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = MaterialTheme.colorScheme.tertiaryContainer
-                                            ) {
-                                                Text(
-                                                    text = strCancelled,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-                                        if (hasLessonPlan) {
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = MaterialTheme.colorScheme.primaryContainer
-                                            ) {
-                                                Text(
-                                                    text = strHasPlan,
-                                                    modifier = Modifier.padding(horizontal = badgePadding, vertical = 2.dp),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
+                                    val colors = MaterialTheme.colorScheme
+                                    LessonBadge(
+                                        slot.label, colors.primaryContainer, colors.onPrimaryContainer,
+                                        badgePadding, bold = false
+                                    )
+                                    if (hasLessonTask) {
+                                        LessonBadge(strHasTask, LegacyTaskBadgeContainer, LegacyTaskBadgeOnContainer, badgePadding)
+                                    }
+                                    if (isCancelled) {
+                                        LessonBadge(strCancelled, colors.tertiaryContainer, colors.onTertiaryContainer, 8.dp)
+                                    }
+                                    if (hasLessonPlan) {
+                                        LessonBadge(strHasPlan, colors.primaryContainer, colors.onPrimaryContainer, badgePadding)
+                                    }
                                 },
                                 teacher = {
                                     if (lesson != null && (lesson.teacher.isNotBlank() || !lesson.location.isNullOrBlank())) {
@@ -6512,7 +6448,7 @@ internal fun DayScheduleTable(
                                 @Composable
                                 fun SubjectColumn(columnModifier: Modifier) {
                                     Column(
-                                        modifier = columnModifier.alpha(if (isCancelled) 0.6f else 1f),
+                                        modifier = if (isCancelled) columnModifier.alpha(0.6f) else columnModifier,
                                         verticalArrangement = Arrangement.Bottom
                                     ) {
                                         if (shouldShowOriginalChangedLesson) {
@@ -6745,28 +6681,8 @@ internal fun DayScheduleTable(
         }
 
         // 終了時刻行
-        val termMin = timelineEndMin
-        Row(modifier = Modifier.fillMaxWidth().height(24.dp)) {
-            Box(modifier = Modifier.width(timeColWidth).fillMaxHeight()) {
-                Row(
-                    modifier = Modifier.align(Alignment.TopStart).fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = formatMin(termMin),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .padding(end = 2.dp)
-                            .width(12.dp)
-                            .height(1.5.dp)
-                            .background(lineColor)
-                    )
-                }
-            }
+        Box(Modifier.width(timeColWidth).heightIn(min = 24.dp)) {
+            DayTimeLabel(formatMin(timelineEndMin))
         }
     }
 }
@@ -6996,6 +6912,12 @@ private fun WeekScheduleTable(
     val teacherStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
     val roomStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp)
     val subjectStyle = MaterialTheme.typography.bodyMedium
+    val lessonColor = timetableLessonContainerColor()
+    val emptyColor = timetableLessonContainerColor(empty = true)
+    val timeStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val headerStyle = MaterialTheme.typography.titleMedium.copy(
+        color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold
+    )
     Column(
         modifier = modifier.fillMaxWidth()
     ) {
@@ -7033,22 +6955,19 @@ private fun WeekScheduleTable(
                                 modifier = circleModifier,
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = stringResource(dayOfWeekRes(date.dayOfWeek)),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isToday) MaterialTheme.colorScheme.onPrimary
-                                            else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Text(
+                            BasicText(
+                                text = stringResource(dayOfWeekRes(date.dayOfWeek)),
+                                style = if (isToday) headerStyle.copy(color = MaterialTheme.colorScheme.onPrimary)
+                                    else headerStyle
+                            )
+                        }
+                            BasicText(
                                 text = examName ?: dayTypeDisplayText(
                                     dayType,
                                     dayTypeEntity?.overrideLessonDayOfWeek,
                                     dayTypeEntity?.holidaySpecialLabel
                                 ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = timeStyle,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -7080,27 +6999,10 @@ private fun WeekScheduleTable(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(
-                        text = "${i + 1}",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = slot.start.let { "${it.hour}:${it.minute.toString().padStart(2,'0')}" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "↕",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = slot.end.let { "${it.hour}:${it.minute.toString().padStart(2,'0')}" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    BasicText(text = "${i + 1}", style = headerStyle)
+                    BasicText(text = slot.start.let { "${it.hour}:${it.minute.toString().padStart(2, '0')}" }, style = timeStyle)
+                    BasicText(text = "↕", style = timeStyle)
+                    BasicText(text = slot.end.let { "${it.hour}:${it.minute.toString().padStart(2, '0')}" }, style = timeStyle)
                 }
 
                 // 各曜日のセル
@@ -7122,7 +7024,7 @@ private fun WeekScheduleTable(
                     val lessonMemo = cell.lessonMemo
                     val isCancelled = cell.isCancelled
                     val electiveOptions = cell.electiveOptions
-                    val bgColor = timetableLessonContainerColor(usesNoLessonAppearance)
+                    val bgColor = if (usesNoLessonAppearance) emptyColor else lessonColor
                     val contentColor = if (usesNoLessonAppearance) MaterialTheme.colorScheme.onSurfaceVariant
                                        else MaterialTheme.colorScheme.onSurface
 
@@ -7164,152 +7066,17 @@ private fun WeekScheduleTable(
                                         }
                                     } else null
                                 )
+                                .padding(8.dp)
                         ) {
-                            Box(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-                                if (examUnset && slot.index == 0) {
-                                    ExamTimetableEntryIcon(Modifier.align(Alignment.TopEnd).size(20.dp))
-                                }
-                                if (lesson != null) {
-                                    Column(
-                                        modifier = Modifier.align(Alignment.TopStart),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        if (isExamSlot) {
-                                            Text(
-                                                text = formatTwoDigitTimeRange(dateSlot.start, dateSlot.end),
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 8.sp,
-                                                    lineHeight = 9.sp
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2
-                                            )
-                                        }
-                                        BasicText(
-                                            text = lesson.subject,
-                                            style = subjectStyle.copy(
-                                                color = contentColor,
-                                                fontWeight = when {
-                                                    usesNoLessonAppearance -> FontWeight.Normal
-                                                    isCancelled -> FontWeight.Light
-                                                    else -> FontWeight.Bold
-                                                },
-                                                textDecoration = if (isCancelled) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
-                                            ),
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = if (isCancelled) Modifier.alpha(0.6f) else Modifier
-                                        )
-                                        if (isCancelled || isChangedLesson || hasTask || hasPlan) Row(
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            if (isCancelled) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(50),
-                                                    color = MaterialTheme.colorScheme.tertiaryContainer
-                                                ) {
-                                                    Text(
-                                                        text = strCancelled,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                            if (isChangedLesson && !isCancelled) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(50),
-                                                    color = MaterialTheme.colorScheme.secondaryContainer
-                                                ) {
-                                                    Text(
-                                                        text = strChanged,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                            if (hasTask) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .width(8.dp)
-                                                        .height(8.dp)
-                                                        .background(LegacyTaskBadgeRed, RoundedCornerShape(50))
-                                                )
-                                            }
-                                            if (hasPlan) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .width(8.dp)
-                                                        .height(8.dp)
-                                                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50))
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Column(
-                                        modifier = Modifier.align(Alignment.BottomStart).padding(end = if (extraCount > 0) 32.dp else 0.dp)
-                                    ) {
-                                        if (!lessonMemo.isNullOrBlank()) {
-                                            BasicText(
-                                                text = lessonMemo,
-                                                style = teacherStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (lesson.teacher.isNotBlank()) {
-                                            BasicText(
-                                                text = lesson.teacher,
-                                                style = teacherStyle.copy(color = contentColor.copy(alpha = 0.8f)),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (!lesson.location.isNullOrBlank()) {
-                                            BasicText(
-                                                text = lesson.location,
-                                                style = roomStyle.copy(color = contentColor.copy(alpha = 0.8f)),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                } else if (additionalLessons.isNotEmpty()) {
-                                    Column(modifier = Modifier.align(Alignment.TopStart), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(additionalLessons.first().content.subject, style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (isCancelled) FontWeight.Light else FontWeight.Bold,
-                                            color = contentColor, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                                            textDecoration = if (isCancelled) androidx.compose.ui.text.style.TextDecoration.LineThrough else null)
-                                        if (isCancelled) Text(strCancelled, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                                    }
-                                } else if (examUnset) {
-                                    Text(
-                                        text = strExamUnset,
-                                        modifier = Modifier.align(Alignment.Center).padding(top = if (slot.index == 0) 28.dp else 0.dp),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else if (!isHoliday && !isExamDate && secondTermUnsetDisplay.applies(date)) {
-                                    Text(
-                                        text = strSecondTermUnset,
-                                        modifier = Modifier.align(Alignment.Center),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else if (isExamSlot) {
-                                    Column(
-                                        modifier = Modifier.align(Alignment.Center),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = strNoTest,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                            if (examUnset && slot.index == 0) {
+                                ExamTimetableEntryIcon(Modifier.align(Alignment.TopEnd).size(20.dp))
+                            }
+                            if (lesson != null) {
+                                Column(
+                                    modifier = Modifier.align(Alignment.TopStart),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (isExamSlot) {
                                         Text(
                                             text = formatTwoDigitTimeRange(dateSlot.start, dateSlot.end),
                                             style = MaterialTheme.typography.labelSmall.copy(
@@ -7320,15 +7087,133 @@ private fun WeekScheduleTable(
                                             maxLines = 2
                                         )
                                     }
+                                    BasicText(
+                                        text = lesson.subject,
+                                        style = subjectStyle.copy(
+                                            color = contentColor,
+                                            fontWeight = when {
+                                                usesNoLessonAppearance -> FontWeight.Normal
+                                                isCancelled -> FontWeight.Light
+                                                else -> FontWeight.Bold
+                                            },
+                                            textDecoration = if (isCancelled) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
+                                        ),
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = if (isCancelled) Modifier.alpha(0.6f) else Modifier
+                                    )
+                                    if (isCancelled || isChangedLesson || hasTask || hasPlan) Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (isCancelled) {
+                                            LessonBadge(
+                                                strCancelled, MaterialTheme.colorScheme.tertiaryContainer,
+                                                MaterialTheme.colorScheme.onTertiaryContainer, 6.dp, 1.dp
+                                            )
+                                        }
+                                        if (isChangedLesson && !isCancelled) {
+                                            LessonBadge(
+                                                strChanged, MaterialTheme.colorScheme.secondaryContainer,
+                                                MaterialTheme.colorScheme.onSecondaryContainer, 6.dp, 1.dp
+                                            )
+                                        }
+                                        if (hasTask) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(8.dp)
+                                                    .height(8.dp)
+                                                    .background(LegacyTaskBadgeRed, RoundedCornerShape(50))
+                                            )
+                                        }
+                                        if (hasPlan) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(8.dp)
+                                                    .height(8.dp)
+                                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50))
+                                            )
+                                        }
+                                    }
                                 }
-                                if (extraCount > 0) SktjfAdditionalLessonCount(extraCount, Modifier.align(Alignment.BottomEnd))
-                                if (electiveOptions.isNotEmpty()) SktjfElectiveCards(electiveOptions, onOpen = { option ->
-                                    val content=option.content
-                                    val chosen=ResolvedLesson(content.subject,content.teachers.joinToString("、"),
-                                        content.rooms.joinToString("、").ifBlank { null },extraLessonId=option.id)
-                                    lessonActionDialog=WeekLessonActionDialogData(date,slot.index,dateSlot.start,chosen,chosen,false,false,false)
-                                }, modifier=Modifier.fillMaxSize())
+                                Column(
+                                    modifier = Modifier.align(Alignment.BottomStart).padding(end = if (extraCount > 0) 32.dp else 0.dp)
+                                ) {
+                                    if (!lessonMemo.isNullOrBlank()) {
+                                        BasicText(
+                                            text = lessonMemo,
+                                            style = teacherStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (lesson.teacher.isNotBlank()) {
+                                        BasicText(
+                                            text = lesson.teacher,
+                                            style = teacherStyle.copy(color = contentColor.copy(alpha = 0.8f)),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (!lesson.location.isNullOrBlank()) {
+                                        BasicText(
+                                            text = lesson.location,
+                                            style = roomStyle.copy(color = contentColor.copy(alpha = 0.8f)),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            } else if (additionalLessons.isNotEmpty()) {
+                                Column(modifier = Modifier.align(Alignment.TopStart), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(additionalLessons.first().content.subject, style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isCancelled) FontWeight.Light else FontWeight.Bold,
+                                        color = contentColor, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                        textDecoration = if (isCancelled) androidx.compose.ui.text.style.TextDecoration.LineThrough else null)
+                                    if (isCancelled) Text(strCancelled, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                }
+                            } else if (examUnset) {
+                                Text(
+                                    text = strExamUnset,
+                                    modifier = Modifier.align(Alignment.Center).padding(top = if (slot.index == 0) 28.dp else 0.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (!isHoliday && !isExamDate && secondTermUnsetDisplay.applies(date)) {
+                                Text(
+                                    text = strSecondTermUnset,
+                                    modifier = Modifier.align(Alignment.Center),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (isExamSlot) {
+                                Column(
+                                    modifier = Modifier.align(Alignment.Center),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = strNoTest,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = formatTwoDigitTimeRange(dateSlot.start, dateSlot.end),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 8.sp,
+                                            lineHeight = 9.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2
+                                    )
+                                }
                             }
+                            if (extraCount > 0) SktjfAdditionalLessonCount(extraCount, Modifier.align(Alignment.BottomEnd))
+                            if (electiveOptions.isNotEmpty()) SktjfElectiveCards(electiveOptions, onOpen = { option ->
+                                val content=option.content
+                                val chosen=ResolvedLesson(content.subject,content.teachers.joinToString("、"),
+                                    content.rooms.joinToString("、").ifBlank { null },extraLessonId=option.id)
+                                lessonActionDialog=WeekLessonActionDialogData(date,slot.index,dateSlot.start,chosen,chosen,false,false,false)
+                            }, modifier=Modifier.fillMaxSize())
                         }
                         if (clock != null && date == today && (!isExamDate || isExamSlot)) {
                             WeekCurrentTimeMarker(clock, dateSlot, cellHeight)
