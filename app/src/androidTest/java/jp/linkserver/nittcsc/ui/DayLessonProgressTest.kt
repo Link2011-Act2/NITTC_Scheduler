@@ -118,13 +118,15 @@ class DayLessonProgressTest {
             val pixels = card().captureToImage().toPixelMap()
             val y = pixels.height / 4
             fun x(dp: Int) = with(compose.density) { dp.dp.roundToPx() }
-            assertEquals(pixels[x(1), y], pixels[x(20), y])
+            // 文字拡大時は折り返した「予定」バッジが18dpから始まる。上半分の背景は帯の内側で採る。
+            val background = pixels[x(1), y]
+            assertEquals(background, pixels[x(17), y])
             assertNotEquals(pixels[x(1), y], pixels[x(1), 3 * y])
             val filled = pixels.height * 3 / 5
             assertEquals(pixels[x(1), filled], pixels[x(11), filled])
             assertNotEquals(pixels[x(11), filled], pixels[x(15), filled])
             assertNotEquals(pixels[x(15), filled], pixels[x(18), filled])
-            assertEquals(pixels[x(18), y], pixels[x(18), filled])
+            assertEquals(background, pixels[x(18), filled])
         }
     }
 
