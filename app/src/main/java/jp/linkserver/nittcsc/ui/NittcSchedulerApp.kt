@@ -4111,6 +4111,7 @@ internal fun OutputScreen(
                             }
                             WeekScheduleTable(
                                 today = today,
+                                textMeasurer = timetableTextMeasurer,
                                 dates = pageWeekDates,
                                 dayTypeForDate = dayTypeForDate,
                                 dayTypeEntityForDate = dayTypeEntityForDate,
@@ -6718,6 +6719,7 @@ private fun WeekendCurrentDayMarker(
 @Composable
 private fun WeekScheduleTable(
     today: LocalDate,
+    textMeasurer: TextMeasurer,
     dates: List<LocalDate>,
     dayTypeForDate: (LocalDate) -> DayType,
     dayTypeEntityForDate: (LocalDate) -> DayTypeEntity?,
@@ -6913,6 +6915,14 @@ private fun WeekScheduleTable(
     val roomStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp)
     val subjectStyle = MaterialTheme.typography.bodyMedium
     val lessonColor = timetableLessonContainerColor()
+    val textColor = MaterialTheme.colorScheme.onSurface
+    val detailsColor = textColor.copy(alpha = 0.8f)
+    val plainCellStyles = WeekCellStyles(
+        subjectStyle.copy(color = textColor, fontWeight = FontWeight.Bold),
+        teacherStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+        teacherStyle.copy(color = detailsColor),
+        roomStyle.copy(color = detailsColor)
+    )
     val emptyColor = timetableLessonContainerColor(empty = true)
     val timeStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
     val headerStyle = MaterialTheme.typography.titleMedium.copy(
@@ -7071,7 +7081,11 @@ private fun WeekScheduleTable(
                             if (examUnset && slot.index == 0) {
                                 ExamTimetableEntryIcon(Modifier.align(Alignment.TopEnd).size(20.dp))
                             }
-                            if (lesson != null) {
+                            if (lesson != null && !isExamSlot && !isCancelled && !isChangedLesson &&
+                                !hasTask && !hasPlan && extraCount == 0 && !usesNoLessonAppearance
+                            ) {
+                                WeekLessonText(lesson, lessonMemo, plainCellStyles, textMeasurer)
+                            } else if (lesson != null) {
                                 Column(
                                     modifier = Modifier.align(Alignment.TopStart),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)

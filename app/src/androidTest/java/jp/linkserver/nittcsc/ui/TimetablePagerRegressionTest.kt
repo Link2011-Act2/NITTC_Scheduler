@@ -18,10 +18,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -30,11 +33,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import jp.linkserver.nittcsc.R
 import jp.linkserver.nittcsc.data.AppDatabase
 import jp.linkserver.nittcsc.data.ChangedLessonEntity
 import jp.linkserver.nittcsc.data.DayType
 import jp.linkserver.nittcsc.data.DayTypeEntity
 import jp.linkserver.nittcsc.data.LessonMode
+import jp.linkserver.nittcsc.data.LessonNoteEntity
 import jp.linkserver.nittcsc.data.PlanEntity
 import jp.linkserver.nittcsc.data.ResolvedLesson
 import jp.linkserver.nittcsc.data.SchedulerRepository
@@ -303,13 +308,18 @@ class TimetablePagerRegressionTest {
         assertPage(start.plusDays(3))
     }
 
-    @Test fun changedLessonRefreshesWithoutLeavingTheSelectedDay() {
+    @Test fun changedLessonRefreshesWithoutLeavingTheSelectedDay() = checkLessonUpdates(week = false)
+
+    @Test fun weekCellRefreshesAfterEditsAndSwitchingBackFromBadges() = checkLessonUpdates(week = true)
+
+    private fun checkLessonUpdates(week: Boolean) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         val repo = SchedulerRepository(db, UiDesignPreferences(context))
         val dao = db.schedulerDao()
         val store = ViewModelStore()
         val today = LocalDate.now()
+        val date = if (week) today.plusDays(8L - today.dayOfWeek.value) else today
         val prefs = context.getSharedPreferences("tutorial_hints", 0)
         val hintKey = "lesson_long_press_hint_shown"
         val original = prefs.all[hintKey] as? Boolean
@@ -322,32 +332,53 @@ class TimetablePagerRegressionTest {
                 dao.getLessonsOnce().filter { it.dayOfWeek == 1 && it.slotIndex == 0 }.forEach {
                     dao.upsertLesson(it.copy(mode = LessonMode.ALTERNATING, aSubject = "物理", bSubject = "化学"))
                 }
-                dao.upsertDayType(DayTypeEntity(today, DayType.A, overrideLessonDayOfWeek = 1))
-                dao.upsertChangedLesson(ChangedLessonEntity(today, 0, "数学", ""))
+                dao.upsertDayType(DayTypeEntity(date, DayType.A, overrideLessonDayOfWeek = 1))
+                dao.upsertChangedLesson(ChangedLessonEntity(date, 0, "数学", ""))
             }
             val model = compose.runOnIdle { SchedulerViewModel(repo).also { store.put("pager", it) } }
             compose.setContent {
                 AppTheme(UiDesignMode.MATERIAL_3_EXPRESSIVE, dynamicColor = false) { NittcSchedulerApp(model) }
             }
-            fun assertSubject(subject: String) {
+            val slot = hasTestTag("timetable-slot-$date-0")
+            fun assertSlotText(text: String) {
                 compose.waitUntil(15_000) {
-                    compose.onAllNodesWithText(subject).fetchSemanticsNodes().isNotEmpty()
+                    compose.onAllNodes(slot and hasText(text)).fetchSemanticsNodes().isNotEmpty()
                 }
-                compose.onNodeWithTag("timetable-slot-$today-0").assertTextContains(subject)
+                compose.onNode(slot).assertTextContains(text)
             }
-            assertSubject("数学")
-            runBlocking { dao.upsertChangedLesson(ChangedLessonEntity(today, 0, "英語", "")) }
-            assertSubject("英語")
-            runBlocking { dao.deleteChangedLesson(today, 0) }
-            assertSubject("物理")
-            runBlocking { repo.upsertDayType(today, DayType.B) }
-            assertSubject("化学")
-            runBlocking { repo.upsertDayType(today, DayType.HOLIDAY) }
+            if (week) {
+                compose.waitUntil(15_000) {
+                    compose.onAllNodes(hasTestTag("timetable-slot-$today-0")).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.runOnIdle { model.setResultDate(date) }
+                assertSlotText("数学")
+                compose.onNodeWithContentDescription(context.getString(R.string.display_mode_week)).performClick()
+                compose.waitUntil(15_000) {
+                    compose.onAllNodes(hasTestTag("timetable-slot-${date.plusDays(1)}-0")).fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+            assertSlotText("数学")
+            runBlocking { dao.upsertChangedLesson(ChangedLessonEntity(date, 0, "英語", "")) }
+            assertSlotText("英語")
+            runBlocking { dao.deleteChangedLesson(date, 0) }
+            assertSlotText("物理")
+            runBlocking { repo.upsertDayType(date, DayType.B) }
+            assertSlotText("化学")
+            if (week) {
+                runBlocking { dao.upsertLessonNote(LessonNoteEntity(date, 0, "実験の準備")) }
+                assertSlotText("実験の準備")
+                runBlocking { dao.deleteLessonNote(date, 0) }
+                compose.waitUntil(15_000) {
+                    compose.onAllNodes(slot and hasText("実験の準備")).fetchSemanticsNodes().isEmpty()
+                }
+                assertSlotText("化学")
+            }
+            runBlocking { repo.upsertDayType(date, DayType.HOLIDAY) }
             compose.waitUntil(15_000) {
-                compose.onAllNodesWithText("化学").fetchSemanticsNodes().isEmpty()
+                compose.onAllNodes(slot and hasText("化学")).fetchSemanticsNodes().isEmpty()
             }
-            runBlocking { repo.upsertDayType(today, DayType.A) }
-            assertSubject("物理")
+            runBlocking { repo.upsertDayType(date, DayType.A) }
+            assertSlotText("物理")
         } finally {
             compose.runOnIdle { store.clear() }
             db.close()
