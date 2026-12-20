@@ -1,9 +1,11 @@
 package jp.linkserver.nittcsc.ui
 
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHeightIsEqualTo
@@ -21,16 +23,23 @@ import androidx.test.platform.app.InstrumentationRegistry
 import jp.linkserver.nittcsc.data.AppDatabase
 import jp.linkserver.nittcsc.data.ChangedLessonEntity
 import jp.linkserver.nittcsc.data.DayType
+import jp.linkserver.nittcsc.data.DayTypeEntity
+import jp.linkserver.nittcsc.data.LessonMode
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.data.UiDesignPreferences
 import jp.linkserver.nittcsc.ui.theme.AppTheme
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import java.time.LocalDate
-import kotlinx.coroutines.runBlocking
 
 class TimetablePagerRegressionTest {
     @get:Rule val compose = createComposeRule()
@@ -38,14 +47,121 @@ class TimetablePagerRegressionTest {
     @Test fun tallerAdjacentDayOnlyExpandsPagerAfterSwipe() {
         compose.setContent {
             val state = rememberPagerState { 2 }
-            HorizontalPager(state, Modifier.testTag("pager"), beyondViewportPageCount = 1) { page ->
-                Box(Modifier.timetablePageHeight(state, page).height(if (page == 0) 120.dp else 260.dp))
+            TimetablePager(state, Modifier.testTag("pager")) { page ->
+                Box(Modifier.height(if (page == 0) 120.dp else 260.dp))
             }
         }
         val pager = compose.onNodeWithTag("pager")
         pager.assertHeightIsEqualTo(120.dp).performTouchInput { swipeLeft() }
         pager.assertHeightIsEqualTo(260.dp).performTouchInput { swipeRight() }
         pager.assertHeightIsEqualTo(120.dp)
+    }
+
+    @Test fun returningToTheFirstDayAfterThreeSwipesKeepsTheNextSwipeUsable() {
+        val start = LocalDate.of(2026, 12, 20)
+        val selected = mutableStateOf(start)
+        compose.setContent {
+            val position = rememberTimetablePagerPosition(
+                OutputDisplayMode.DAY, start, start.plusDays(1), selected
+            ) { selected.value = it }
+            TimetablePager(position.pager, Modifier.testTag("pager")) { page ->
+                val date = position.dateAt(page)
+                Box(Modifier.height(if (date == start) 120.dp else 260.dp).testTag(date.toString()))
+            }
+        }
+        val pager = compose.onNodeWithTag("pager")
+        repeat(3) { pager.performTouchInput { swipeLeft() } }
+        repeat(3) { pager.performTouchInput { swipeRight() } }
+        pager.assertHeightIsEqualTo(120.dp)
+        compose.runOnIdle { assertEquals(start, selected.value) }
+        pager.performTouchInput { swipeLeft() }
+        compose.runOnIdle { assertEquals(start.plusDays(1), selected.value) }
+        pager.assertHeightIsEqualTo(260.dp)
+    }
+
+    @Test fun crossingSeveralPagesBeforeSettlingKeepsContentAndAcceptsDateButton() {
+        val start = LocalDate.of(2026, 12, 20)
+        val selected = mutableStateOf(start)
+        lateinit var position: TimetablePagerPosition
+        lateinit var scope: CoroutineScope
+        compose.setContent {
+            scope = rememberCoroutineScope()
+            position = rememberTimetablePagerPosition(
+                OutputDisplayMode.DAY, start, start.plusDays(1), selected
+            ) { selected.value = it }
+            TimetablePager(position.pager, Modifier.testTag("pager")) { page ->
+                Box(Modifier.height(120.dp).testTag(position.dateAt(page).toString()))
+            }
+        }
+        val release = CompletableDeferred<Unit>()
+        try {
+            compose.runOnIdle {
+                val pager = position.pager
+                scope.launch {
+                    pager.scroll(MutatePriority.UserInput) {
+                        val stride = pager.layoutInfo.pageSize + pager.layoutInfo.pageSpacing
+                        repeat(3) { scrollBy(stride.toFloat()) }
+                        release.await()
+                    }
+                }
+            }
+            compose.waitUntil { position.pager.currentPage == position.pager.settledPage + 3 }
+            val pager = compose.onNodeWithTag("pager")
+            pager.assertHeightIsEqualTo(120.dp)
+            compose.runOnIdle {
+                assertEquals(start.plusDays(3), position.visibleDate.value)
+                assertEquals(start, selected.value)
+                position.requestedDate = start.plusDays(2)
+            }
+            compose.runOnIdle {
+                assertFalse(position.pager.isScrollInProgress)
+                assertEquals(start.plusDays(2), selected.value)
+                assertEquals(selected.value, position.visibleDate.value)
+            }
+            pager.performTouchInput { swipeLeft() }.assertHeightIsEqualTo(120.dp)
+            compose.runOnIdle {
+                assertEquals(start.plusDays(3), selected.value)
+                assertEquals(selected.value, position.visibleDate.value)
+            }
+        } finally {
+            release.complete(Unit)
+        }
+    }
+
+    @Test fun recenteringAtBothEndsAndPickingADateKeepTheToolbarAndPageTogether() {
+        val start = LocalDate.of(2026, 12, 20)
+        val selected = mutableStateOf(start)
+        val mode = mutableStateOf(OutputDisplayMode.DAY)
+        lateinit var position: TimetablePagerPosition
+        compose.setContent {
+            position = rememberTimetablePagerPosition(mode.value, start, start.plusDays(1), selected) {
+                selected.value = it
+            }
+            TimetablePager(position.pager) { page ->
+                Box(Modifier.height(120.dp).testTag(position.dateAt(page).toString()))
+            }
+        }
+        fun assertPage(expected: LocalDate) {
+            compose.runOnIdle { assertEquals(expected, position.visibleDate.value) }
+            compose.onNodeWithTag(expected.toString()).assertHeightIsEqualTo(120.dp)
+        }
+        val center = compose.runOnIdle { position.pager.currentPage }
+        compose.runOnIdle { position.pager.requestScrollToPage(position.pager.pageCount - 1) }
+        assertPage(start.plusDays(center.toLong()))
+        compose.runOnIdle {
+            assertEquals(center, position.pager.currentPage)
+            position.pager.requestScrollToPage(0)
+        }
+        assertPage(start)
+        compose.runOnIdle { mode.value = OutputDisplayMode.WEEK }
+        assertPage(start.plusDays(1))
+        compose.runOnIdle {
+            assertEquals(start, selected.value)
+            mode.value = OutputDisplayMode.DAY
+        }
+        assertPage(start)
+        compose.runOnIdle { selected.value = start.plusDays(3) }
+        assertPage(start.plusDays(3))
     }
 
     @Test fun changedLessonRefreshesWithoutLeavingTheSelectedDay() {
@@ -64,7 +180,10 @@ class TimetablePagerRegressionTest {
                 repo.initialize(today)
                 repo.setUsageMode(SchedulerUsageMode.GENERIC)
                 dao.upsertSettings(dao.getSettings()!!.copy(initialSetupCompleted = true))
-                repo.upsertDayType(today, DayType.A)
+                dao.getLessonsOnce().filter { it.dayOfWeek == 1 && it.slotIndex == 0 }.forEach {
+                    dao.upsertLesson(it.copy(mode = LessonMode.ALTERNATING, aSubject = "物理", bSubject = "化学"))
+                }
+                dao.upsertDayType(DayTypeEntity(today, DayType.A, overrideLessonDayOfWeek = 1))
                 dao.upsertChangedLesson(ChangedLessonEntity(today, 0, "数学", ""))
             }
             val model = compose.runOnIdle { SchedulerViewModel(repo).also { store.put("pager", it) } }
@@ -80,6 +199,16 @@ class TimetablePagerRegressionTest {
             assertSubject("数学")
             runBlocking { dao.upsertChangedLesson(ChangedLessonEntity(today, 0, "英語", "")) }
             assertSubject("英語")
+            runBlocking { dao.deleteChangedLesson(today, 0) }
+            assertSubject("物理")
+            runBlocking { repo.upsertDayType(today, DayType.B) }
+            assertSubject("化学")
+            runBlocking { repo.upsertDayType(today, DayType.HOLIDAY) }
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithText("化学").fetchSemanticsNodes().isEmpty()
+            }
+            runBlocking { repo.upsertDayType(today, DayType.A) }
+            assertSubject("物理")
         } finally {
             compose.runOnIdle { store.clear() }
             db.close()

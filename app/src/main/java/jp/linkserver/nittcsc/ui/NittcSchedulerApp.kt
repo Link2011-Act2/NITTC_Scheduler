@@ -155,7 +155,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -3759,7 +3758,9 @@ internal fun OutputScreen(
     val plansByDueDate = remember(state.plans) { state.plans.groupBy { it.dueDate } }
     val showCurrentTimeMarker = state.settings?.showCurrentTimeMarker ?: false
     val lessonNotesEnabled = true
-    val shiftUnit = if (displayMode == OutputDisplayMode.DAY) 1L else 7L
+    val position = rememberTimetablePagerPosition(
+        displayMode, today, defaultWeekFocusDate, selectedDateState, onPickDate
+    )
     val classSlots = remember(state.settings) { state.settings.toClassSlots() }
     val examLessonsByDate = remember(state.examLessons) {
         state.examLessons.values.groupBy { it.date }
@@ -3918,7 +3919,7 @@ internal fun OutputScreen(
         ) {
             stickyHeader(key = "output-date-toolbar") {
                 TimetableDateToolbar(
-                    selectedDateState = selectedDateState,
+                    selectedDateState = position.visibleDate,
                     displayMode = displayMode,
                     onDisplayModeChange = { displayMode = it },
                     today = today,
@@ -3928,7 +3929,7 @@ internal fun OutputScreen(
                     dayTypeEntityForDate = dayTypeEntityForDate,
                     isExamScheduleDate = isExamScheduleDate,
                     examNameForDate = examNameForDate,
-                    onPickDate = onPickDate,
+                    onPickDate = { position.requestedDate = it },
                     onOpenLessonSearch = onOpenLessonSearch
                 )
             }
@@ -3936,55 +3937,9 @@ internal fun OutputScreen(
                 NittcAffiliationReminder(missingAffiliation) { onConfigureAffiliation(missingAffiliation) }
             }
             item {
-                val pagerPageCount = 51
-                val centerPage = pagerPageCount / 2
-                val initialAnchorDate = remember {
-                    Snapshot.withoutReadObservation {
-                        timetableDateNavigationBase(selectedDateState.value, displayMode, today, defaultWeekFocusDate)
-                    }
-                }
-                var pagerAnchorDate by remember { mutableStateOf(initialAnchorDate) }
-                var pagerDisplayMode by remember { mutableStateOf(displayMode) }
-                val pagerState = rememberPagerState(
-                    initialPage = centerPage,
-                    pageCount = { pagerPageCount }
-                )
-                val pagerRenderAnchorDate = if (pagerDisplayMode != displayMode) {
-                    timetableDateNavigationBase(selectedDateState.value, displayMode, today, defaultWeekFocusDate)
-                } else {
-                    pagerAnchorDate
-                }
-
-                TimetablePagerDateSync(
-                    pagerState = pagerState,
-                    pagerPageCount = pagerPageCount,
-                    centerPage = centerPage,
-                    displayMode = displayMode,
-                    today = today,
-                    defaultWeekFocusDate = defaultWeekFocusDate,
-                    selectedDateState = selectedDateState,
-                    pagerAnchorDate = pagerAnchorDate,
-                    onPagerAnchorDateChange = { pagerAnchorDate = it },
-                    pagerDisplayMode = pagerDisplayMode,
-                    onPagerDisplayModeChange = { pagerDisplayMode = it },
-                    onPickDate = onPickDate
-                )
-
                 CompositionLocalProvider(LocalViewConfiguration provides timetablePagerViewConfiguration) {
-                    HorizontalPager(
-                        state = pagerState,
-                        pageSpacing = 12.dp,
-                        verticalAlignment = Alignment.Top,
-                        beyondViewportPageCount = 1,
-                        flingBehavior = PagerDefaults.flingBehavior(
-                            state = pagerState,
-                            pagerSnapDistance = PagerSnapDistance.atMost(1)
-                        ),
-                        key = { it },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { page ->
-                        val pageDelta = page.toLong() - centerPage.toLong()
-                        val pageDate = pagerRenderAnchorDate.plusDays(pageDelta * shiftUnit)
+                    TimetablePager(position.pager) { page ->
+                        val pageDate = position.dateAt(page)
 
                         if (displayMode == OutputDisplayMode.DAY) {
                             val pageTasks = tasksByDueDate[pageDate].orEmpty()
@@ -4066,8 +4021,7 @@ internal fun OutputScreen(
                                 candidates = candidates,
                                 showUpcoming = showUpcoming,
                                 arrivalTime = arrivalTime,
-                                clock = minuteClock,
-                                modifier = Modifier.timetablePageHeight(pagerState, page)
+                                clock = minuteClock
                             ) { ongoing ->
                                 SktjfAdditionalLessons(
                                     extraLessons, state.sktjfExtraDataError,

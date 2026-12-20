@@ -4,7 +4,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -12,7 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
@@ -30,17 +34,19 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -53,6 +59,7 @@ import jp.linkserver.nittcsc.data.DayType
 import jp.linkserver.nittcsc.data.DayTypeEntity
 import jp.linkserver.nittcsc.data.ResolvedLesson
 import jp.linkserver.nittcsc.logic.ClassSlot
+import jp.linkserver.nittcsc.logic.TimetableDateSelection
 import jp.linkserver.nittcsc.logic.computeDayLessonBodyLayout
 import jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra
 import jp.linkserver.nittcsc.ui.components.AppFloatingToolbar
@@ -80,17 +87,6 @@ internal fun timetableWeekDisplayReferenceDate(
     }
 }
 
-internal fun timetableDateNavigationBase(
-    selectedDate: LocalDate,
-    displayMode: OutputDisplayMode,
-    today: LocalDate,
-    defaultWeekFocusDate: LocalDate
-): LocalDate = if (displayMode == OutputDisplayMode.WEEK) {
-    timetableWeekDisplayReferenceDate(selectedDate, displayMode, today, defaultWeekFocusDate)
-} else {
-    selectedDate
-}
-
 /**
  * 上部の日付操作ツールバー。`selectedDateState` の読み取りをこのスコープに閉じ込め、
  * スワイプ着地時に下の Pager 全体が再コンポーズされないようにする。
@@ -115,17 +111,9 @@ internal fun TimetableDateToolbar(
     val selectedDate = selectedDateState.value
     val isTodayWeekend = today.dayOfWeek == DayOfWeek.SATURDAY || today.dayOfWeek == DayOfWeek.SUNDAY
     val currentWeekReferenceDate = if (isTodayWeekend) defaultWeekFocusDate else today
-    val weekDisplayReferenceDate = timetableWeekDisplayReferenceDate(
-        selectedDate, displayMode, today, defaultWeekFocusDate
-    )
-    val dateNavigationBase = if (displayMode == OutputDisplayMode.WEEK) {
-        weekDisplayReferenceDate
-    } else {
-        selectedDate
-    }
     val shiftUnit = if (displayMode == OutputDisplayMode.DAY) 1L else 7L
-    val weekDates = remember(weekDisplayReferenceDate) {
-        val weekStart = weekDisplayReferenceDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+    val weekDates = remember(selectedDate) {
+        val weekStart = selectedDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         (0L..4L).map { weekStart.plusDays(it) }
     }
     val isCurrentRangeToday = remember(displayMode, selectedDate, weekDates, today, useExpressiveDesign) {
@@ -252,8 +240,8 @@ internal fun TimetableDateToolbar(
                             )
                         }"
                     } else null,
-                    onPrevious = { onPickDate(dateNavigationBase.minusDays(shiftUnit)) },
-                    onNext = { onPickDate(dateNavigationBase.plusDays(shiftUnit)) },
+                    onPrevious = { onPickDate(selectedDate.minusDays(shiftUnit)) },
+                    onNext = { onPickDate(selectedDate.plusDays(shiftUnit)) },
                     onClick = { if (displayMode == OutputDisplayMode.DAY) showResultDatePicker = true },
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -269,102 +257,94 @@ internal fun TimetableDateToolbar(
     }
 }
 
-/**
- * Pager のスワイプ着地と外部からの日付選択（ボタン・ピッカー・検索）を同期する。
- * 描画ノードを持たず、内部の pending キューも非 Snapshot State とすることで再コンポーズを発生させない。
- */
+private const val TIMETABLE_PAGE_COUNT = 51
+private const val CENTER_PAGE = TIMETABLE_PAGE_COUNT / 2
+
+internal class TimetablePagerPosition(
+    val pager: PagerState,
+    val selection: TimetableDateSelection,
+    private val daysPerPage: Long
+) {
+    // 復元されたページ番号を選択日から二重に加算しない。
+    private var anchor by mutableStateOf(selection.pageDate.minusDays((pager.currentPage - CENTER_PAGE) * daysPerPage))
+    var requestedDate by mutableStateOf<LocalDate?>(null)
+    val visibleDate = derivedStateOf { dateAt(pager.currentPage) }
+
+    fun dateAt(page: Int): LocalDate = anchor.plusDays((page - CENTER_PAGE) * daysPerPage)
+
+    fun centerOn(date: LocalDate) {
+        anchor = date
+        pager.requestScrollToPage(CENTER_PAGE)
+    }
+}
+
+private data class PagerInput(val selected: LocalDate, val requested: LocalDate?, val settledPage: Int?)
+
 @Composable
-internal fun TimetablePagerDateSync(
-    pagerState: PagerState,
-    pagerPageCount: Int,
-    centerPage: Int,
+internal fun rememberTimetablePagerPosition(
     displayMode: OutputDisplayMode,
     today: LocalDate,
     defaultWeekFocusDate: LocalDate,
     selectedDateState: State<LocalDate>,
-    pagerAnchorDate: LocalDate,
-    onPagerAnchorDateChange: (LocalDate) -> Unit,
-    pagerDisplayMode: OutputDisplayMode,
-    onPagerDisplayModeChange: (OutputDisplayMode) -> Unit,
     onPickDate: (LocalDate) -> Unit
-) {
-    val selectedDate = selectedDateState.value
-    val dateNavigationBase = timetableDateNavigationBase(
-        selectedDate, displayMode, today, defaultWeekFocusDate
-    )
-    val latestSelectedDate by rememberUpdatedState(selectedDate)
-    val latestDisplayMode by rememberUpdatedState(displayMode)
-    val latestToday by rememberUpdatedState(today)
-    val latestDefaultWeekFocusDate by rememberUpdatedState(defaultWeekFocusDate)
-    val latestPagerAnchorDate by rememberUpdatedState(pagerAnchorDate)
+): TimetablePagerPosition {
+    val pager = rememberPagerState(initialPage = CENTER_PAGE) { TIMETABLE_PAGE_COUNT }
+    val position = remember(pager, displayMode, today, defaultWeekFocusDate) {
+        Snapshot.withoutReadObservation {
+            val selection = TimetableDateSelection(selectedDateState.value) {
+                timetableWeekDisplayReferenceDate(it, displayMode, today, defaultWeekFocusDate)
+            }
+            TimetablePagerPosition(pager, selection, if (displayMode == OutputDisplayMode.DAY) 1L else 7L)
+        }
+    }
     val latestOnPickDate by rememberUpdatedState(onPickDate)
-    val pendingEpochDays = remember { ArrayDeque<Long>() }
-
-    LaunchedEffect(pagerState.settledPage) {
-        val currentMode = latestDisplayMode
-        val currentShiftUnit = if (currentMode == OutputDisplayMode.DAY) 1L else 7L
-        val pageDelta = pagerState.settledPage.toLong() - centerPage.toLong()
-        val settledDate = latestPagerAnchorDate.plusDays(pageDelta * currentShiftUnit)
-        val currentToday = latestToday
-        val isTodayWeekend = currentToday.dayOfWeek == DayOfWeek.SATURDAY ||
-            currentToday.dayOfWeek == DayOfWeek.SUNDAY
-        val currentWeekReferenceDate = if (isTodayWeekend) latestDefaultWeekFocusDate else currentToday
-        val isWeekendCurrentWeekCenter =
-            pageDelta == 0L &&
-                currentMode == OutputDisplayMode.WEEK &&
-                latestSelectedDate == currentToday &&
-                isTodayWeekend &&
-                settledDate == currentWeekReferenceDate
-        if (isWeekendCurrentWeekCenter) return@LaunchedEffect
-        if (settledDate != latestSelectedDate) {
-            val settledEpochDay = settledDate.toEpochDay()
-            pendingEpochDays.addLast(settledEpochDay)
-            while (pendingEpochDays.size > 16) {
-                pendingEpochDays.removeFirst()
-            }
-            latestOnPickDate(settledDate)
+    LaunchedEffect(position, selectedDateState) {
+        val selection = position.selection
+        if (pager.isScrollInProgress || pager.currentPageOffsetFraction != 0f) {
+            pager.stopScroll(MutatePriority.UserInput)
+            position.centerOn(selection.pageDate)
         }
-        if (pageDelta == 0L) return@LaunchedEffect
-
-        if (
-            pagerState.settledPage == 0 ||
-            pagerState.settledPage == pagerPageCount - 1
-        ) {
-            onPagerAnchorDateChange(settledDate)
-            pagerState.scrollToPage(centerPage)
+        // 入力と着地を同じスナップショットで判定する。移動要求があれば古い着地は破棄する。
+        snapshotFlow {
+            PagerInput(
+                selectedDateState.value,
+                position.requestedDate,
+                if (pager.isScrollInProgress) null else pager.settledPage
+            )
+        }.collect { input ->
+            if (selection.moveTo(input.selected, input.requested)) {
+                if (pager.isScrollInProgress) pager.stopScroll(MutatePriority.UserInput)
+                position.centerOn(selection.pageDate)
+                if (input.requested != null) {
+                    if (position.requestedDate == input.requested) position.requestedDate = null
+                    latestOnPickDate(input.requested)
+                }
+                return@collect
+            }
+            val page = input.settledPage ?: return@collect
+            val date = position.dateAt(page)
+            if (page == 0 || page == TIMETABLE_PAGE_COUNT - 1) position.centerOn(date)
+            if (selection.settle(date)) latestOnPickDate(date)
         }
     }
-
-    LaunchedEffect(selectedDate, displayMode, dateNavigationBase) {
-        if (pagerDisplayMode != displayMode) {
-            onPagerDisplayModeChange(displayMode)
-            onPagerAnchorDateChange(dateNavigationBase)
-            pendingEpochDays.clear()
-            if (pagerState.currentPage != centerPage) {
-                pagerState.scrollToPage(centerPage)
-            }
-            return@LaunchedEffect
-        }
-        val selectedEpochDay = selectedDate.toEpochDay()
-        if (pendingEpochDays.remove(selectedEpochDay)) {
-            return@LaunchedEffect
-        }
-        if (pagerAnchorDate != dateNavigationBase) {
-            onPagerAnchorDateChange(dateNavigationBase)
-        }
-        if (pagerState.currentPage != centerPage) {
-            pagerState.scrollToPage(centerPage)
-        }
-    }
+    return position
 }
 
-// 先読みページも通常どおり測定・描画し、縦スクロール範囲には着地した日の高さだけを使う。
-internal fun Modifier.timetablePageHeight(pagerState: PagerState, page: Int) =
-    layout { measurable, constraints ->
-        val child = measurable.measure(constraints)
-        val height = if (page == pagerState.settledPage) child.height else constraints.minHeight
-        layout(child.width, height) { child.placeRelative(0, 0) }
-    }
+// 非表示のページを高さ 0 で測定すると、再利用時に Pager 自身のタッチ領域が消える。
+// 先読みは Pager に任せ、静止時の高さには表示中のページだけを含める。
+@Composable
+internal fun TimetablePager(
+    state: PagerState,
+    modifier: Modifier = Modifier,
+    content: @Composable (Int) -> Unit
+) {
+    HorizontalPager(
+        state = state,
+        pageSpacing = 12.dp,
+        verticalAlignment = Alignment.Top,
+        modifier = modifier.fillMaxWidth()
+    ) { page -> content(page) }
+}
 
 /** 選択中レンジに授業が存在するかどうかだけを監視し、チュートリアル判定へ通知する。 */
 @Composable

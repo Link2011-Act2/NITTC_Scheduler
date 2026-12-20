@@ -43,7 +43,6 @@ internal fun TimetableDayPage(
     showUpcoming: Boolean,
     arrivalTime: LocalTime?,
     clock: State<LocalDateTime>?,
-    modifier: Modifier = Modifier,
     content: @Composable (OngoingLesson?) -> Unit
 ) {
     // ページが読むのは授業とその区分だけ。分ごとの変化は表示中のカード内で読む。
@@ -54,7 +53,7 @@ internal fun TimetableDayPage(
             }
         }.value
     } else null
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (selection?.phase == UpcomingLessonPhase.UPCOMING && clock != null) {
             ExpressiveUpcomingLessonHero(selection.candidate, clock)
         }
