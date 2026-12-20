@@ -74,6 +74,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.flowOn
@@ -254,7 +255,8 @@ class SchedulerViewModel(
     }
 
     private val selectedDayOfWeek = MutableStateFlow(DayOfWeek.MONDAY.value)
-    private val selectedResultDate = MutableStateFlow(LocalDate.now())
+    private val _selectedResultDate = MutableStateFlow(LocalDate.now())
+    val selectedResultDate: StateFlow<LocalDate> = _selectedResultDate.asStateFlow()
     private val initialized = MutableStateFlow(false)
     private val _snackbarMessages = MutableSharedFlow<String>()
     private val syncDiagnosticsFlow = syncManager?.diagnostics ?: kotlinx.coroutines.flow.MutableStateFlow(SyncDiagnostics())
@@ -350,9 +352,8 @@ class SchedulerViewModel(
         combine(
             coreDataFlow,
             selectedDayOfWeek,
-            selectedResultDate,
             initialized
-        ) { core, dayOfWeek, resultDate, isInitialized ->
+        ) { core, dayOfWeek, isInitialized ->
             SchedulerUiState(
                 settings = core.timetable.settings,
                 dayTypeEntities = core.timetable.dayTypeEntities,
@@ -369,7 +370,6 @@ class SchedulerViewModel(
                 examDaySchedules = core.timetable.examDaySchedules,
                 examLessons = core.timetable.examLessons,
                 selectedDayOfWeek = dayOfWeek,
-                selectedResultDate = resultDate,
                 initialized = isInitialized
             )
         },
@@ -589,11 +589,11 @@ class SchedulerViewModel(
     }
 
     fun shiftResultDate(days: Long) {
-        selectedResultDate.value = selectedResultDate.value.plusDays(days)
+        _selectedResultDate.value = _selectedResultDate.value.plusDays(days)
     }
 
     fun setResultDate(date: LocalDate) {
-        selectedResultDate.value = date
+        _selectedResultDate.value = date
     }
 
     fun toggleDayType(date: LocalDate) {

@@ -34,11 +34,23 @@ fun TeacherSummaryText(
     val candidates = remember(teacher, othersFormat) {
         teacherSummaryCandidates(teacher) { shown, hidden -> othersFormat.format(shown, hidden) }
     }
+    if (candidates.size <= 1) {
+        Text(
+            text = candidates.firstOrNull().orEmpty(),
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = textAlign,
+            modifier = modifier
+        )
+        return
+    }
     val measurer = rememberTextMeasurer(cacheSize = 8)
     BoxWithConstraints(modifier) {
         val width = constraints.maxWidth
         val label = remember(candidates, width, style, maxLines) {
-            if (candidates.size <= 1 || width == Constraints.Infinity) candidates.first()
+            if (width == Constraints.Infinity) candidates.first()
             else candidates.firstOrNull { candidate ->
                 !measurer.measure(
                     candidate,

@@ -155,6 +155,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -263,6 +264,7 @@ import jp.linkserver.nittcsc.viewmodel.SchedulerUiState
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import jp.linkserver.nittcsc.sync.NearbyPhase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -316,7 +318,7 @@ enum class AppTab(
     )
 }
 
-private enum class OutputDisplayMode(@param:StringRes val labelRes: Int) {
+internal enum class OutputDisplayMode(@param:StringRes val labelRes: Int) {
     DAY(R.string.display_mode_day),
     WEEK(R.string.display_mode_week)
 }
@@ -576,6 +578,9 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
     var semesterSwitchHintShownForCurrentVisit by rememberSaveable { mutableStateOf(false) }
     var examButtonHintShownForCurrentVisit by rememberSaveable { mutableStateOf(false) }
     var lessonLongPressHintShownForCurrentVisit by rememberSaveable { mutableStateOf(false) }
+    var lessonLongPressHintShownPersisted by remember(tutorialPreferences) {
+        mutableStateOf(tutorialPreferences.getBoolean(KEY_LESSON_LONG_PRESS_HINT_SHOWN, false))
+    }
     var abMultiDayDragHintShownForCurrentVisit by rememberSaveable { mutableStateOf(false) }
     var abCustomLongPressHintShownForCurrentVisit by rememberSaveable { mutableStateOf(false) }
     var lessonDayTutorialEligible by remember { mutableStateOf(false) }
@@ -897,6 +902,7 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                     tutorialPreferences.edit()
                         .putBoolean(KEY_LESSON_LONG_PRESS_HINT_SHOWN, true)
                         .apply()
+                    lessonLongPressHintShownPersisted = true
                 }
                 lessonLongPressHintShownForCurrentVisit = true
                 activeTutorialHint = TutorialHintKind.LESSON_LONG_PRESS
@@ -2651,7 +2657,11 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                                             viewModel.isLessonCancelled(date, slotIndex, uiState.cancelledLessons)
                                         },
                                         onLessonDayVisibilityChanged = { hasLesson ->
-                                            lessonDayTutorialEligible = hasLesson
+                                            if (tutorialFirstTimeCheckDisabledForTesting || !lessonLongPressHintShownPersisted) {
+                                                if (lessonDayTutorialEligible != hasLesson) {
+                                                    lessonDayTutorialEligible = hasLesson
+                                                }
+                                            }
                                         },
                                         examEntryAppearance = ExamTimetableEntryAppearance(
                                             // ガイドは編集タブの上部バーを示すため、どのナビゲーションでも編集タブの名称にそろえる。
@@ -2667,7 +2677,8 @@ private fun NittcSchedulerContent(viewModel: SchedulerViewModel, rawUiState: Sch
                                             examTimetableSourceDateEpochDay = date.toEpochDay()
                                             selectedExamPeriodStartEpochDay = examPeriodContainingDate(periods, date)?.startDate?.toEpochDay()
                                             showExamTimetablePeriods = true
-                                        }
+                                        },
+                                        selectedDateFlow = viewModel.selectedResultDate
                                     )
 
                                     AppTab.Tasks -> {
@@ -3647,41 +3658,74 @@ internal fun OutputScreen(
     isLessonCancelled: (LocalDate, Int) -> Boolean,
     onLessonDayVisibilityChanged: (Boolean) -> Unit,
     examEntryAppearance: ExamTimetableEntryAppearance? = null,
-    onOpenExamTimetable: (LocalDate) -> Unit = {}
+    onOpenExamTimetable: (LocalDate) -> Unit = {},
+    selectedDateFlow: StateFlow<LocalDate>? = null
 ) {
-    val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val useExpressiveDesign = LocalUiDesignMode.current == UiDesignMode.MATERIAL_3_EXPRESSIVE
     val today = rememberCurrentDate()
-    fun timedSlotManaged(date: LocalDate, slotIndex: Int): Boolean {
-        val day = state.dayTypeEntities[date]
-        val type = day?.overrideLessonDayType ?: day?.dayType ?: dayTypeForDate(date)
-        val cycle = if (type == DayType.B) jp.linkserver.nittcsc.sktjf.SktjfCycle.B else jp.linkserver.nittcsc.sktjf.SktjfCycle.A
-        val term = timetableTermForDate(date, state.settings?.enableSemesterTimetables == true,
-            state.settings?.secondTermStartMonth ?: 10, state.settings?.secondTermStartDay ?: 1)
-        return state.sktjfTimedSchedule?.manages(academicYearForDate(date), term,
-            day?.overrideLessonDayOfWeek ?: date.dayOfWeek.value, slotIndex + 1, cycle) == true
+    val timedSlotManaged = remember(state.dayTypeEntities, state.settings, state.sktjfTimedSchedule, dayTypeForDate) {
+        { date: LocalDate, slotIndex: Int ->
+            val day = state.dayTypeEntities[date]
+            val type = day?.overrideLessonDayType ?: day?.dayType ?: dayTypeForDate(date)
+            val cycle = if (type == DayType.B) jp.linkserver.nittcsc.sktjf.SktjfCycle.B else jp.linkserver.nittcsc.sktjf.SktjfCycle.A
+            val term = timetableTermForDate(
+                date,
+                state.settings?.enableSemesterTimetables == true,
+                state.settings?.secondTermStartMonth ?: 10,
+                state.settings?.secondTermStartDay ?: 1
+            )
+            state.sktjfTimedSchedule?.manages(
+                academicYearForDate(date),
+                term,
+                day?.overrideLessonDayOfWeek ?: date.dayOfWeek.value,
+                slotIndex + 1,
+                cycle
+            ) == true
+        }
     }
-    fun unresolvedElectiveOptions(date: LocalDate, slotIndex: Int): List<jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra> {
-        val day = state.dayTypeEntities[date]
-        val type = day?.overrideLessonDayType ?: day?.dayType ?: dayTypeForDate(date)
-        if (type == DayType.HOLIDAY || isLessonCancelled(date, slotIndex) || state.changedLessons.containsKey(date to slotIndex)) return emptyList()
-        val cycle = if (type == DayType.B) jp.linkserver.nittcsc.sktjf.SktjfCycle.B else jp.linkserver.nittcsc.sktjf.SktjfCycle.A
-        val term = timetableTermForDate(date, state.settings?.enableSemesterTimetables == true,
-            state.settings?.secondTermStartMonth ?: 10, state.settings?.secondTermStartDay ?: 1)
-        val result = state.sktjfElectiveSchedule?.resolve(academicYearForDate(date),term,
-            day?.overrideLessonDayOfWeek ?: date.dayOfWeek.value,slotIndex+1,date,cycle)
-        return if (result is jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult.Managed &&
-            (result.resolution is jp.linkserver.nittcsc.sktjf.SktjfElectiveResolution.Undecided ||
-                result.resolution is jp.linkserver.nittcsc.sktjf.SktjfElectiveResolution.NeedsReview)) result.options else emptyList()
+    val unresolvedElectiveOptions = remember(
+        state.dayTypeEntities,
+        state.changedLessons,
+        state.settings,
+        state.sktjfElectiveSchedule,
+        dayTypeForDate,
+        isLessonCancelled
+    ) {
+        { date: LocalDate, slotIndex: Int ->
+            val day = state.dayTypeEntities[date]
+            val type = day?.overrideLessonDayType ?: day?.dayType ?: dayTypeForDate(date)
+            if (type == DayType.HOLIDAY || isLessonCancelled(date, slotIndex) || state.changedLessons.containsKey(date to slotIndex)) {
+                emptyList()
+            } else {
+                val cycle = if (type == DayType.B) jp.linkserver.nittcsc.sktjf.SktjfCycle.B else jp.linkserver.nittcsc.sktjf.SktjfCycle.A
+                val term = timetableTermForDate(
+                    date,
+                    state.settings?.enableSemesterTimetables == true,
+                    state.settings?.secondTermStartMonth ?: 10,
+                    state.settings?.secondTermStartDay ?: 1
+                )
+                val result = state.sktjfElectiveSchedule?.resolve(
+                    academicYearForDate(date),
+                    term,
+                    day?.overrideLessonDayOfWeek ?: date.dayOfWeek.value,
+                    slotIndex + 1,
+                    date,
+                    cycle
+                )
+                if (result is jp.linkserver.nittcsc.sktjf.SktjfElectiveSlotResult.Managed &&
+                    (result.resolution is jp.linkserver.nittcsc.sktjf.SktjfElectiveResolution.Undecided ||
+                        result.resolution is jp.linkserver.nittcsc.sktjf.SktjfElectiveResolution.NeedsReview)
+                ) result.options else emptyList()
+            }
+        }
     }
     // 所属の案内は年度の切り替えを判定する日付（シミュレーション中は仮想的な日付）で決める。
     val affiliationDate = rememberAffiliationDate()
     val upcomingAnnounced = rememberUpcomingAffiliationAnnounced(affiliationDate)
     val missingAffiliation = jp.linkserver.nittcsc.logic.missingNittcAffiliation(
         state.usageMode?.mode?.let { name -> jp.linkserver.nittcsc.data.SchedulerUsageMode.entries.firstOrNull { it.name == name } },
-        state.nittcProfiles, affiliationDate, upcomingAnnounced, state.nittcYearTransitions)
+        state.nittcProfiles, affiliationDate, upcomingAnnounced, state.nittcYearTransitions
+    )
     val defaultWeekFocusDate = remember(today) {
         when (today.dayOfWeek) {
             DayOfWeek.SATURDAY -> today.plusDays(2)
@@ -3689,7 +3733,8 @@ internal fun OutputScreen(
             else -> today
         }
     }
-    val selectedDate = state.selectedResultDate
+    val selectedDateState: State<LocalDate> = selectedDateFlow?.collectAsState()
+        ?: rememberUpdatedState(state.selectedResultDate)
     var displayMode by rememberSaveable { mutableStateOf(OutputDisplayMode.DAY) }
     LaunchedEffect(requestedDayViewEpochDay) {
         if (requestedDayViewEpochDay != null) {
@@ -3697,36 +3742,8 @@ internal fun OutputScreen(
             onRequestedDayViewHandled()
         }
     }
-    val isTodayWeekend = today.dayOfWeek == DayOfWeek.SATURDAY || today.dayOfWeek == DayOfWeek.SUNDAY
-    val currentWeekReferenceDate = if (isTodayWeekend) defaultWeekFocusDate else today
-    val weekDisplayReferenceDate = if (
-        displayMode == OutputDisplayMode.WEEK &&
-        selectedDate == today &&
-        isTodayWeekend
-    ) {
-        currentWeekReferenceDate
-    } else {
-        selectedDate
-    }
-    val dateNavigationBase = if (displayMode == OutputDisplayMode.WEEK) {
-        weekDisplayReferenceDate
-    } else {
-        selectedDate
-    }
-    val dayType = dayTypeForDate(selectedDate)
-    val weekStart = weekDisplayReferenceDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-    val weekDates = remember(weekDisplayReferenceDate) { (0L..4L).map { weekStart.plusDays(it) } }
     val tasksByDueDate = remember(state.tasks) { state.tasks.groupBy { it.dueDate } }
     val plansByDueDate = remember(state.plans) { state.plans.groupBy { it.dueDate } }
-    val isCurrentRangeToday = remember(displayMode, selectedDate, weekDates, today, useExpressiveDesign) {
-        if (displayMode == OutputDisplayMode.DAY) selectedDate == today
-        else weekDates.contains(if (useExpressiveDesign) today else currentWeekReferenceDate)
-    }
-    val displayModeIndicatorOffset by animateDpAsState(
-        targetValue = if (displayMode == OutputDisplayMode.DAY) 0.dp else 42.dp,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "DisplayModeIndicatorOffset"
-    )
     val showCurrentTimeMarker = state.settings?.showCurrentTimeMarker ?: false
     val lessonNotesEnabled = true
     val shiftUnit = if (displayMode == OutputDisplayMode.DAY) 1L else 7L
@@ -3743,8 +3760,12 @@ internal fun OutputScreen(
             )
         }
     }
-    fun isExamScheduleDate(date: LocalDate) = examDisplays[date]?.let { it != ExamTimetableDisplay.NOT_EXAM } == true
-    fun isExamTimetableUnset(date: LocalDate) = examDisplays[date] == ExamTimetableDisplay.UNSET
+    val isExamScheduleDate = remember(examDisplays) {
+        { date: LocalDate -> examDisplays[date]?.let { it != ExamTimetableDisplay.NOT_EXAM } == true }
+    }
+    val isExamTimetableUnset = remember(examDisplays) {
+        { date: LocalDate -> examDisplays[date] == ExamTimetableDisplay.UNSET }
+    }
     var examSetupDateEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
     val examSetupDate = examSetupDateEpochDay?.let(LocalDate::ofEpochDay)
     if (examSetupDate != null && isExamTimetableUnset(examSetupDate)) {
@@ -3757,69 +3778,98 @@ internal fun OutputScreen(
             }
         )
     }
-    val onShowExamSetup: (LocalDate) -> Unit = { examSetupDateEpochDay = it.toEpochDay() }
-    fun examSlotsForDate(date: LocalDate): List<ClassSlot> {
-        val savedLessons = examLessonsByDate[date].orEmpty().sortedBy { it.slotIndex }
-        if (savedLessons.isNotEmpty()) {
-            return savedLessons.map { lesson ->
-                ClassSlot(
-                    index = lesson.slotIndex,
-                    label = formatExamPeriodLabel(
-                        lesson.slotIndex,
-                        state.settings?.periodLabelStyle ?: jp.linkserver.nittcsc.logic.PeriodLabelStyle.PAIR_KOSHI
-                    ),
-                    start = LocalTime.of(lesson.startHour, lesson.startMinute),
-                    end = LocalTime.of(lesson.endHour, lesson.endMinute)
+    val onShowExamSetup = remember { { date: LocalDate -> examSetupDateEpochDay = date.toEpochDay() } }
+    val examSlotsForDate = remember(examLessonsByDate, state.settings, classSlots) {
+        { date: LocalDate ->
+            val savedLessons = examLessonsByDate[date].orEmpty().sortedBy { it.slotIndex }
+            if (savedLessons.isNotEmpty()) {
+                savedLessons.map { lesson ->
+                    ClassSlot(
+                        index = lesson.slotIndex,
+                        label = formatExamPeriodLabel(
+                            lesson.slotIndex,
+                            state.settings?.periodLabelStyle ?: jp.linkserver.nittcsc.logic.PeriodLabelStyle.PAIR_KOSHI
+                        ),
+                        start = LocalTime.of(lesson.startHour, lesson.startMinute),
+                        end = LocalTime.of(lesson.endHour, lesson.endMinute)
+                    )
+                }
+            } else {
+                val settings = state.settings
+                if (settings == null) classSlots
+                else generateClassSlots(
+                    periodsPerDay = settings.examPeriodsPerDay,
+                    periodDurationMin = settings.examPeriodDurationMin,
+                    breakBetweenPeriodsMin = settings.examBreakBetweenPeriodsMin,
+                    lunchBreakMin = settings.examLunchBreakMin,
+                    firstPeriodStartHour = settings.examFirstPeriodStartHour,
+                    firstPeriodStartMinute = settings.examFirstPeriodStartMinute,
+                    periodLabelStyle = settings.periodLabelStyle.forExamTimetable(),
+                    lunchAfterPeriod = settings.examLunchAfterPeriod
                 )
             }
         }
-        val settings = state.settings ?: return classSlots
-        return generateClassSlots(
-            periodsPerDay = settings.examPeriodsPerDay,
-            periodDurationMin = settings.examPeriodDurationMin,
-            breakBetweenPeriodsMin = settings.examBreakBetweenPeriodsMin,
-            lunchBreakMin = settings.examLunchBreakMin,
-            firstPeriodStartHour = settings.examFirstPeriodStartHour,
-            firstPeriodStartMinute = settings.examFirstPeriodStartMinute,
-            periodLabelStyle = settings.periodLabelStyle.forExamTimetable(),
-            lunchAfterPeriod = settings.examLunchAfterPeriod
-        )
     }
-    fun resolveExamLesson(date: LocalDate, slotIndex: Int): ResolvedLesson? {
-        val lesson = state.examLessons[date to slotIndex] ?: return null
-        if (lesson.subject.isBlank()) return null
-        return ResolvedLesson(
-            subject = lesson.subject,
-            teacher = lesson.teacher,
-            location = lesson.location.takeIf { it.isNotBlank() }
-        )
+    val resolveExamLesson = remember(state.examLessons) {
+        { date: LocalDate, slotIndex: Int ->
+            val lesson = state.examLessons[date to slotIndex]
+            if (lesson == null || lesson.subject.isBlank()) null
+            else ResolvedLesson(
+                subject = lesson.subject,
+                teacher = lesson.teacher,
+                location = lesson.location.takeIf { it.isNotBlank() }
+            )
+        }
     }
-    val schoolSchedule = remember(state.settings, state.lessons, state.dayTypeEntities,
+    val examNameForDate = remember(state.examDaySchedules) {
+        { date: LocalDate ->
+            state.examDaySchedules[date]?.examName?.trim()?.takeIf { it.isNotBlank() }
+        }
+    }
+    val examMemoForDate = remember(state.examLessons) {
+        { date: LocalDate, slotIndex: Int ->
+            state.examLessons[date to slotIndex]?.memo?.trim()?.ifBlank { null }
+        }
+    }
+    val resolveWeekExtraLessons = remember(
+        state.dayTypeEntities,
+        state.settings,
+        state.sktjfExtraResolver,
+        dayTypeForDate,
+        timedSlotManaged
+    ) {
+        { date: LocalDate, slotIndex: Int ->
+            val effectiveDay = state.dayTypeEntities[date] ?: DayTypeEntity(date, dayTypeForDate(date))
+            if (timedSlotManaged(date, slotIndex)) emptyList() else state.sktjfExtraResolver?.lessonsOn(
+                date,
+                slotIndex + 1,
+                effectiveDay,
+                state.settings?.enableSemesterTimetables == true,
+                state.settings?.secondTermStartMonth ?: 10,
+                state.settings?.secondTermStartDay ?: 1
+            ).orEmpty()
+        }
+    }
+    val onWeekDayClick = remember(onPickDate) {
+        { date: LocalDate ->
+            onPickDate(date)
+            displayMode = OutputDisplayMode.DAY
+        }
+    }
+    val schoolSchedule = remember(
+        state.settings, state.lessons, state.dayTypeEntities,
         state.changedLessons, state.cancelledLessons, state.examLessons, state.examDaySchedules,
-        state.usageMode, state.sktjfExtraResolver, state.sktjfTimedSchedule, state.sktjfElectiveSchedule) {
+        state.usageMode, state.sktjfExtraResolver, state.sktjfTimedSchedule, state.sktjfElectiveSchedule
+    ) {
         state.settings?.let { settings ->
-            EffectiveSchoolSchedule(settings, state.dayTypeEntities, state.lessons.values.toList(),
+            EffectiveSchoolSchedule(
+                settings, state.dayTypeEntities, state.lessons.values.toList(),
                 state.changedLessons, state.cancelledLessons, state.examDaySchedules, examLessonsByDate,
                 usageMode = state.usageMode?.mode?.let { runCatching { jp.linkserver.nittcsc.data.SchedulerUsageMode.valueOf(it) }.getOrNull() },
                 extraResolver = state.sktjfExtraResolver, timedSchedule = state.sktjfTimedSchedule,
-                electiveSchedule = state.sktjfElectiveSchedule)
+                electiveSchedule = state.sktjfElectiveSchedule
+            )
         }
-    }
-    val visibleDates = if (displayMode == OutputDisplayMode.DAY) {
-        listOf(selectedDate)
-    } else {
-        weekDates
-    }
-    val hasVisibleLesson = visibleDates.any { date ->
-        if (isExamScheduleDate(date)) {
-            examSlotsForDate(date).any { slot -> resolveExamLesson(date, slot.index) != null }
-        } else {
-            dayTypeForDate(date) != DayType.HOLIDAY &&
-                classSlots.any { slot -> resolveLesson(date, slot.index)?.subject?.isNotBlank() == true }
-        }
-    }
-    LaunchedEffect(hasVisibleLesson) {
-        onLessonDayVisibilityChanged(hasVisibleLesson)
     }
     val defaultViewConfiguration = LocalViewConfiguration.current
     val timetablePagerViewConfiguration = remember(defaultViewConfiguration) {
@@ -3832,9 +3882,20 @@ internal fun OutputScreen(
         state.settings?.departureTime()?.let { it.hour * 60 + it.minute }
     }
 
-    var showResultDatePicker by rememberSaveable { mutableStateOf(false) }
-
     Box(modifier = modifier.fillMaxSize()) {
+        TimetableLessonVisibilityObserver(
+            selectedDateState = selectedDateState,
+            displayMode = displayMode,
+            today = today,
+            defaultWeekFocusDate = defaultWeekFocusDate,
+            classSlots = classSlots,
+            dayTypeForDate = dayTypeForDate,
+            isExamScheduleDate = isExamScheduleDate,
+            examSlotsForDate = examSlotsForDate,
+            resolveExamLesson = resolveExamLesson,
+            resolveLesson = resolveLesson,
+            onLessonDayVisibilityChanged = onLessonDayVisibilityChanged
+        )
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -3843,202 +3904,58 @@ internal fun OutputScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             stickyHeader(key = "output-date-toolbar") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(vertical = 8.dp)
-                ) {
-                if (showResultDatePicker) {
-                    val state = rememberDatePickerState(initialSelectedDateMillis = selectedDate.toEpochDay() * 86400000L)
-                    DatePickerDialog(
-                        onDismissRequest = { showResultDatePicker = false },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                state.selectedDateMillis?.let { onPickDate(LocalDate.ofEpochDay(it / 86400000L)) }
-                                showResultDatePicker = false
-                            }) { Text(stringResource(R.string.btn_save)) }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showResultDatePicker = false }) { Text(stringResource(R.string.btn_cancel)) }
-                        }
-                    ) { DatePicker(state = state) }
-                }
-                val dateBarColor = timetableDateBarColor(isCurrentRangeToday)
-                AppFloatingToolbar(
-                    containerColor = dateBarColor,
-                    contentColor = if (useExpressiveDesign) MaterialTheme.colorScheme.onSurface
-                        else androidx.compose.material3.contentColorFor(dateBarColor)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .background(
-                                    timetableDisplayModeContainerColor(),
-                                    CircleShape
-                                )
-                                .padding(2.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .offset { IntOffset(displayModeIndicatorOffset.roundToPx(), 0) }
-                                    .size(40.dp)
-                                    .background(
-                                        MaterialTheme.colorScheme.primary,
-                                        CircleShape
-                                    )
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutputDisplayMode.entries.forEach { mode ->
-                                    val selected = displayMode == mode
-                                    val iconTint by animateColorAsState(
-                                        targetValue = if (selected) {
-                                            MaterialTheme.colorScheme.onPrimary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                                        label = "DisplayModeIconTint"
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            displayMode = mode
-                                        },
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                    ) {
-                                        if (mode == OutputDisplayMode.DAY) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.calendar_view_day),
-                                                contentDescription = stringResource(mode.labelRes),
-                                                tint = iconTint
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Filled.TableChart,
-                                                contentDescription = stringResource(mode.labelRes),
-                                                tint = iconTint
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        val selectedDayTypeEntity = dayTypeEntityForDate(selectedDate)
-                        val selectedExamName = if (isExamScheduleDate(selectedDate)) {
-                            state.examDaySchedules[selectedDate]?.examName?.trim()?.takeIf { it.isNotBlank() }
-                        } else null
-                        val shortFmt = remember { DateTimeFormatter.ofPattern("MM/dd") }
-                        TimetableDateNavigation(
-                            isWeekRange = displayMode == OutputDisplayMode.WEEK,
-                            todayIndicatorDescription = if (useExpressiveDesign && isCurrentRangeToday) {
-                                stringResource(if (displayMode == OutputDisplayMode.DAY) R.string.m3e_lesson_today
-                                    else R.string.a11y_timetable_contains_today)
-                            } else null,
-                            dateLabel = if (displayMode == OutputDisplayMode.DAY) selectedDate.format(dateFormatter)
-                                else "${weekDates.first().format(shortFmt)}-${weekDates.last().format(shortFmt)}",
-                            detailLabel = if (displayMode == OutputDisplayMode.DAY) {
-                                "${stringResource(dayOfWeekRes(selectedDate.dayOfWeek))} / ${
-                                    selectedExamName ?: dayTypeDisplayText(
-                                        dayType, selectedDayTypeEntity?.overrideLessonDayOfWeek,
-                                        selectedDayTypeEntity?.holidaySpecialLabel
-                                    )
-                                }"
-                            } else null,
-                            onPrevious = { onPickDate(dateNavigationBase.minusDays(shiftUnit)) },
-                            onNext = { onPickDate(dateNavigationBase.plusDays(shiftUnit)) },
-                            onClick = { if (displayMode == OutputDisplayMode.DAY) showResultDatePicker = true },
-                            onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onPickDate(today)
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = onOpenLessonSearch) {
-                            Icon(Icons.Filled.Search, contentDescription = stringResource(R.string.cd_search_timetable))
-                        }
-                    }
-                }
-                }
+                TimetableDateToolbar(
+                    selectedDateState = selectedDateState,
+                    displayMode = displayMode,
+                    onDisplayModeChange = { displayMode = it },
+                    today = today,
+                    defaultWeekFocusDate = defaultWeekFocusDate,
+                    useExpressiveDesign = useExpressiveDesign,
+                    dayTypeForDate = dayTypeForDate,
+                    dayTypeEntityForDate = dayTypeEntityForDate,
+                    isExamScheduleDate = isExamScheduleDate,
+                    examNameForDate = examNameForDate,
+                    onPickDate = onPickDate,
+                    onOpenLessonSearch = onOpenLessonSearch
+                )
             }
-        if (missingAffiliation != null && onConfigureAffiliation != null) item(key = "nittc-affiliation-reminder") {
-            NittcAffiliationReminder(missingAffiliation) { onConfigureAffiliation(missingAffiliation) }
-        }
-        item {
+            if (missingAffiliation != null && onConfigureAffiliation != null) item(key = "nittc-affiliation-reminder") {
+                NittcAffiliationReminder(missingAffiliation) { onConfigureAffiliation(missingAffiliation) }
+            }
+            item {
                 val pagerPageCount = 51
                 val centerPage = pagerPageCount / 2
-                var pagerAnchorDate by remember { mutableStateOf(dateNavigationBase) }
+                val initialAnchorDate = remember {
+                    Snapshot.withoutReadObservation {
+                        timetableDateNavigationBase(selectedDateState.value, displayMode, today, defaultWeekFocusDate)
+                    }
+                }
+                var pagerAnchorDate by remember { mutableStateOf(initialAnchorDate) }
                 var pagerDisplayMode by remember { mutableStateOf(displayMode) }
-                var pendingPagerSelectedDateEpochDays by remember { mutableStateOf<List<Long>>(emptyList()) }
                 val pagerState = rememberPagerState(
                     initialPage = centerPage,
                     pageCount = { pagerPageCount }
                 )
                 val pagerRenderAnchorDate = if (pagerDisplayMode != displayMode) {
-                    dateNavigationBase
+                    timetableDateNavigationBase(selectedDateState.value, displayMode, today, defaultWeekFocusDate)
                 } else {
                     pagerAnchorDate
                 }
 
-                LaunchedEffect(pagerState.settledPage) {
-                    val pageDelta = pagerState.settledPage.toLong() - centerPage.toLong()
-                    val settledDate = pagerAnchorDate.plusDays(pageDelta * shiftUnit)
-                    val isWeekendCurrentWeekCenter =
-                        pageDelta == 0L &&
-                            displayMode == OutputDisplayMode.WEEK &&
-                            selectedDate == today &&
-                            isTodayWeekend &&
-                            settledDate == currentWeekReferenceDate
-                    if (isWeekendCurrentWeekCenter) return@LaunchedEffect
-                    if (settledDate != selectedDate) {
-                        val settledEpochDay = settledDate.toEpochDay()
-                        pendingPagerSelectedDateEpochDays =
-                            (pendingPagerSelectedDateEpochDays + settledEpochDay).takeLast(16)
-                        onPickDate(settledDate)
-                    }
-                    if (pageDelta == 0L) return@LaunchedEffect
-
-                    if (
-                        pagerState.settledPage == 0 ||
-                        pagerState.settledPage == pagerPageCount - 1
-                    ) {
-                        pagerAnchorDate = settledDate
-                        pagerState.scrollToPage(centerPage)
-                    }
-                }
-
-                LaunchedEffect(selectedDate, displayMode, dateNavigationBase) {
-                    if (pagerDisplayMode != displayMode) {
-                        pagerDisplayMode = displayMode
-                        pagerAnchorDate = dateNavigationBase
-                        pendingPagerSelectedDateEpochDays = emptyList()
-                        if (pagerState.currentPage != centerPage) {
-                            pagerState.scrollToPage(centerPage)
-                        }
-                        return@LaunchedEffect
-                    }
-                    val selectedEpochDay = selectedDate.toEpochDay()
-                    if (selectedEpochDay in pendingPagerSelectedDateEpochDays) {
-                        pendingPagerSelectedDateEpochDays =
-                            pendingPagerSelectedDateEpochDays - selectedEpochDay
-                        return@LaunchedEffect
-                    }
-                    if (pagerAnchorDate != dateNavigationBase) {
-                        pagerAnchorDate = dateNavigationBase
-                    }
-                    if (pagerState.currentPage != centerPage) {
-                        pagerState.scrollToPage(centerPage)
-                    }
-                }
+                TimetablePagerDateSync(
+                    pagerState = pagerState,
+                    pagerPageCount = pagerPageCount,
+                    centerPage = centerPage,
+                    displayMode = displayMode,
+                    today = today,
+                    defaultWeekFocusDate = defaultWeekFocusDate,
+                    selectedDateState = selectedDateState,
+                    pagerAnchorDate = pagerAnchorDate,
+                    onPagerAnchorDateChange = { pagerAnchorDate = it },
+                    pagerDisplayMode = pagerDisplayMode,
+                    onPagerDisplayModeChange = { pagerDisplayMode = it },
+                    onPickDate = onPickDate
+                )
 
                 CompositionLocalProvider(LocalViewConfiguration provides timetablePagerViewConfiguration) {
                     HorizontalPager(
@@ -4055,51 +3972,82 @@ internal fun OutputScreen(
                     ) { page ->
                         val pageDelta = page.toLong() - centerPage.toLong()
                         val pageDate = pagerRenderAnchorDate.plusDays(pageDelta * shiftUnit)
-                        val shouldRenderPageDetails = page == pagerState.settledPage
 
                         if (displayMode == OutputDisplayMode.DAY) {
                             val pageTasks = tasksByDueDate[pageDate].orEmpty()
                             val pagePlans = plansByDueDate[pageDate].orEmpty()
                             val isExamDate = isExamScheduleDate(pageDate)
-                            val pageClassSlots = if (isExamDate) examSlotsForDate(pageDate) else classSlots
-                            val extraLessons = remember(state.sktjfExtraResolver, state.sktjfTimedSchedule, state.dayTypeEntities, state.dayTypeMap,
-                                state.settings, state.cancelledLessons, pageDate, isExamDate, pageClassSlots) {
+                            val pageClassSlots = remember(isExamDate, pageDate, examSlotsForDate, classSlots) {
+                                if (isExamDate) examSlotsForDate(pageDate) else classSlots
+                            }
+                            val extraLessons = remember(
+                                state.sktjfExtraResolver, state.sktjfTimedSchedule, state.dayTypeEntities, state.dayTypeMap,
+                                state.settings, state.cancelledLessons, pageDate, isExamDate, pageClassSlots,
+                                dayTypeForDate, timedSlotManaged, isLessonCancelled
+                            ) {
                                 if (isExamDate) emptyList() else {
                                     val effectiveDay = state.dayTypeEntities[pageDate]
                                         ?: DayTypeEntity(pageDate, dayTypeForDate(pageDate))
                                     pageClassSlots.flatMap { slot ->
                                         if (timedSlotManaged(pageDate, slot.index)) return@flatMap emptyList()
-                                        state.sktjfExtraResolver?.lessonsOn(pageDate, slot.index + 1, effectiveDay,
+                                        state.sktjfExtraResolver?.lessonsOn(
+                                            pageDate, slot.index + 1, effectiveDay,
                                             state.settings?.enableSemesterTimetables == true,
                                             state.settings?.secondTermStartMonth ?: 10,
-                                            state.settings?.secondTermStartDay ?: 1).orEmpty().map { lesson ->
+                                            state.settings?.secondTermStartDay ?: 1
+                                        ).orEmpty().map { lesson ->
                                             Triple(slot, lesson, isLessonCancelled(pageDate, slot.index))
                                         }
                                     }
                                 }
                             }
-                            val examMemos = if (isExamDate) {
-                                examLessonsByDate[pageDate]
-                                    .orEmpty()
-                                    .mapNotNull { lesson ->
-                                        lesson.memo.trim().takeIf { it.isNotBlank() }?.let { lesson.slotIndex to it }
-                                    }
-                                    .toMap()
-                            } else {
-                                emptyMap()
+                            val examMemos = remember(isExamDate, pageDate, examLessonsByDate) {
+                                if (isExamDate) {
+                                    examLessonsByDate[pageDate]
+                                        .orEmpty()
+                                        .mapNotNull { lesson ->
+                                            lesson.memo.trim().takeIf { it.isNotBlank() }?.let { lesson.slotIndex to it }
+                                        }
+                                        .toMap()
+                                } else {
+                                    emptyMap()
+                                }
                             }
                             val showUpcoming = useExpressiveDesign && pageDate == today
                             val candidates = if (showUpcoming) {
                                 remember(schoolSchedule, today) { schoolSchedule?.lessonsOn(today).orEmpty() }
                             } else emptyList()
+                            // 「今日」ページは先読み段階から時計を持たせ、ドラッグ途中のカード出現・高さ急変を避ける。
+                            // 2日以上離れればページ破棄と同時に時計コルーチンも停止する。
                             val minuteClock = if (pageDate == today && (candidates.isNotEmpty() || showCurrentTimeMarker)) {
-                                // Pagerが先読みしているだけのページでは時計を動かさない。
-                                val visible by remember(pagerState, page) {
-                                    derivedStateOf { pagerState.layoutInfo.visiblePagesInfo.any { it.index == page } }
-                                }
-                                if (visible) rememberMinuteClock() else null
+                                rememberMinuteClock()
                             } else null
                             val arrivalTime = remember(schoolSchedule, pageDate) { schoolSchedule?.arrivalTime(pageDate) }
+                            val pageResolveLesson = remember(isExamDate, pageDate, resolveExamLesson, resolveLesson) {
+                                if (isExamDate) {
+                                    { date: LocalDate, slotIndex: Int ->
+                                        if (date == pageDate) resolveExamLesson(date, slotIndex)
+                                        else resolveLesson(date, slotIndex)
+                                    }
+                                } else {
+                                    resolveLesson
+                                }
+                            }
+                            val pageOnConfigureExam = remember(onShowExamSetup, pageDate) {
+                                { onShowExamSetup(pageDate) }
+                            }
+                            val pageOnAddFromExtra = remember(onAddFromExtra, pageDate) {
+                                onAddFromExtra?.let { add ->
+                                    { lesson: jp.linkserver.nittcsc.sktjf.SktjfVisibleExtra, isPlan: Boolean, slot: ClassSlot ->
+                                        add(lesson, isPlan, pageDate, slot.start)
+                                    }
+                                }
+                            }
+                            val pageRequestedSlotIndex = if (requestedSlotIndex != null && pageDate == selectedDateState.value) {
+                                requestedSlotIndex
+                            } else {
+                                null
+                            }
                             TimetableDayPage(
                                 date = pageDate,
                                 candidates = candidates,
@@ -4110,22 +4058,16 @@ internal fun OutputScreen(
                                 SktjfAdditionalLessons(
                                     extraLessons, state.sktjfExtraDataError,
                                     pageTasks, pagePlans, onOpenTask, onOpenPlan,
-                                    onAdd = onAddFromExtra?.let { add -> { lesson, isPlan, slot -> add(lesson, isPlan, pageDate, slot.start) } },
+                                    onAdd = pageOnAddFromExtra,
                                     onSave = onSaveSktjfExtra
                                 )
                                 DayScheduleTable(
                                     date = pageDate,
                                     today = today,
                                     dayType = dayTypeForDate(pageDate),
-                                    resolveLesson = { date, slotIndex ->
-                                        if (isExamDate && date == pageDate) {
-                                            resolveExamLesson(date, slotIndex)
-                                        } else {
-                                            resolveLesson(date, slotIndex)
-                                        }
-                                    },
+                                    resolveLesson = pageResolveLesson,
                                     resolveOriginalLesson = resolveOriginalLesson,
-                                    resolveElectiveOptions = ::unresolvedElectiveOptions,
+                                    resolveElectiveOptions = unresolvedElectiveOptions,
                                     changedLessonForDate = changedLessonForDate,
                                     dateTasks = pageTasks,
                                     datePlans = pagePlans,
@@ -4138,11 +4080,11 @@ internal fun OutputScreen(
                                     departureMin = if (isExamDate) null else departureMin,
                                     isExamSchedule = isExamDate,
                                     examTimetableUnset = isExamTimetableUnset(pageDate),
-                                    onConfigureExamTimetable = { onShowExamSetup(pageDate) },
+                                    onConfigureExamTimetable = pageOnConfigureExam,
                                     examMemos = examMemos,
                                     markerClock = if (showCurrentTimeMarker) minuteClock else null,
                                     ongoing = ongoing,
-                                    showTaskPlanDetails = shouldRenderPageDetails,
+                                    showTaskPlanDetails = true,
                                     onAddFromLesson = onAddFromLesson,
                                     onSetLessonCancelled = onSetLessonCancelled,
                                     onEditChangedLesson = onEditChangedLesson,
@@ -4150,7 +4092,7 @@ internal fun OutputScreen(
                                     onDeleteLessonNote = onDeleteLessonNote,
                                     onSaveExamMemo = onSaveExamMemo,
                                     isLessonCancelled = isLessonCancelled,
-                                    requestedSlotIndex = if (pageDate == selectedDate) requestedSlotIndex else null,
+                                    requestedSlotIndex = pageRequestedSlotIndex,
                                     onRequestedSlotHandled = onRequestedSlotHandled,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -4163,10 +4105,8 @@ internal fun OutputScreen(
                             val pageWeekSlotsByDate = remember(
                                 pageWeekDates,
                                 classSlots,
-                                state.settings,
-                                state.dayTypeEntities,
-                                state.examDaySchedules,
-                                state.examLessons
+                                isExamScheduleDate,
+                                examSlotsForDate
                             ) {
                                 pageWeekDates.associateWith { date ->
                                     if (isExamScheduleDate(date)) examSlotsForDate(date) else classSlots
@@ -4186,34 +4126,27 @@ internal fun OutputScreen(
                                                 .firstOrNull { it.index == slotIndex }
                                     }
                             }
+                            val pageExamSlotForDate = remember(pageWeekSlotsByDate) {
+                                { date: LocalDate, slotIndex: Int ->
+                                    pageWeekSlotsByDate[date]?.firstOrNull { it.index == slotIndex }
+                                }
+                            }
                             WeekScheduleTable(
                                 today = today,
                                 dates = pageWeekDates,
                                 dayTypeForDate = dayTypeForDate,
                                 dayTypeEntityForDate = dayTypeEntityForDate,
                                 resolveLesson = resolveLesson,
-                                resolveElectiveOptions = ::unresolvedElectiveOptions,
-                                resolveExtraLessons = { date, slotIndex ->
-                                    val effectiveDay = state.dayTypeEntities[date] ?: DayTypeEntity(date, dayTypeForDate(date))
-                                    if (timedSlotManaged(date, slotIndex)) emptyList() else state.sktjfExtraResolver?.lessonsOn(date, slotIndex + 1, effectiveDay,
-                                        state.settings?.enableSemesterTimetables == true,
-                                        state.settings?.secondTermStartMonth ?: 10,
-                                        state.settings?.secondTermStartDay ?: 1).orEmpty()
-                                },
+                                resolveElectiveOptions = unresolvedElectiveOptions,
+                                resolveExtraLessons = resolveWeekExtraLessons,
                                 extraLessonsInvalid = state.sktjfExtraDataError,
-                                isExamScheduleDate = ::isExamScheduleDate,
-                                isExamTimetableUnset = ::isExamTimetableUnset,
+                                isExamScheduleDate = isExamScheduleDate,
+                                isExamTimetableUnset = isExamTimetableUnset,
                                 onConfigureExamTimetable = onShowExamSetup,
-                                resolveExamLesson = ::resolveExamLesson,
-                                examNameForDate = { date ->
-                                    state.examDaySchedules[date]?.examName?.trim()?.takeIf { it.isNotBlank() }
-                                },
-                                examSlotForDate = { date, slotIndex ->
-                                    pageWeekSlotsByDate[date]?.firstOrNull { it.index == slotIndex }
-                                },
-                                examMemoForDate = { date, slotIndex ->
-                                    state.examLessons[date to slotIndex]?.memo?.trim()?.ifBlank { null }
-                                },
+                                resolveExamLesson = resolveExamLesson,
+                                examNameForDate = examNameForDate,
+                                examSlotForDate = pageExamSlotForDate,
+                                examMemoForDate = examMemoForDate,
                                 resolveOriginalLesson = resolveOriginalLesson,
                                 changedLessonForDate = changedLessonForDate,
                                 tasksByDueDate = tasksByDueDate,
@@ -4232,10 +4165,7 @@ internal fun OutputScreen(
                                 onDeleteLessonNote = onDeleteLessonNote,
                                 onSaveExamMemo = onSaveExamMemo,
                                 isLessonCancelled = isLessonCancelled,
-                                onDayClick = { date ->
-                                    onPickDate(date)
-                                    displayMode = OutputDisplayMode.DAY
-                                },
+                                onDayClick = onWeekDayClick,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -4243,7 +4173,6 @@ internal fun OutputScreen(
                 }
             }
         }
-
     }
 }
 
@@ -5926,7 +5855,7 @@ internal fun DayScheduleTable(
     }
     val minuteClock = markerClock.takeIf { date == today }
     val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
     val dpPerMinute = 1.3f
     val timelineMarkerCenterOffsetDp = 8f
     val timeColWidth = 52.dp
@@ -5947,19 +5876,34 @@ internal fun DayScheduleTable(
     val strHasPlan = stringResource(if (expressive) R.string.tab_plans else R.string.label_plan_exists)
     val strCancelled = stringResource(R.string.label_cancelled)
     val isHoliday = dayType == DayType.HOLIDAY && !isExamSchedule
+    val subjectStyleNormal = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Normal)
+    val subjectStyleBold = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+    val detailTitleStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+    val detailNoteStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
     val unsetExamCardMinHeight = if (examTimetableUnset) {
         val labelStyle = MaterialTheme.typography.labelSmall
-        val subjectStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Normal)
         val periodLabel = classSlots.firstOrNull()?.label.orEmpty()
         // spの単純換算では非線形の文字拡大時に不足するため、実際のTextと同じ条件で計測する。
-        remember(textMeasurer, density, labelStyle, subjectStyle, periodLabel, strNoLesson) {
+        remember(textMeasurer, density, labelStyle, subjectStyleNormal, periodLabel, strNoLesson) {
             with(density) {
                 val labelHeight = textMeasurer.measure(periodLabel, labelStyle, maxLines = 1).size.height.toDp()
-                val subjectHeight = textMeasurer.measure(strNoLesson, subjectStyle, maxLines = 1).size.height.toDp()
+                val subjectHeight = textMeasurer.measure(strNoLesson, subjectStyleNormal, maxLines = 1).size.height.toDp()
                 maxOf(labelHeight + 4.dp, 24.dp) + subjectHeight + 28.dp
             }
         }
     } else 0.dp
+    val completionMarkWidthPx = remember(textMeasurer, density, detailTitleStyle) {
+        textMeasurer.measure(text = "\u2713 ", style = detailTitleStyle, maxLines = 1).size.width
+    }
+    val completionMarkWidth = with(density) { completionMarkWidthPx.toDp() }
+    val subjectMinWidthNormalPx = remember(textMeasurer, density, subjectStyleNormal) {
+        textMeasurer.measure(text = "あああ", style = subjectStyleNormal, maxLines = 1).size.width +
+            with(density) { 4.dp.roundToPx() }
+    }
+    val subjectMinWidthBoldPx = remember(textMeasurer, density, subjectStyleBold) {
+        textMeasurer.measure(text = "あああ", style = subjectStyleBold, maxLines = 1).size.width +
+            with(density) { 4.dp.roundToPx() }
+    }
 
     data class TimeSegment(
         val startMin: Int,
@@ -5972,20 +5916,24 @@ internal fun DayScheduleTable(
     fun slotEndMin(i: Int) = classSlots[i].end.hour * 60 + classSlots[i].end.minute
     fun formatMin(totalMin: Int) = "${totalMin / 60}:${(totalMin % 60).toString().padStart(2, '0')}"
 
-    val resolvedLessonSlots = if (isHoliday) {
-        emptyList()
-    } else {
-        classSlots.mapNotNull { slot ->
-            resolveLesson(date, slot.index)
-                ?.let { lesson -> slot to lesson }
+    val resolvedLessonSlots = remember(isHoliday, classSlots, date, resolveLesson) {
+        if (isHoliday) {
+            emptyList()
+        } else {
+            classSlots.mapNotNull { slot ->
+                resolveLesson(date, slot.index)
+                    ?.let { lesson -> slot to lesson }
+            }
         }
     }
-    val taskLessonSlotIndexes = dateTasks.associateWith { task ->
-        findTaskLessonSlotIndex(
-            task = task,
-            lessonSlots = resolvedLessonSlots,
-            ignoreDueTime = isExamSchedule
-        )
+    val taskLessonSlotIndexes = remember(dateTasks, resolvedLessonSlots, isExamSchedule) {
+        dateTasks.associateWith { task ->
+            findTaskLessonSlotIndex(
+                task = task,
+                lessonSlots = resolvedLessonSlots,
+                ignoreDueTime = isExamSchedule
+            )
+        }
     }
     val lessonNotesBySlot = remember(lessonNotes, date, lessonNotesEnabled) {
         if (lessonNotesEnabled) {
@@ -6006,32 +5954,53 @@ internal fun DayScheduleTable(
         val color: Color
     )
 
-    val taskDueTicks = if (showTaskPlanDetails) {
-        dateTasks.mapNotNull { task ->
-            val dueMinuteOfDay = task.dueHour * 60 + task.dueMinute
-            if (taskLessonSlotIndexes[task] == null) {
-                DueTick(dueMinuteOfDay, task.title, task.description?.trim()?.ifBlank { null }, task = task, color = MaterialTheme.colorScheme.error)
-            } else {
-                null
+    val errorColor = MaterialTheme.colorScheme.error
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val outOfSlotDueTicks = remember(
+        showTaskPlanDetails,
+        dateTasks,
+        datePlans,
+        taskLessonSlotIndexes,
+        resolvedLessonSlots,
+        errorColor,
+        primaryColor
+    ) {
+        if (!showTaskPlanDetails) {
+            emptyList()
+        } else {
+            val taskDueTicks = dateTasks.mapNotNull { task ->
+                val dueMinuteOfDay = task.dueHour * 60 + task.dueMinute
+                if (taskLessonSlotIndexes[task] == null) {
+                    DueTick(dueMinuteOfDay, task.title, task.description?.trim()?.ifBlank { null }, task = task, color = errorColor)
+                } else {
+                    null
+                }
             }
-        }
-    } else {
-        emptyList()
-    }
-    val planDueTicks = if (showTaskPlanDetails) {
-        datePlans.mapNotNull { plan ->
-            val dueMinuteOfDay = plan.dueHour * 60 + plan.dueMinute
-            val overlapsLesson = resolvedLessonSlots.any { (slot, lesson) ->
-                val slotStart = slot.start.hour * 60 + slot.start.minute
-                val slotEnd = slot.end.hour * 60 + slot.end.minute
-                dueMinuteOfDay in slotStart until slotEnd && planMatchesLesson(plan, lesson)
+            val planDueTicks = datePlans.mapNotNull { plan ->
+                val dueMinuteOfDay = plan.dueHour * 60 + plan.dueMinute
+                val overlapsLesson = resolvedLessonSlots.any { (slot, lesson) ->
+                    val slotStart = slot.start.hour * 60 + slot.start.minute
+                    val slotEnd = slot.end.hour * 60 + slot.end.minute
+                    dueMinuteOfDay in slotStart until slotEnd && planMatchesLesson(plan, lesson)
+                }
+                if (overlapsLesson) null else DueTick(dueMinuteOfDay, plan.title, plan.description?.trim()?.ifBlank { null }, plan = plan, color = primaryColor)
             }
-            if (overlapsLesson) null else DueTick(dueMinuteOfDay, plan.title, plan.description?.trim()?.ifBlank { null }, plan = plan, color = MaterialTheme.colorScheme.primary)
+            (taskDueTicks + planDueTicks).sortedBy { it.minuteOfDay }
         }
-    } else {
-        emptyList()
     }
-    val outOfSlotDueTicks = (taskDueTicks + planDueTicks).sortedBy { it.minuteOfDay }
+    val sharedOverlayTickReserveWidth = remember(textMeasurer, density, detailTitleStyle, outOfSlotDueTicks.isNotEmpty()) {
+        if (outOfSlotDueTicks.isNotEmpty()) {
+            with(density) {
+                textMeasurer.measure(
+                    text = "\u2713 " + "あ".repeat(7),
+                    style = detailTitleStyle,
+                    maxLines = 1
+                ).size.width.toDp()
+            } + 6.dp
+        } else {
+            0.dp
+        }
+    }
 
     val dayStartMin = arrivalMin
         ?: (classSlots.first().start.hour * 60 + classSlots.first().start.minute - 20).coerceAtLeast(0)
@@ -6046,24 +6015,26 @@ internal fun DayScheduleTable(
     // 最後の刻み目から次の30分境界まで余白を確保
     val tickEnd = tickMaxMin?.let { ((it + 30) / 30) * 30 }
     val timelineEndMin = if (tickEnd != null) maxOf(defaultTermMin, tickEnd) else defaultTermMin
-    val segments = buildList {
-        val firstStart = slotStartMin(0)
-        if (firstStart > timelineStartMin) add(TimeSegment(timelineStartMin, firstStart - timelineStartMin, null, null))
-        classSlots.forEachIndexed { i, slot ->
-            val start = slotStartMin(i)
-            val end = slotEndMin(i)
-            add(TimeSegment(start, end - start, slot.index, null))
-            if (i < classSlots.lastIndex) {
-                val nextStart = slotStartMin(i + 1)
-                val gapMin = nextStart - end
-                if (gapMin > 0) {
-                    add(TimeSegment(end, gapMin, null, if (gapMin >= 30) strLunchBreak else null))
+    val segments = remember(classSlots, timelineStartMin, timelineEndMin, strLunchBreak) {
+        buildList {
+            val firstStart = slotStartMin(0)
+            if (firstStart > timelineStartMin) add(TimeSegment(timelineStartMin, firstStart - timelineStartMin, null, null))
+            classSlots.forEachIndexed { i, slot ->
+                val start = slotStartMin(i)
+                val end = slotEndMin(i)
+                add(TimeSegment(start, end - start, slot.index, null))
+                if (i < classSlots.lastIndex) {
+                    val nextStart = slotStartMin(i + 1)
+                    val gapMin = nextStart - end
+                    if (gapMin > 0) {
+                        add(TimeSegment(end, gapMin, null, if (gapMin >= 30) strLunchBreak else null))
+                    }
                 }
             }
-        }
-        val lastEnd = slotEndMin(classSlots.lastIndex)
-        if (timelineEndMin > lastEnd) {
-            add(TimeSegment(lastEnd, timelineEndMin - lastEnd, null, null))
+            val lastEnd = slotEndMin(classSlots.lastIndex)
+            if (timelineEndMin > lastEnd) {
+                add(TimeSegment(lastEnd, timelineEndMin - lastEnd, null, null))
+            }
         }
     }
 
@@ -6451,13 +6422,7 @@ internal fun DayScheduleTable(
                         .padding(start = timeColWidth + 8.dp, end = 4.dp, bottom = 2.dp)
                 ) {
                     val overlayTickReserveWidth = if (slot != null && sortedSegTicks.isNotEmpty()) {
-                        with(density) {
-                            textMeasurer.measure(
-                                text = "\u2713 " + "あ".repeat(7),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                maxLines = 1
-                            ).size.width.toDp()
-                        } + 6.dp
+                        sharedOverlayTickReserveWidth
                     } else {
                         0.dp
                     }
@@ -6561,22 +6526,24 @@ internal fun DayScheduleTable(
                                         }
                                 },
                                 teacher = {
-                                    if (lesson != null) {
+                                    if (lesson != null && (lesson.teacher.isNotBlank() || !lesson.location.isNullOrBlank())) {
                                         Column(
                                             horizontalAlignment = Alignment.End,
                                             modifier = Modifier
                                                 .padding(start = 12.dp)
                                                 .widthIn(max = teacherInfoMaxWidth)
                                         ) {
-                                            // 収まらないときだけ「他N名」にまとめる。
-                                            TeacherSummaryText(
-                                                teacher = lesson.teacher,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = teacherInfoMaxLines,
-                                                textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
+                                            if (lesson.teacher.isNotBlank()) {
+                                                // 収まらないときだけ「他N名」にまとめる。
+                                                TeacherSummaryText(
+                                                    teacher = lesson.teacher,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = teacherInfoMaxLines,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
                                             if (!lesson.location.isNullOrBlank()) {
                                                 Text(
                                                     text = lesson.location,
@@ -6592,155 +6559,115 @@ internal fun DayScheduleTable(
                                     }
                                 }
                             ) { bodyModifier ->
-                                BoxWithConstraints(bodyModifier.fillMaxWidth()) {
-                                    val subjectStyle = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = if (usesNoLessonAppearance) FontWeight.Normal else FontWeight.Bold
+                                val shouldShowOriginalChangedLesson =
+                                    isChangedLesson &&
+                                    lesson != null &&
+                                    originalLesson.subject.isNotBlank() &&
+                                    (
+                                        normalizeSubjectRomanNumerals(originalLesson.subject.trim()) != normalizeSubjectRomanNumerals(lesson.subject.trim()) ||
+                                        originalLesson.teacher.trim() != lesson.teacher.trim()
                                     )
-                                    val detailTitleStyle = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    val detailNoteStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
-                                    val completionMarkWidth = if (hasLessonDetails) {
-                                        with(density) {
-                                            textMeasurer.measure(
-                                                text = "\u2713 ",
+                                val subjectText = lesson?.subject ?: strNoLesson
+
+                                @Composable
+                                fun SubjectColumn(columnModifier: Modifier) {
+                                    Column(
+                                        modifier = columnModifier.alpha(if (isCancelled) 0.6f else 1f),
+                                        verticalArrangement = Arrangement.Bottom
+                                    ) {
+                                        if (shouldShowOriginalChangedLesson) {
+                                            Text(
+                                                text = originalLesson.subject,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
+                                                modifier = Modifier.alpha(0.7f)
+                                            )
+                                        }
+                                        Text(
+                                            text = subjectText,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = when {
+                                                usesNoLessonAppearance -> FontWeight.Normal
+                                                isCancelled -> FontWeight.Light
+                                                else -> FontWeight.Bold
+                                            },
+                                            color = if (usesNoLessonAppearance) MaterialTheme.colorScheme.onSurfaceVariant
+                                                    else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textDecoration = if (isCancelled) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
+                                        )
+                                    }
+                                }
+
+                                if (!hasLessonDetails) {
+                                    SubjectColumn(bodyModifier.fillMaxWidth())
+                                } else {
+                                    val subjectStyle = if (usesNoLessonAppearance) subjectStyleNormal else subjectStyleBold
+                                    val subjectMinWidthPx = if (usesNoLessonAppearance) subjectMinWidthNormalPx else subjectMinWidthBoldPx
+                                    val visibleDetails = remember(lessonDetailItems) { lessonDetailItems.take(2) }
+                                    val subjectPreferredWidthPx = remember(
+                                        textMeasurer, density, subjectText, subjectStyle, subjectMinWidthPx
+                                    ) {
+                                        textMeasurer.measure(
+                                            text = subjectText,
+                                            style = subjectStyle,
+                                            maxLines = 1
+                                        ).size.width.coerceAtLeast(subjectMinWidthPx)
+                                    }
+                                    val detailsPreferredWidthPx = remember(
+                                        textMeasurer,
+                                        density,
+                                        visibleDetails,
+                                        shouldShowLessonNotes,
+                                        detailTitleStyle,
+                                        detailNoteStyle,
+                                        completionMarkWidthPx
+                                    ) {
+                                        var maxCandidatePx = 0
+                                        visibleDetails.forEach { item ->
+                                            val titlePx = textMeasurer.measure(
+                                                text = item.title,
                                                 style = detailTitleStyle,
                                                 maxLines = 1
-                                            ).size.width.toDp()
-                                        }
-                                    } else {
-                                        0.dp
-                                    }
-                                    val subjectMinWidth = if (hasLessonDetails) {
-                                        with(density) {
-                                            textMeasurer.measure(
-                                                text = "あああ",
-                                                style = subjectStyle,
-                                                maxLines = 1
-                                            ).size.width.toDp()
-                                        } + 4.dp
-                                    } else {
-                                        0.dp
-                                    }
-                                    val lessonDetailsMinWidth = 88.dp
-                                    val contentGap = if (hasLessonDetails) 8.dp else 0.dp
-                                    val availableContentWidth = (maxWidth - contentGap).coerceAtLeast(0.dp)
-
-                                    fun measureWidth(text: String, isNote: Boolean = false): Dp = with(density) {
-                                        textMeasurer.measure(
-                                            text = text,
-                                            style = if (isNote) detailNoteStyle else detailTitleStyle,
-                                            maxLines = if (isNote) 2 else 1
-                                        ).size.width.toDp()
-                                    }
-
-                                    val subjectPreferredWidth = if (hasLessonDetails) {
-                                        with(density) {
-                                            textMeasurer.measure(
-                                                text = lesson?.subject ?: strNoLesson,
-                                                style = subjectStyle,
-                                                maxLines = 1
-                                            ).size.width.toDp()
-                                        }.coerceAtLeast(subjectMinWidth)
-                                    } else {
-                                        0.dp
-                                    }
-
-                                    val lessonDetailCandidates = if (hasLessonDetails) {
-                                        buildList {
-                                            lessonDetailItems.take(2).forEach { item ->
-                                                add(measureWidth(item.title) + completionMarkWidth)
-                                                if (shouldShowLessonNotes) {
-                                                    item.note?.let { add(measureWidth(it, isNote = true)) }
+                                            ).size.width + completionMarkWidthPx
+                                            if (titlePx > maxCandidatePx) maxCandidatePx = titlePx
+                                            if (shouldShowLessonNotes) {
+                                                item.note?.let { note ->
+                                                    val notePx = textMeasurer.measure(
+                                                        text = note,
+                                                        style = detailNoteStyle,
+                                                        maxLines = 2
+                                                    ).size.width
+                                                    if (notePx > maxCandidatePx) maxCandidatePx = notePx
                                                 }
                                             }
                                         }
-                                    } else {
-                                        emptyList()
+                                        maxCandidatePx
                                     }
-                                    val lessonDetailsPreferredWidth = lessonDetailCandidates
-                                        .maxOrNull()
-                                        ?.coerceAtLeast(lessonDetailsMinWidth)
-                                        ?: 0.dp
-                                    val resolvedLessonDetailsMinWidth = lessonDetailsMinWidth
-                                        .coerceAtMost((availableContentWidth * 0.4f).coerceAtLeast(72.dp))
-
-                                    val stackDetails = activeLesson != null && hasLessonDetails &&
-                                        availableContentWidth < subjectMinWidth + lessonDetailsMinWidth
-                                    val lessonDetailsWidth = if (stackDetails) {
-                                        maxWidth
-                                    } else if (!hasLessonDetails) {
-                                        0.dp
-                                    } else if (subjectPreferredWidth + lessonDetailsPreferredWidth <= availableContentWidth) {
-                                        lessonDetailsPreferredWidth
-                                    } else if (subjectPreferredWidth + resolvedLessonDetailsMinWidth <= availableContentWidth) {
-                                        (availableContentWidth - subjectPreferredWidth)
-                                            .coerceAtLeast(resolvedLessonDetailsMinWidth)
-                                    } else {
-                                        resolvedLessonDetailsMinWidth
-                                    }
-
-                                    val subjectWidth = if (!hasLessonDetails || stackDetails) {
-                                        maxWidth
-                                    } else {
-                                        (availableContentWidth - lessonDetailsWidth)
-                                            .coerceAtLeast(subjectMinWidth)
-                                    }
-                                    val shouldShowOriginalChangedLesson =
-                                        isChangedLesson &&
-                                        lesson != null &&
-                                        originalLesson.subject.isNotBlank() &&
-                                        (
-                                            normalizeSubjectRomanNumerals(originalLesson.subject.trim()) != normalizeSubjectRomanNumerals(lesson.subject.trim()) ||
-                                            originalLesson.teacher.trim() != lesson.teacher.trim()
-                                        )
-
-                                    LessonSubjectAndDetails(stackDetails) {
-                                        Column(
-                                            modifier = Modifier
-                                                .width(subjectWidth)
-                                                .alpha(if (isCancelled) 0.6f else 1f)
-                                                .padding(end = contentGap),
-                                            verticalArrangement = Arrangement.Bottom
-                                        ) {
-                                            if (shouldShowOriginalChangedLesson) {
-                                                Text(
-                                                    text = originalLesson.subject,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough,
-                                                    modifier = Modifier.alpha(0.7f)
-                                                )
-                                            }
-                                            Text(
-                                                text = lesson?.subject ?: strNoLesson,
-                                                style = MaterialTheme.typography.titleLarge,
-                                                fontWeight = when {
-                                                    usesNoLessonAppearance -> FontWeight.Normal
-                                                    isCancelled -> FontWeight.Light
-                                                    else -> FontWeight.Bold
-                                                },
-                                                color = if (usesNoLessonAppearance) MaterialTheme.colorScheme.onSurfaceVariant
-                                                        else MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                textDecoration = if (isCancelled) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
-                                            )
-                                        }
-                                        if (hasLessonDetails) {
+                                    DayLessonSubjectAndDetailsLayout(
+                                        subjectMinWidthPx = subjectMinWidthPx,
+                                        subjectPreferredWidthPx = subjectPreferredWidthPx,
+                                        detailsPreferredWidthPx = detailsPreferredWidthPx,
+                                        isOngoing = activeLesson != null,
+                                        modifier = bodyModifier,
+                                        subjectContent = {
+                                            SubjectColumn(Modifier.padding(end = 8.dp))
+                                        },
+                                        detailsContent = {
                                             Column(
-                                                modifier = Modifier.width(lessonDetailsWidth),
                                                 horizontalAlignment = Alignment.End,
                                                 verticalArrangement = Arrangement.Bottom
                                             ) {
-                                                lessonDetailItems.take(2).forEach { item ->
+                                                visibleDetails.forEach { item ->
                                                     Row(
                                                         modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.End,
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
-                                                        Spacer(modifier = Modifier.weight(1f))
                                                         Text(
                                                             text = if (item.isCompleted) "\u2713 " else "",
                                                             style = MaterialTheme.typography.labelSmall,
@@ -6757,10 +6684,7 @@ internal fun DayScheduleTable(
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
                                                             textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                                                            modifier = Modifier.widthIn(
-                                                                max = (lessonDetailsWidth - completionMarkWidth)
-                                                                    .coerceAtLeast(0.dp)
-                                                            )
+                                                            modifier = Modifier.weight(1f, fill = false)
                                                         )
                                                     }
                                                     if (shouldShowLessonNotes && !item.note.isNullOrBlank()) {
@@ -6778,7 +6702,7 @@ internal fun DayScheduleTable(
                                                 }
                                             }
                                         }
-                                    }
+                                    )
                                 }
                             }
                         }
@@ -7009,6 +6933,8 @@ private fun WeekScheduleTable(
     var lessonActionDialog by remember(dates) { mutableStateOf<WeekLessonActionDialogData?>(null) }
     var lessonNoteEditor by remember(dates) { mutableStateOf<WeekLessonNoteEditorData?>(null) }
     val strCancelled = stringResource(R.string.label_cancelled)
+    val strChanged = stringResource(R.string.label_changed)
+    val strExamUnset = stringResource(R.string.label_exam_unset)
     val strNoTest = stringResource(R.string.label_exam_no_test)
     val secondTermUnsetDisplay = LocalTimetableUnset.current
     val strSecondTermUnset = stringResource(R.string.label_second_term_unset)
@@ -7035,6 +6961,90 @@ private fun WeekScheduleTable(
             else -> 0
         }
     }
+    val dayHeaders = remember(dates, today, dayTypeForDate, dayTypeEntityForDate, isExamScheduleDate, examNameForDate) {
+        dates.map { date ->
+            val isExamDate = isExamScheduleDate(date)
+            WeekDayHeaderModel(
+                date = date,
+                dayType = dayTypeForDate(date),
+                dayTypeEntity = dayTypeEntityForDate(date),
+                isExamDate = isExamDate,
+                examName = if (isExamDate) examNameForDate(date) else null,
+                isToday = date == today
+            )
+        }
+    }
+    val cellRows = remember(
+        classSlots,
+        dayHeaders,
+        isExamTimetableUnset,
+        examSlotForDate,
+        resolveExamLesson,
+        resolveLesson,
+        resolveExtraLessons,
+        changedLessonForDate,
+        resolveOriginalLesson,
+        tasksByDueDate,
+        plansByDueDate,
+        examMemoForDate,
+        lessonNotesByDateSlot,
+        isLessonCancelled,
+        resolveElectiveOptions
+    ) {
+        classSlots.map { slot ->
+            dayHeaders.map { header ->
+                val date = header.date
+                val isExamDate = header.isExamDate
+                val examUnset = isExamTimetableUnset(date)
+                val examSlot = if (isExamDate) examSlotForDate(date, slot.index) else null
+                val dateSlot = examSlot ?: slot
+                val isExamSlot = isExamDate && examSlot != null
+                val isHoliday = header.dayType == DayType.HOLIDAY && !isExamDate
+                val lesson = when {
+                    isHoliday -> null
+                    isExamSlot -> resolveExamLesson(date, slot.index)
+                    isExamDate -> null
+                    else -> resolveLesson(date, slot.index)
+                }
+                val additionalLessons = if (!isHoliday && !isExamDate) resolveExtraLessons(date, slot.index) else emptyList()
+                val extraCount = if (lesson == null) (additionalLessons.size - 1).coerceAtLeast(0) else additionalLessons.size
+                val usesNoLessonAppearance = lesson.usesNoLessonAppearance() && additionalLessons.isEmpty()
+                val changedLesson = if (!isHoliday && !isExamDate) changedLessonForDate(date, slot.index) else null
+                val originalLesson = if (!isHoliday && !isExamDate && changedLesson != null) resolveOriginalLesson(date, slot.index) else null
+                val isChangedLesson = changedLesson != null && originalLesson != null
+                val hasTask = !isHoliday && lesson != null && tasksByDueDate[date].orEmpty().any { taskMatchesLesson(it, lesson) }
+                val hasPlan = !isHoliday && lesson != null && plansByDueDate[date].orEmpty().any { planMatchesLesson(it, lesson) }
+                val lessonMemo = examMemoForDate(date, slot.index)
+                    ?: lessonNotesByDateSlot[date to slot.index]?.text?.trim()?.ifBlank { null }
+                val isCancelled = !isHoliday && !isExamDate && isLessonCancelled(date, slot.index)
+                val electiveOptions = if (!isHoliday && !isExamDate && !isCancelled && changedLesson == null) {
+                    resolveElectiveOptions(date, slot.index)
+                } else {
+                    emptyList()
+                }
+                WeekCellModel(
+                    date = date,
+                    dateSlot = dateSlot,
+                    isExamDate = isExamDate,
+                    examUnset = examUnset,
+                    isExamSlot = isExamSlot,
+                    isHoliday = isHoliday,
+                    lesson = lesson,
+                    additionalLessons = additionalLessons,
+                    extraCount = extraCount,
+                    usesNoLessonAppearance = usesNoLessonAppearance,
+                    changedLesson = changedLesson,
+                    originalLesson = originalLesson,
+                    isChangedLesson = isChangedLesson,
+                    hasTask = hasTask,
+                    hasPlan = hasPlan,
+                    lessonMemo = lessonMemo,
+                    isCancelled = isCancelled,
+                    electiveOptions = electiveOptions
+                )
+            }
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth()
@@ -7046,11 +7056,12 @@ private fun WeekScheduleTable(
             Spacer(modifier = Modifier.width(slotLabelWidth))
             Box(modifier = Modifier.weight(1f)) {
                 Row(modifier = Modifier.fillMaxWidth()) {
-                    dates.forEach { date ->
-                        val dayType = dayTypeForDate(date)
-                        val dayTypeEntity = dayTypeEntityForDate(date)
-                        val examName = if (isExamScheduleDate(date)) examNameForDate(date) else null
-                        val isToday = date == today
+                    dayHeaders.forEach { header ->
+                        val date = header.date
+                        val dayType = header.dayType
+                        val dayTypeEntity = header.dayTypeEntity
+                        val examName = header.examName
+                        val isToday = header.isToday
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -7108,6 +7119,7 @@ private fun WeekScheduleTable(
 
         // スロット行
         classSlots.forEachIndexed { i, slot ->
+            val rowCells = cellRows[i]
             Row(modifier = Modifier.fillMaxWidth().height(cellHeight)) {
                 // 左の校時ラベル
                 Column(
@@ -7142,34 +7154,24 @@ private fun WeekScheduleTable(
                 }
 
                 // 各曜日のセル
-                dates.forEach { date ->
-                    val dayType = dayTypeForDate(date)
-                    val isExamDate = isExamScheduleDate(date)
-                    val examUnset = isExamTimetableUnset(date)
-                    val examSlot = if (isExamDate) examSlotForDate(date, slot.index) else null
-                    val dateSlot = examSlot ?: slot
-                    val isExamSlot = isExamDate && examSlot != null
-                    val isHoliday = dayType == DayType.HOLIDAY && !isExamDate
-                    val resolvedLesson = when {
-                        isHoliday -> null
-                        isExamSlot -> resolveExamLesson(date, slot.index)
-                        isExamDate -> null
-                        else -> resolveLesson(date, slot.index)
-                    }
-                    val lesson = resolvedLesson
-                    val additionalLessons = if (!isHoliday && !isExamDate) resolveExtraLessons(date, slot.index) else emptyList()
-                    val extraCount = if (lesson == null) (additionalLessons.size - 1).coerceAtLeast(0) else additionalLessons.size
-                    val usesNoLessonAppearance = lesson.usesNoLessonAppearance() && additionalLessons.isEmpty()
-                    val changedLesson = if (!isHoliday && !isExamDate) changedLessonForDate(date, slot.index) else null
-                    val originalLesson = if (!isHoliday && !isExamDate && changedLesson != null) resolveOriginalLesson(date, slot.index) else null
-                    val isChangedLesson = changedLesson != null && originalLesson != null
-                    val hasTask = !isHoliday && lesson != null && tasksByDueDate[date].orEmpty().any { taskMatchesLesson(it, lesson) }
-                    val hasPlan = !isHoliday && lesson != null && plansByDueDate[date].orEmpty().any { planMatchesLesson(it, lesson) }
-                    val lessonMemo = examMemoForDate(date, slot.index)
-                        ?: lessonNotesByDateSlot[date to slot.index]?.text?.trim()?.ifBlank { null }
-                    val isCancelled = !isHoliday && !isExamDate && isLessonCancelled(date, slot.index)
-                    val electiveOptions = if (!isHoliday && !isExamDate && !isCancelled && changedLesson == null)
-                        resolveElectiveOptions(date, slot.index) else emptyList()
+                rowCells.forEach { cell ->
+                    val date = cell.date
+                    val isExamDate = cell.isExamDate
+                    val examUnset = cell.examUnset
+                    val dateSlot = cell.dateSlot
+                    val isExamSlot = cell.isExamSlot
+                    val isHoliday = cell.isHoliday
+                    val lesson = cell.lesson
+                    val additionalLessons = cell.additionalLessons
+                    val extraCount = cell.extraCount
+                    val usesNoLessonAppearance = cell.usesNoLessonAppearance
+                    val originalLesson = cell.originalLesson
+                    val isChangedLesson = cell.isChangedLesson
+                    val hasTask = cell.hasTask
+                    val hasPlan = cell.hasPlan
+                    val lessonMemo = cell.lessonMemo
+                    val isCancelled = cell.isCancelled
+                    val electiveOptions = cell.electiveOptions
                     val bgColor = timetableLessonContainerColor(usesNoLessonAppearance)
                     val contentColor = if (usesNoLessonAppearance) MaterialTheme.colorScheme.onSurfaceVariant
                                        else MaterialTheme.colorScheme.onSurface
@@ -7224,12 +7226,7 @@ private fun WeekScheduleTable(
                                     ) {
                                         if (isExamSlot) {
                                             Text(
-                                                text = "%02d:%02d\n–%02d:%02d".format(
-                                                    dateSlot.start.hour,
-                                                    dateSlot.start.minute,
-                                                    dateSlot.end.hour,
-                                                    dateSlot.end.minute
-                                                ),
+                                                text = formatTwoDigitTimeRange(dateSlot.start, dateSlot.end),
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontSize = 8.sp,
                                                     lineHeight = 9.sp
@@ -7273,7 +7270,7 @@ private fun WeekScheduleTable(
                                                     color = MaterialTheme.colorScheme.secondaryContainer
                                                 ) {
                                                     Text(
-                                                        text = stringResource(R.string.label_changed),
+                                                        text = strChanged,
                                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -7340,7 +7337,7 @@ private fun WeekScheduleTable(
                                     }
                                 } else if (examUnset) {
                                     Text(
-                                        text = stringResource(R.string.label_exam_unset),
+                                        text = strExamUnset,
                                         modifier = Modifier.align(Alignment.Center).padding(top = if (slot.index == 0) 28.dp else 0.dp),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -7364,12 +7361,7 @@ private fun WeekScheduleTable(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Text(
-                                            text = "%02d:%02d\n–%02d:%02d".format(
-                                                dateSlot.start.hour,
-                                                dateSlot.start.minute,
-                                                dateSlot.end.hour,
-                                                dateSlot.end.minute
-                                            ),
+                                            text = formatTwoDigitTimeRange(dateSlot.start, dateSlot.end),
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontSize = 8.sp,
                                                 lineHeight = 9.sp
@@ -8397,7 +8389,7 @@ private enum class HolidayDialogMode {
 }
 
 @StringRes
-private fun dayOfWeekRes(dayOfWeek: DayOfWeek): Int = when (dayOfWeek) {
+internal fun dayOfWeekRes(dayOfWeek: DayOfWeek): Int = when (dayOfWeek) {
     DayOfWeek.MONDAY -> R.string.weekday_monday
     DayOfWeek.TUESDAY -> R.string.weekday_tuesday
     DayOfWeek.WEDNESDAY -> R.string.weekday_wednesday
@@ -8407,7 +8399,7 @@ private fun dayOfWeekRes(dayOfWeek: DayOfWeek): Int = when (dayOfWeek) {
     DayOfWeek.SUNDAY -> R.string.weekday_sunday
 }
 
-private val dateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd")
+internal val dateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd")
 
 private fun SettingsEntity?.toClassSlots(): List<ClassSlot> {
     val s = this ?: return CLASS_SLOTS

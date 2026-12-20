@@ -48,6 +48,14 @@ internal class SktjfTimedStorageDraft(
 
     fun localLessons(slot: Pair<Int, Int>): List<SktjfLocalLesson>? =
         if (slot in ordinary.metadata) localBySlot[slot] else alternativesBySlot[slot].orEmpty()
+
+    /** バックグラウンド生成時に遅延索引を初期化し、UIスワイプ初回の計算スパイクを防ぐ。 */
+    internal fun warmUp() {
+        source.seriesById
+        source.ordinalsBySeries.values.forEach { it.value }
+        alternativesBySlot
+        localBySlot
+    }
 }
 
 /** Reconstruct local values from persisted rows while retaining the separate official snapshot. */

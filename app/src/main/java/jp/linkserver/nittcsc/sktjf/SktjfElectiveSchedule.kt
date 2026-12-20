@@ -81,6 +81,7 @@ class SktjfElectiveSchedule private constructor(private val groups: List<Entry>)
                 val ids=JSONArray(group.lessonIdsJson).let { array -> (0 until array.length()).map { array.getString(it) } }
                 val state=data.states.singleOrNull { it.academicYear==group.academicYear && it.term==group.term && it.classId==group.classId && !it.requiresRelinking }
                 val source=state?.let { runCatching { data.decode(it.baselineJson) }.getOrNull() }
+                source?.ordinalsBySeries?.values?.forEach { it.value }
                 val items = extrasByClass[Triple(group.academicYear, group.term, group.classId)].orEmpty()
                     .filter { it.sourceLessonId in ids }
                     .map { extra ->

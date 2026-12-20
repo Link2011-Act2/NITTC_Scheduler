@@ -82,7 +82,7 @@ class SktjfTimedSchedule private constructor(private val entries: List<Entry>) {
                 val term = if (state.term == "S") TimetableTerm.FIRST else if (state.term == "F") TimetableTerm.SECOND else continue
                 val partitionRows = rows.filter { it.academicYear == state.academicYear && it.timetableTerm == term }
                 val partitionExtras = data.extras.filter { it.academicYear == state.academicYear && it.term == state.term && it.classId == state.classId }
-                val draft = restoreSktjfTimedStorage(state, partitionRows, partitionExtras, data)
+                val draft = restoreSktjfTimedStorage(state, partitionRows, partitionExtras, data)?.also { it.warmUp() }
                 val attributes = profile.attributes()
                 val replacedSlots = decodeReplacedTimedSlots(state.replacedTimedSlotsJson)
                 val decodedById = draft?.decodedAlternatives.orEmpty().associateBy { it.localKey.removePrefix("extra:") }
