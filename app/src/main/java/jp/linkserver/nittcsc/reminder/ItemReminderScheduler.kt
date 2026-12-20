@@ -57,7 +57,11 @@ internal open class ItemReminderScheduler(
         if (kind == TaskReminderKind.MANUAL) "${prefix}_reminder_$id" else "${prefix}_reminder_${kind.name}_$id"
 
     fun cancel(context: Context, itemId: Long) {
-        cancelReminders(context.applicationContext, itemId)
+        cancelItem(context, itemId, checkWork = false)
+    }
+
+    private fun cancelItem(context: Context, itemId: Long, checkWork: Boolean) {
+        cancelReminders(context.applicationContext, itemId, checkWork = checkWork)
         NotificationManagerCompat.from(context).cancel(requestCode(itemId))
     }
 
@@ -151,7 +155,7 @@ internal open class ItemReminderScheduler(
             val preferences = appContext.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
             val ids = items.map { it.id.toString() }.toSet()
             (preferences.getStringSet("scheduled_ids", emptySet()).orEmpty() - ids).forEach {
-                it.toLongOrNull()?.let { id -> cancel(appContext, id) }
+                it.toLongOrNull()?.let { id -> cancelItem(appContext, id, checkWork = true) }
             }
             val schedule = if (items.any { !it.isCompleted }) EffectiveSchoolSchedule.load(dao, settings) else null
             for (item in items) {
