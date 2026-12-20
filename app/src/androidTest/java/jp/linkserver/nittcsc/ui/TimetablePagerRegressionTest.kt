@@ -4,10 +4,13 @@ import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -25,10 +28,12 @@ import jp.linkserver.nittcsc.data.ChangedLessonEntity
 import jp.linkserver.nittcsc.data.DayType
 import jp.linkserver.nittcsc.data.DayTypeEntity
 import jp.linkserver.nittcsc.data.LessonMode
+import jp.linkserver.nittcsc.data.ResolvedLesson
 import jp.linkserver.nittcsc.data.SchedulerRepository
 import jp.linkserver.nittcsc.data.SchedulerUsageMode
 import jp.linkserver.nittcsc.data.UiDesignMode
 import jp.linkserver.nittcsc.data.UiDesignPreferences
+import jp.linkserver.nittcsc.logic.CLASS_SLOTS
 import jp.linkserver.nittcsc.ui.theme.AppTheme
 import jp.linkserver.nittcsc.viewmodel.SchedulerViewModel
 import kotlinx.coroutines.CompletableDeferred
@@ -55,6 +60,33 @@ class TimetablePagerRegressionTest {
         pager.assertHeightIsEqualTo(120.dp).performTouchInput { swipeLeft() }
         pager.assertHeightIsEqualTo(260.dp).performTouchInput { swipeRight() }
         pager.assertHeightIsEqualTo(120.dp)
+    }
+
+    @Test fun requestingASlotAfterLayoutBringsTheLastLessonIntoView() {
+        val date = LocalDate.of(2026, 12, 23)
+        val requested = mutableStateOf<Int?>(null)
+        val last = CLASS_SLOTS.last().index
+        compose.setContent {
+            AppTheme(UiDesignMode.MATERIAL_3_EXPRESSIVE, dynamicColor = false) {
+                Box(Modifier.height(200.dp).verticalScroll(rememberScrollState())) {
+                    DayScheduleTable(
+                        date = date, today = date, dayType = DayType.A,
+                        resolveLesson = { _, slot -> ResolvedLesson("授業$slot", "教員") },
+                        resolveOriginalLesson = { _, _ -> null }, changedLessonForDate = { _, _ -> null },
+                        dateTasks = emptyList(), datePlans = emptyList(), lessonNotes = emptyList(),
+                        onOpenTask = {}, onOpenPlan = {}, onSetLessonCancelled = { _, _, _ -> },
+                        onEditChangedLesson = { _, _ -> }, onSaveLessonNote = { _, _, _ -> },
+                        onDeleteLessonNote = { _, _ -> }, onSaveExamMemo = { _, _, _ -> },
+                        isLessonCancelled = { _, _ -> false },
+                        requestedSlotIndex = requested.value,
+                        onRequestedSlotHandled = { requested.value = null }
+                    )
+                }
+            }
+        }
+        compose.runOnIdle { requested.value = last }
+        compose.waitUntil(5_000) { requested.value == null }
+        compose.onNodeWithTag("timetable-slot-$date-$last").assertIsDisplayed()
     }
 
     @Test fun returningToTheFirstDayAfterThreeSwipesKeepsTheNextSwipeUsable() {

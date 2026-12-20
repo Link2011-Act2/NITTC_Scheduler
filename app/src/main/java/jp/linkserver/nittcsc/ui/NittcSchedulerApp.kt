@@ -69,6 +69,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -161,7 +162,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.Color
@@ -181,6 +186,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -284,6 +290,7 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.time.temporal.WeekFields
+import kotlin.math.roundToInt
 
 enum class AppTab(
     @param:StringRes val labelRes: Int,
@@ -3756,6 +3763,8 @@ internal fun OutputScreen(
     }
     val tasksByDueDate = remember(state.tasks) { state.tasks.groupBy { it.dueDate } }
     val plansByDueDate = remember(state.plans) { state.plans.groupBy { it.dueDate } }
+    val notesByDate = remember(lessonNotes) { lessonNotes.groupBy { it.date } }
+    val timetableTextMeasurer = rememberTextMeasurer(cacheSize = 64)
     val showCurrentTimeMarker = state.settings?.showCurrentTimeMarker ?: false
     val lessonNotesEnabled = true
     val position = rememberTimetablePagerPosition(
@@ -3953,17 +3962,17 @@ internal fun OutputScreen(
                                 state.settings, state.cancelledLessons, pageDate, isExamDate, pageClassSlots,
                                 dayTypeForDate, timedSlotManaged, isLessonCancelled
                             ) {
-                                if (isExamDate) emptyList() else {
+                                if (isExamDate || state.sktjfExtraResolver == null) emptyList() else {
                                     val effectiveDay = state.dayTypeEntities[pageDate]
                                         ?: DayTypeEntity(pageDate, dayTypeForDate(pageDate))
                                     pageClassSlots.flatMap { slot ->
                                         if (timedSlotManaged(pageDate, slot.index)) return@flatMap emptyList()
-                                        state.sktjfExtraResolver?.lessonsOn(
+                                        state.sktjfExtraResolver.lessonsOn(
                                             pageDate, slot.index + 1, effectiveDay,
                                             state.settings?.enableSemesterTimetables == true,
                                             state.settings?.secondTermStartMonth ?: 10,
                                             state.settings?.secondTermStartDay ?: 1
-                                        ).orEmpty().map { lesson ->
+                                        ).map { lesson ->
                                             Triple(slot, lesson, isLessonCancelled(pageDate, slot.index))
                                         }
                                     }
@@ -4039,7 +4048,8 @@ internal fun OutputScreen(
                                     changedLessonForDate = changedLessonForDate,
                                     dateTasks = pageTasks,
                                     datePlans = pagePlans,
-                                    lessonNotes = lessonNotes,
+                                    lessonNotes = notesByDate[pageDate].orEmpty(),
+                                    textMeasurer = timetableTextMeasurer,
                                     lessonNotesEnabled = lessonNotesEnabled,
                                     onOpenTask = onOpenTask,
                                     onOpenPlan = onOpenPlan,
@@ -4119,7 +4129,7 @@ internal fun OutputScreen(
                                 changedLessonForDate = changedLessonForDate,
                                 tasksByDueDate = tasksByDueDate,
                                 plansByDueDate = plansByDueDate,
-                                lessonNotes = lessonNotes,
+                                notesByDate = notesByDate,
                                 lessonNotesEnabled = lessonNotesEnabled,
                                 classSlots = pageWeekClassSlots,
                                 showCurrentTimeMarker = showCurrentTimeMarker && pageWeekDates.contains(today),
@@ -5760,6 +5770,7 @@ internal fun DayScheduleTable(
     isLessonCancelled: (LocalDate, Int) -> Boolean,
     requestedSlotIndex: Int? = null,
     onRequestedSlotHandled: () -> Unit = {},
+    textMeasurer: TextMeasurer = rememberTextMeasurer(cacheSize = 64),
     modifier: Modifier = Modifier
 ) {
     val hapticDaySchedule = LocalHapticFeedback.current
@@ -5823,7 +5834,6 @@ internal fun DayScheduleTable(
     }
     val minuteClock = markerClock.takeIf { date == today }
     val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
     val dpPerMinute = 1.3f
     val timelineMarkerCenterOffsetDp = 8f
     val timeColWidth = 52.dp
@@ -6002,13 +6012,14 @@ internal fun DayScheduleTable(
 
     Column(modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         segments.forEach { seg ->
-            val slotRequester = remember(seg.slotIndex, seg.startMin) { BringIntoViewRequester() }
-            if (requestedSlotIndex != null && seg.slotIndex == requestedSlotIndex) {
-                LaunchedEffect(requestedSlotIndex) {
-                    slotRequester.bringIntoView()
+            val requestModifier = if (requestedSlotIndex != null && seg.slotIndex == requestedSlotIndex) {
+                val requester = remember(date, seg.slotIndex) { BringIntoViewRequester() }
+                LaunchedEffect(requester) {
+                    requester.bringIntoView()
                     onRequestedSlotHandled()
                 }
-            }
+                Modifier.bringIntoViewRequester(requester)
+            } else Modifier
             val rawHeightDp = (seg.durationMin * dpPerMinute).dp
             val slot = if (seg.slotIndex != null) classSlots.find { it.index == seg.slotIndex } else null
             val lesson = resolvedLessonSlots.firstOrNull { it.first.index == seg.slotIndex }?.second
@@ -6240,62 +6251,43 @@ internal fun DayScheduleTable(
             Box(
                 modifier = Modifier.fillMaxWidth()
                     .then(if (activeLesson == null) Modifier.height(heightDp) else Modifier.heightIn(min = heightDp))
-                    .bringIntoViewRequester(slotRequester)
+                    .then(requestModifier)
             ) {
                 // 左: 時刻ラベル + 縦線
-                Box(modifier = Modifier.matchParentSize().wrapContentWidth(Alignment.Start).width(timeColWidth)) {
-                    // 縦線: 刻み目の中心から始まるよう offset でずらす
+                Box(
+                    modifier = Modifier.matchParentSize().wrapContentWidth(Alignment.Start).width(timeColWidth)
+                        .drawBehind {
+                            val width = 1.5.dp.roundToPx().toFloat()
+                            val inset = 8.dp.roundToPx().toFloat()
+                            val x = if (layoutDirection == LayoutDirection.Ltr) size.width - inset - width else inset
+                            drawRect(lineColor, Offset(x, inset), Size(width, size.height))
+                        }
+                ) {
                     if (hasCompressedSpan) {
-                        // 省略セグメント: 縦線は連続のまま中央に省略記号を重ねる
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(end = 8.dp)
-                                .width(1.5.dp)
-                                .fillMaxHeight()
-                                .offset(y = 8.dp)
-                                .background(lineColor)
-                        )
                         Text(
                             text = "≈",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 16.sp,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .offset(x = 17.25.dp)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(end = 8.dp)
-                                .width(1.5.dp)
-                                .fillMaxHeight()
-                                .offset(y = 8.dp)
-                                .background(lineColor)
+                            modifier = Modifier.align(Alignment.Center).offset(x = 17.25.dp)
                         )
                     }
-                    // 時刻テキスト + 刻み目を Row で垂直中央揃え（提出期限の開始時刻と被る場合は非表示）
                     if (showSegmentStartTick) {
-                        Row(
-                            modifier = Modifier.align(Alignment.TopStart).fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = formatMin(seg.startMin),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 2.dp)
-                                    .width(12.dp)
-                                    .height(1.5.dp)
-                                    .background(lineColor)
-                            )
-                        }
+                        Text(
+                            text = formatMin(seg.startMin),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                                .drawBehind {
+                                    val width = 12.dp.roundToPx().toFloat()
+                                    val height = 1.5.dp.roundToPx().toFloat()
+                                    val inset = 2.dp.roundToPx().toFloat()
+                                    val x = if (layoutDirection == LayoutDirection.Ltr) size.width - inset - width else inset
+                                    val y = ((size.height - height) / 2).roundToInt().toFloat()
+                                    drawRect(lineColor, Offset(x, y), Size(width, height))
+                                }
+                                .padding(end = 14.dp)
+                        )
                     }
                     // 登校時刻マーク（セグメント途中の場合）
                     if (arrivalMarkOffsetDp != null) {
@@ -6384,12 +6376,14 @@ internal fun DayScheduleTable(
                     }
                     if (slot != null) {
                         val containerColor = timetableLessonContainerColor(usesNoLessonAppearance)
-                        Card(
+                        Box(
                             modifier = Modifier
                                 .testTag("timetable-slot-$date-${slot.index}")
                                 .then(if (activeLesson == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
                                 .padding(start = overlayTickReserveWidth)
                                 .offset(y = 8.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(containerColor)
                                 .combinedClickable(
                                     onClick = {
                                         when {
@@ -6413,9 +6407,7 @@ internal fun DayScheduleTable(
                                             )
                                         }
                                     } else null
-                                ),
-                            colors = CardDefaults.cardColors(containerColor = containerColor),
-                            shape = RoundedCornerShape(12.dp)
+                                )
                         ) {
                             val teacherInfoMaxWidth = if (hasLessonDetails) 136.dp else 176.dp
                             val teacherInfoMaxLines = if (hasLessonDetails) 1 else 2
@@ -6836,7 +6828,7 @@ private fun WeekScheduleTable(
     changedLessonForDate: (LocalDate, Int) -> ChangedLessonEntity?,
     tasksByDueDate: Map<LocalDate, List<TaskEntity>>,
     plansByDueDate: Map<LocalDate, List<PlanEntity>>,
-    lessonNotes: List<LessonNoteEntity>,
+    notesByDate: Map<LocalDate, List<LessonNoteEntity>>,
     lessonNotesEnabled: Boolean = false,
     classSlots: List<ClassSlot> = CLASS_SLOTS,
     showCurrentTimeMarker: Boolean = false,
@@ -6901,10 +6893,10 @@ private fun WeekScheduleTable(
     val strNoTest = stringResource(R.string.label_exam_no_test)
     val secondTermUnsetDisplay = LocalTimetableUnset.current
     val strSecondTermUnset = stringResource(R.string.label_second_term_unset)
-    val lessonNotesByDateSlot = remember(lessonNotes, dates, lessonNotesEnabled) {
+    val lessonNotesByDateSlot = remember(notesByDate, dates, lessonNotesEnabled) {
         if (lessonNotesEnabled) {
-            lessonNotes
-                .filter { it.date in dates && it.text.isNotBlank() }
+            dates.flatMap { notesByDate[it].orEmpty() }
+                .filter { it.text.isNotBlank() }
                 .associateBy { it.date to it.slotIndex }
         } else {
             emptyMap()
@@ -7009,6 +7001,9 @@ private fun WeekScheduleTable(
         }
     }
 
+    val teacherStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
+    val roomStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp)
+    val subjectStyle = MaterialTheme.typography.bodyMedium
     Column(
         modifier = modifier.fillMaxWidth()
     ) {
@@ -7145,10 +7140,12 @@ private fun WeekScheduleTable(
                             .fillMaxHeight()
                             .padding(horizontal = 1.dp, vertical = 4.dp)
                     ) {
-                        Card(
+                        Box(
                             modifier = Modifier
                                 .testTag("timetable-slot-$date-${slot.index}")
                                 .fillMaxSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(bgColor)
                                 .combinedClickable(
                                     onClick = {
                                         when {
@@ -7174,9 +7171,7 @@ private fun WeekScheduleTable(
                                             )
                                         }
                                     } else null
-                                ),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = bgColor)
+                                )
                         ) {
                             Box(modifier = Modifier.fillMaxSize().padding(8.dp)) {
                                 if (examUnset && slot.index == 0) {
@@ -7198,21 +7193,24 @@ private fun WeekScheduleTable(
                                                 maxLines = 2
                                             )
                                         }
-                                        Text(
+                                        BasicText(
                                             text = lesson.subject,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = when {
-                                                usesNoLessonAppearance -> FontWeight.Normal
-                                                isCancelled -> FontWeight.Light
-                                                else -> FontWeight.Bold
-                                            },
-                                            color = contentColor,
+                                            style = subjectStyle.copy(
+                                                color = contentColor,
+                                                fontWeight = when {
+                                                    usesNoLessonAppearance -> FontWeight.Normal
+                                                    isCancelled -> FontWeight.Light
+                                                    else -> FontWeight.Bold
+                                                },
+                                                textDecoration = if (isCancelled) androidx.compose.ui.text.style.TextDecoration.LineThrough else null
+                                            ),
                                             maxLines = 3,
                                             overflow = TextOverflow.Ellipsis,
-                                            textDecoration = if (isCancelled) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
-                                            modifier = Modifier.alpha(if (isCancelled) 0.6f else 1f)
+                                            modifier = if (isCancelled) Modifier.alpha(0.6f) else Modifier
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (isCancelled || isChangedLesson || hasTask || hasPlan) Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
                                             if (isCancelled) {
                                                 Surface(
                                                     shape = RoundedCornerShape(50),
@@ -7263,28 +7261,25 @@ private fun WeekScheduleTable(
                                         modifier = Modifier.align(Alignment.BottomStart).padding(end = if (extraCount > 0) 32.dp else 0.dp)
                                     ) {
                                         if (!lessonMemo.isNullOrBlank()) {
-                                            Text(
+                                            BasicText(
                                                 text = lessonMemo,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                style = teacherStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                         if (lesson.teacher.isNotBlank()) {
-                                            Text(
+                                            BasicText(
                                                 text = lesson.teacher,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                color = contentColor.copy(alpha = 0.8f),
+                                                style = teacherStyle.copy(color = contentColor.copy(alpha = 0.8f)),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                         if (!lesson.location.isNullOrBlank()) {
-                                            Text(
+                                            BasicText(
                                                 text = lesson.location,
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
-                                                color = contentColor.copy(alpha = 0.8f),
+                                                style = roomStyle.copy(color = contentColor.copy(alpha = 0.8f)),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
